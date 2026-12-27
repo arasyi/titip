@@ -154,7 +154,9 @@ pub fn run() -> Result<()> {
         last_text: String::new(),
         copied: None,
     };
-    crate::folder::clean(&app.settings.receive_dir);
+    // In the background, because macOS may first ask whether Titip can use this folder.
+    let (dir, start) = (app.settings.receive_dir.clone(), std::time::SystemTime::now());
+    std::thread::spawn(move || crate::folder::clean(&dir, start));
     let has_config = config::dir()?.join("config.json").exists();
     if has_config {
         app.ready = true;

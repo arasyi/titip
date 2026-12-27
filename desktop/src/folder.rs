@@ -299,11 +299,12 @@ pub fn unpack(bundle: &Path, to: &[(PathBuf, u64, u64)]) -> Result<Vec<usize>> {
 }
 
 /// Removes what an earlier run left unfinished.
-pub fn clean(dir: &Path) {
+pub fn clean(dir: &Path, before: std::time::SystemTime) {
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let id = name.strip_prefix('.').and_then(|n| n.strip_suffix(".titip")).unwrap_or_default();
-        if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < before);
+        if old && id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
             let _ = if e.path().is_dir() { fs::remove_dir_all(e.path()) } else { fs::remove_file(e.path()) };
         }
     }
@@ -312,6 +313,22 @@ pub fn clean(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_removes_only_old_leftovers() {
+        let dir = std::env::temp_dir().join(format!("titip-{}", random_hex::<8>()));
+        let part = |c: &str| dir.join(format!(".{}.titip", c.repeat(32)));
+        fs::create_dir_all(part("a")).unwrap();
+        fs::write(dir.join("mine.titip"), "x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let start = std::time::SystemTime::now();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(part("b"), "x").unwrap();
+        clean(&dir, start);
+        assert!(!part("a").exists() && part("b").exists() && dir.join("mine.titip").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     use crate::config::random_hex;
     use serde_json::json;
 

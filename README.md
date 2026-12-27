@@ -39,8 +39,10 @@ The log is `~/Library/Logs/Titip.log`.
 export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 echo sdk.dir=/opt/homebrew/share/android-commandlinetools > android/local.properties
 (cd android && ./gradlew assembleRelease)
-adb install -r android/app/build/outputs/apk/release/app-release.apk
+adb install --user 0 -r android/app/build/outputs/apk/release/app-release.apk
 ```
+
+`--user 0` keeps a second copy out of Samsung's Dual Messenger profile.
 
 On the Mac choose *Add Device…* in the menu bar, or open Titip from Spotlight. Then scan the code in the phone app.
 Then allow running in the background, and add the Quick Settings tile.

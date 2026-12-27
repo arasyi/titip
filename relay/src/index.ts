@@ -207,7 +207,9 @@ export class Room extends DurableObject<RelayEnv> {
 
     const code = typeof f?.id === "string" && /^[0-9a-f]{32}$/.test(f.id)
       ? await this.handle(f, from, !!me.approved) : "bad_id";
-    ws.send(JSON.stringify(code ? { t: "err", id: f?.id, code } : { t: "ack", id: f.id }));
+    try { // a device that removed itself is already disconnected
+      ws.send(JSON.stringify(code ? { t: "err", id: f?.id, code } : { t: "ack", id: f.id }));
+    } catch { }
   }
 
   /** Returns an error code, or nothing on success. */

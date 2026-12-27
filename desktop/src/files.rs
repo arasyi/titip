@@ -1,0 +1,249 @@
+//! Encrypted file transfer through the relay. PROTOCOL.md describes the format.
+use crate::{
+    config::{Config, Key32, random_hex},
+    crypto,
+};
+use anyhow::{Context, Result, bail};
+use futures_util::{StreamExt, stream};
+use reqwest::{Client, Method, StatusCode};
+use std::{
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub const CHUNK: u64 = 1024 * 1024;
+pub const MAX_FILE: u64 = 200 * CHUNK;
+const PARALLEL: usize = 3;
+const TRIES: u32 = 9;
+
+/// The file is no longer on the relay: expired, or removed by its sender.
+#[derive(Debug)]
+pub struct Gone;
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the file is no longer available")
+    }
+}
+impl std::error::Error for Gone {}
+
+#[derive(Clone)]
+pub struct Http {
+    client: Client,
+    base: String,
+    query: String,
+    token: String,
+}
+
+fn chunks(size: u64) -> u64 {
+    size.div_ceil(CHUNK).max(1)
+}
+
+fn aad(file: &str, n: u64) -> String {
+    format!("v2|file|{file}|{n}")
+}
+
+impl Http {
+    pub fn new(cfg: &Config) -> Result<Self> {
+        Ok(Http {
+            client: Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(120))
+                .build()?,
+            base: format!("{}/v1/rooms/{}/files", cfg.relay, cfg.room),
+            query: format!("?device={}", cfg.device),
+            token: cfg.token.clone(),
+        })
+    }
+
+    /// Repeats a request while the network or the relay has a problem.
+    async fn call(&self, method: Method, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
+        let url = format!("{}/{path}{}", self.base, self.query);
+        let mut attempt = 0;
+        loop {
+            let sent = self.client.request(method.clone(), &url)
+                .bearer_auth(&self.token).body(body.clone()).send().await;
+            let error = match sent {
+                Ok(r) if r.status().is_success() => match r.bytes().await {
+                    Ok(b) => return Ok(b.to_vec()),
+                    Err(e) => e.into(),
+                },
+                Ok(r) if r.status() == StatusCode::NOT_FOUND => return Err(Gone.into()),
+                Ok(r) if r.status().is_client_error() || r.status() == StatusCode::INSUFFICIENT_STORAGE => {
+                    bail!("{}", r.text().await.unwrap_or_default())
+                }
+                Ok(r) => anyhow::anyhow!("the relay answered {}", r.status()),
+                Err(e) => e.without_url().into(),
+            };
+            attempt += 1;
+            if attempt >= TRIES {
+                return Err(error);
+            }
+            tokio::time::sleep(Duration::from_millis((500 << attempt).min(15_000))).await;
+        }
+    }
+
+    pub async fn upload(&self, path: &Path, id: &str, key: &Key32, to: &[String], size: u64,
+        progress: impl Fn(u64)) -> Result<()> {
+        let announce = serde_json::json!({ "to": to, "size": size });
+        self.call(Method::POST, id, announce.to_string().into_bytes()).await?;
+        let r = self.upload_chunks(path, id, key, size, progress).await;
+        if r.is_err() {
+            let _ = tokio::time::timeout(Duration::from_secs(5),
+                self.call(Method::DELETE, id, vec![])).await;
+        }
+        r
+    }
+
+    async fn upload_chunks(&self, path: &Path, id: &str, key: &Key32, size: u64,
+        progress: impl Fn(u64)) -> Result<()> {
+        let mut sent = stream::iter(0..chunks(size)).map(|n| async move {
+            let mut data = Vec::new();
+            let mut f = File::open(path)?;
+            f.seek(SeekFrom::Start(n * CHUNK))?;
+            f.take(CHUNK).read_to_end(&mut data)?;
+            let len = data.len() as u64;
+            if len != (size - n * CHUNK).min(CHUNK) {
+                bail!("the file changed while it was being sent");
+            }
+            let sealed = crypto::seal_bytes(key, &aad(id, n), &data);
+            self.call(Method::PUT, &format!("{id}/{n}"), sealed).await?;
+            Ok(len)
+        }).buffer_unordered(PARALLEL);
+        let mut done = 0;
+        while let Some(r) = sent.next().await {
+            done += r?;
+            progress(done);
+        }
+        Ok(())
+    }
+
+    /// Returns where the file was saved.
+    pub async fn download(&self, dir: &Path, name: &str, id: &str, key: &Key32, size: u64,
+        progress: impl Fn(u64)) -> Result<PathBuf> {
+        if size > MAX_FILE {
+            bail!("the file is too large");
+        }
+        fs::create_dir_all(dir).with_context(|| format!("cannot use {}", dir.display()))?;
+        let part = dir.join(format!(".{id}.titip"));
+        let r = self.download_to(&part, id, key, size, progress).await
+            .and_then(|()| place(&part, dir, &safe_name(name)));
+        if r.is_err() {
+            let _ = fs::remove_file(&part);
+        } else if let Err(e) = self.call(Method::DELETE, id, vec![]).await {
+            eprintln!("cannot confirm a file: {e:#}");
+        }
+        r
+    }
+
+    async fn download_to(&self, part: &Path, id: &str, key: &Key32, size: u64,
+        progress: impl Fn(u64)) -> Result<()> {
+        let mut out = File::create(part)?;
+        let mut parts = stream::iter(0..chunks(size)).map(|n| async move {
+            let sealed = self.call(Method::GET, &format!("{id}/{n}"), vec![]).await?;
+            crypto::open_bytes(key, &aad(id, n), &sealed)
+        }).buffered(PARALLEL);
+        let mut done = 0;
+        while let Some(data) = parts.next().await {
+            let data = data?;
+            out.write_all(&data)?;
+            done += data.len() as u64;
+            progress(done);
+        }
+        if done != size {
+            bail!("the file is incomplete");
+        }
+        out.sync_all()?;
+        Ok(())
+    }
+}
+
+/// The last part of the name, without anything that could leave the folder or hide the file.
+fn safe_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last.chars()
+        .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
+    let clean = clean.trim().trim_start_matches('.').trim_end_matches('.');
+    // Most file systems allow 255 bytes; keep the extension and some room for " (2)".
+    let (stem, ext) = match clean.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && e.len() <= 16 => (s, format!(".{e}")),
+        _ => (clean, String::new()),
+    };
+    let mut end = stem.len().min(200);
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end == 0 { format!("file{ext}") } else { format!("{}{ext}", &stem[..end]) }
+}
+
+/// Moves a finished file to a free name in the folder. Never replaces an existing file.
+fn place(part: &Path, dir: &Path, name: &str) -> Result<PathBuf> {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    for i in 1..1000 {
+        let to = dir.join(if i == 1 { name.to_owned() } else { format!("{stem} ({i}){ext}") });
+        // Reserving the name first makes this safe when two files arrive together.
+        match File::options().write(true).create_new(true).open(&to) {
+            Ok(_) => {
+                fs::rename(part, &to)?;
+                return Ok(to);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("cannot save {}", to.display())),
+        }
+    }
+    bail!("too many files are called {name}")
+}
+
+/// What the sender needs to know about a local file.
+pub struct Outgoing {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: u64,
+    pub id: String,
+    pub key: Key32,
+}
+
+impl Outgoing {
+    pub fn new(path: PathBuf) -> Result<Self> {
+        let name = path.file_name().context("not a file")?.to_string_lossy().into_owned();
+        let meta = fs::metadata(&path).with_context(|| format!("cannot read {name}"))?;
+        if !meta.is_file() {
+            bail!("{name} is a folder; compress it first");
+        }
+        if meta.len() > MAX_FILE {
+            bail!("{name} is larger than 200 MB");
+        }
+        Ok(Outgoing { path, name, size: meta.len(), id: random_hex::<16>(), key: Key32::random() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_stay_inside_the_folder() {
+        for (given, want) in [("a.txt", "a.txt"), ("../../etc/passwd", "passwd"), ("C:\\x\\y.pdf", "y.pdf"),
+            (".bashrc", "bashrc"), ("..", "file"), ("", "file"), ("a\nb?.txt", "a_b_.txt"), ("x/", "file")] {
+            assert_eq!(safe_name(given), want, "{given:?}");
+        }
+        let long = safe_name(&format!("{}.jpeg", "é".repeat(300)));
+        assert!(long.len() < 220 && long.ends_with(".jpeg"));
+    }
+
+    #[test]
+    fn existing_files_are_kept() {
+        let dir = std::env::temp_dir().join(format!("titip-{}", random_hex::<8>()));
+        fs::create_dir(&dir).unwrap();
+        for want in ["a.txt", "a (2).txt", "a (3).txt"] {
+            fs::write(dir.join("part"), want).unwrap();
+            assert_eq!(place(&dir.join("part"), &dir, "a.txt").unwrap(), dir.join(want));
+        }
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "a.txt");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

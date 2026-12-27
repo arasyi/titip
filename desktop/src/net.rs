@@ -3,6 +3,7 @@
 use crate::{
     config::{Config, Device, Key32, random_hex},
     crypto::{self, Plain},
+    files::{Gone, Http, Outgoing},
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -10,9 +11,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
+use tokio::{sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel}, time::timeout};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest},
@@ -20,6 +23,7 @@ use tokio_tungstenite::{
 
 pub const MAX_TEXT: usize = 256 * 1024;
 const CLIP_TTL_S: u64 = 3600;
+const FILE_TTL_S: u64 = 24 * 3600;
 const ROSTER_TTL_S: u64 = 90 * 24 * 3600;
 pub const INVITE_TTL_S: u64 = 300;
 const REMOVED: u16 = 4001;
@@ -36,6 +40,35 @@ pub enum Cmd {
     Remove(String),
     /// Stop once the relay has accepted everything.
     Finish,
+    /// Send a file to one device, or to all others.
+    SendFile { path: PathBuf, to: Option<String> },
+    /// Where received files go.
+    ReceiveIn(PathBuf),
+    /// Rename this device.
+    Rename(String),
+    /// Leave the group. Answered with `Event::Left`.
+    Leave,
+    /// From the client's own transfer tasks.
+    Uploaded { ok: Option<(Outgoing, Vec<String>)> },
+    Downloaded { message: String, done: bool },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Progress {
+    Active,
+    Done,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transfer {
+    pub id: String,
+    pub name: String,
+    pub incoming: bool,
+    pub size: u64,
+    pub done: u64,
+    pub state: Progress,
+    pub path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,12 +86,19 @@ pub enum Event {
     Invite(String),
     /// Another device joined through this one, or this device was accepted by the group.
     Joined(String),
-    /// The other members, after any change.
-    Peers(Vec<Device>),
+    /// All members, after any change.
+    Devices { me: Device, others: Vec<Device> },
+    Transfer(Transfer),
+    Left,
 }
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+fn clean_name(name: &str) -> String {
+    let s: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+    s.trim().to_owned()
 }
 
 struct Invite {
@@ -67,7 +107,9 @@ struct Invite {
     used_by: Option<String>,
 }
 
-pub struct Client<F> {
+pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+
+pub struct Client {
     cfg: Config,
     /// Frames the relay has not accepted yet. A newer frame for the same purpose replaces an older one.
     outbox: BTreeMap<String, (String, String)>,
@@ -75,32 +117,50 @@ pub struct Client<F> {
     seen: VecDeque<String>,
     removed: bool,
     finish: bool,
-    emit: F,
+    leaving: bool,
+    active: usize, // running transfers
+    dir: PathBuf,
+    cmds: Option<UnboundedReceiver<Cmd>>,
+    own: WeakUnboundedSender<Cmd>,
+    emit: Emit,
 }
 
-impl<F: Fn(Event)> Client<F> {
+impl Client {
     /// `last_seen` is the newest clip already applied before a restart.
-    pub fn new(cfg: Config, last_seen: Option<String>, emit: F) -> Self {
+    pub fn new(cfg: Config, last_seen: Option<String>, dir: PathBuf, emit: Emit)
+        -> (Self, UnboundedSender<Cmd>) {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        Client {
+        let (tx, rx) = unbounded_channel();
+        let client = Client {
             cfg,
             outbox: BTreeMap::new(),
             invite: None,
             seen: last_seen.into_iter().collect(),
             removed: false,
             finish: false,
+            leaving: false,
+            active: 0,
+            dir,
+            cmds: Some(rx),
+            own: tx.downgrade(),
             emit,
-        }
+        };
+        (client, tx)
     }
 
-    /// Runs until `Cmd::Finish`, or until the sending side of `cmds` is dropped.
-    pub async fn run(mut self, mut cmds: UnboundedReceiver<Cmd>) {
-        self.emit_peers();
+    /// Runs until `Cmd::Finish`, or until the sender from `new` is dropped.
+    pub async fn run(mut self) {
+        let mut cmds = self.cmds.take().expect("run is called once");
+        self.emit_devices();
         let mut failures = 0u32;
         loop {
             (self.emit)(Event::Connecting);
             let mut wait = match self.session(&mut cmds, &mut failures).await {
                 Ok(()) => return,
+                Err(_) if self.leaving && self.removed => {
+                    (self.emit)(Event::Left);
+                    return;
+                }
                 Err(e) => {
                     let unknown = matches!(e.downcast_ref::<WsError>(),
                         Some(WsError::Http(r)) if r.status() == 401);
@@ -134,8 +194,9 @@ impl<F: Fn(Event)> Client<F> {
         }
     }
 
-    fn emit_peers(&self) {
-        (self.emit)(Event::Peers(self.cfg.peers().cloned().collect()));
+    fn emit_devices(&self) {
+        let Some(me) = self.cfg.devices.iter().find(|d| d.id == self.cfg.device) else { return };
+        (self.emit)(Event::Devices { me: me.clone(), others: self.cfg.peers().cloned().collect() });
     }
 
     fn save(&self) {
@@ -150,26 +211,64 @@ impl<F: Fn(Event)> Client<F> {
         self.outbox.insert(purpose, (id, frame.to_string()));
     }
 
-    fn queue_message(&mut self, slot: String, ttl: u64, p: &Plain) {
+    fn queue_message(&mut self, slot: String, ttl: u64, p: &Plain, to: Option<&[String]>) {
         if self.cfg.peers().next().is_none() {
             return;
         }
         let id = random_hex::<16>();
-        let (body, keys) = crypto::seal_message(&self.cfg, &id, p);
+        let (body, keys) = crypto::seal_message(&self.cfg, &id, p, to);
         let frame = json!({"t": "msg", "slot": slot, "ttl": ttl, "body": body, "keys": keys});
         self.queue(slot, id, frame);
     }
 
     fn queue_roster(&mut self) {
         let p = Plain::Roster { v: self.cfg.version, devices: self.cfg.devices.clone() };
-        self.queue_message(format!("roster-{}", self.cfg.device), ROSTER_TTL_S, &p);
+        self.queue_message(format!("roster-{}", self.cfg.device), ROSTER_TTL_S, &p, None);
     }
 
     fn command(&mut self, c: Cmd) {
         match c {
             Cmd::Finish => self.finish = true,
+            Cmd::ReceiveIn(dir) => self.dir = dir,
+            Cmd::Rename(name) => {
+                let name = clean_name(&name);
+                let me = self.cfg.devices.iter_mut().find(|d| d.id == self.cfg.device);
+                if let Some(me) = me.filter(|m| !name.is_empty() && m.name != name) {
+                    me.name = name;
+                    self.cfg.version += 1;
+                    self.save();
+                    self.queue_roster();
+                    self.emit_devices();
+                }
+            }
+            Cmd::Leave => {
+                self.leaving = true;
+                self.outbox.clear();
+                let rest = self.cfg.peers().cloned().collect();
+                let p = Plain::Roster { v: self.cfg.version + 1, devices: rest };
+                self.queue_message(format!("roster-{}", self.cfg.device), ROSTER_TTL_S, &p, None);
+                // Sent after the roster, because the outbox is in order of purpose.
+                self.queue("~leave".into(), random_hex::<16>(),
+                    json!({"t": "remove", "device": self.cfg.device}));
+            }
+            Cmd::SendFile { path, to } => self.send_file(path, to),
+            Cmd::Uploaded { ok } => {
+                self.active -= 1;
+                if let Some((f, to)) = ok {
+                    let slot = format!("file-{}", &f.id[..27]);
+                    let p = Plain::File { file: f.id, name: f.name, size: f.size, key: f.key };
+                    self.queue_message(slot, FILE_TTL_S, &p, Some(&to));
+                }
+            }
+            Cmd::Downloaded { message, done } => {
+                self.active -= 1;
+                if !done {
+                    // Let the relay announce it again on the next connection.
+                    self.seen.retain(|x| *x != message);
+                }
+            }
             Cmd::Clip(text) => {
-                self.queue_message("clip".into(), CLIP_TTL_S, &Plain::Clip { ts: now_ms(), text });
+                self.queue_message("clip".into(), CLIP_TTL_S, &Plain::Clip { ts: now_ms(), text }, None);
             }
             Cmd::Invite => {
                 let secret = Key32::random();
@@ -200,7 +299,7 @@ impl<F: Fn(Event)> Client<F> {
                 self.queue(format!("remove-{id}"), random_hex::<16>(),
                     json!({"t": "remove", "device": id}));
                 self.queue_roster();
-                self.emit_peers();
+                self.emit_devices();
             }
         }
     }
@@ -238,7 +337,7 @@ impl<F: Fn(Event)> Client<F> {
                 sent.push_back(id);
                 if sent.len() > 256 { sent.pop_front(); }
             }
-            if self.finish && self.outbox.is_empty() {
+            if self.finish && self.outbox.is_empty() && self.active == 0 {
                 let _ = timeout(IO_TIMEOUT, tx.close()).await;
                 return Ok(());
             }
@@ -277,10 +376,69 @@ impl<F: Fn(Event)> Client<F> {
         }
     }
 
+    /// Reports progress and the result of a transfer that runs beside the connection.
+    fn transfer(&self, mut t: Transfer) -> impl Fn(Result<u64, Result<Option<PathBuf>, String>>) + use<> {
+        let emit = self.emit.clone();
+        emit(Event::Transfer(t.clone()));
+        t.done = 0;
+        move |r| {
+            let mut t = t.clone();
+            match r {
+                Ok(done) => t.done = done,
+                Err(Ok(path)) => { t.done = t.size; t.path = path; t.state = Progress::Done }
+                Err(Err(why)) => t.state = Progress::Failed(why),
+            }
+            emit(Event::Transfer(t));
+        }
+    }
+
+    fn send_file(&mut self, path: PathBuf, to: Option<String>) {
+        let to: Vec<String> = self.cfg.peers().map(|d| d.id.clone())
+            .filter(|d| to.as_ref().is_none_or(|t| t == d)).collect();
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let failed = |why: String| Transfer { id: random_hex::<16>(), name: name.clone(), incoming: false,
+            size: 0, done: 0, state: Progress::Failed(why), path: Some(path.clone()) };
+        if to.is_empty() {
+            return (self.emit)(Event::Transfer(failed("there is no other device".into())));
+        }
+        let (f, http) = match Outgoing::new(path.clone()).and_then(|f| Ok((f, Http::new(&self.cfg)?))) {
+            Ok(x) => x,
+            Err(e) => return (self.emit)(Event::Transfer(failed(format!("{e:#}")))),
+        };
+        let Some(own) = self.own.upgrade() else { return };
+        let report = self.transfer(Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
+            size: f.size, done: 0, state: Progress::Active, path: Some(f.path.clone()) });
+        self.active += 1;
+        tokio::spawn(async move {
+            let r = http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok(n))).await;
+            report(Err(r.as_ref().map(|()| Some(f.path.clone())).map_err(|e| format!("{e:#}"))));
+            let _ = own.send(Cmd::Uploaded { ok: r.is_ok().then_some((f, to)) });
+        });
+    }
+
+    fn receive_file(&mut self, message: &str, file: String, name: String, size: u64, key: Key32) {
+        // The id becomes part of a path and a URL.
+        if file.len() != 32 || !file.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return;
+        }
+        let (Some(own), Ok(http)) = (self.own.upgrade(), Http::new(&self.cfg)) else { return };
+        let report = self.transfer(Transfer { id: file.clone(), name: name.clone(), incoming: true,
+            size, done: 0, state: Progress::Active, path: None });
+        let (dir, message) = (self.dir.clone(), message.to_owned());
+        self.active += 1;
+        tokio::spawn(async move {
+            let r = http.download(&dir, &name, &file, &key, size, |n| report(Ok(n))).await;
+            let done = r.as_ref().map_or_else(|e| e.is::<Gone>(), |_| true);
+            report(Err(r.map(Some).map_err(|e| format!("{e:#}"))));
+            let _ = own.send(Cmd::Downloaded { message, done });
+        });
+    }
+
     /// Repeated until the inviting device answers with a roster.
     fn ask_to_join(&mut self) {
         let (Some(invite), Some(host)) = (self.cfg.invite, self.cfg.peers().next()) else { return };
-        let (host, me) = (host.id.clone(), &self.cfg.devices[0]);
+        let host = host.id.clone();
+        let Some(me) = self.cfg.devices.iter().find(|d| d.id == self.cfg.device) else { return };
         let id = random_hex::<16>();
         let p = Plain::Join { name: me.name.clone(), public: me.public };
         let body = crypto::seal(&crypto::kdf(&invite, "titip/v2/invite-key"),
@@ -333,6 +491,7 @@ impl<F: Fn(Event)> Client<F> {
                     (self.emit)(Event::Clip { id: id.into(), ts, text });
                 }
             }
+            Plain::File { file, name, size, key } => self.receive_file(id, file, name, size, key),
             Plain::Roster { v, devices } => {
                 // A roster without this device means it was removed; the relay reports that.
                 if v <= self.cfg.version || !devices.iter().any(|d| d.id == self.cfg.device) {
@@ -342,7 +501,7 @@ impl<F: Fn(Event)> Client<F> {
                 self.cfg.devices = devices;
                 let joined = self.cfg.invite.take().is_some();
                 self.save();
-                self.emit_peers();
+                self.emit_devices();
                 if joined {
                     let name = self.cfg.peers().next().map(|d| d.name.clone());
                     (self.emit)(Event::Joined(name.unwrap_or_default()));
@@ -363,14 +522,14 @@ impl<F: Fn(Event)> Client<F> {
             bail!("expected a join message")
         };
         if !self.cfg.devices.iter().any(|d| d.id == from) {
-            let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
+            let name = clean_name(&name);
             self.invite.as_mut().unwrap().used_by = Some(from.into());
             self.cfg.devices.push(Device { id: from.into(), name: name.clone(), public });
             self.cfg.version += 1;
             self.save();
             self.queue(format!("approve-{from}"), random_hex::<16>(),
                 json!({"t": "approve", "device": from}));
-            self.emit_peers();
+            self.emit_devices();
             (self.emit)(Event::Joined(name));
         }
         self.queue_roster();

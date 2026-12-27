@@ -1,0 +1,71 @@
+//! Preferences of this computer, and starting at login.
+use crate::config;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Send what is copied here without being asked.
+    pub auto_send: bool,
+    pub receive_dir: PathBuf,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
+        Settings { auto_send: true, receive_dir: dir }
+    }
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let read = || serde_json::from_slice(&fs::read(config::dir().ok()?.join("settings.json")).ok()?).ok();
+        read().unwrap_or_default()
+    }
+    pub fn save(&self) -> Result<()> {
+        config::write_private("settings.json", &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+/// A launch agent starts Titip at login, and again after a crash but not after "Quit".
+#[cfg(target_os = "macos")]
+pub mod autostart {
+    use super::*;
+
+    pub const LABEL: &str = "id.titip.desktop";
+
+    fn plist() -> Result<PathBuf> {
+        let name = format!("Library/LaunchAgents/{LABEL}.plist");
+        Ok(dirs::home_dir().context("no home directory")?.join(name))
+    }
+
+    pub fn is_on() -> bool {
+        plist().is_ok_and(|p| p.exists())
+    }
+
+    pub fn set(on: bool) -> Result<()> {
+        let p = plist()?;
+        if !on {
+            // The running copy stays; it just does not start at the next login.
+            return if p.exists() { Ok(fs::remove_file(p)?) } else { Ok(()) };
+        }
+        let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        let exe = xml(&std::env::current_exe()?.to_string_lossy());
+        let log = dirs::home_dir().context("no home directory")?.join("Library/Logs/Titip.log");
+        fs::create_dir_all(p.parent().unwrap())?;
+        fs::write(p, format!(r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{LABEL}</string>
+  <key>ProgramArguments</key><array><string>{exe}</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardErrorPath</key><string>{}</string>
+</dict></plist>
+"#, xml(&log.to_string_lossy())))?;
+        Ok(())
+    }
+}

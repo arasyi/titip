@@ -4,11 +4,14 @@ mod app;
 mod clipboard;
 mod config;
 mod crypto;
+mod files;
 mod net;
+#[cfg(target_os = "macos")]
+mod settings;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
-use net::{Client, Cmd, Event, MAX_TEXT};
+use net::{Client, Cmd, Event, MAX_TEXT, Progress};
 use std::{
     io::{Read, Write},
     time::Duration,
@@ -25,7 +28,9 @@ Titip: clipboard sync between your own devices
   titip devices                  list the devices in the group
   titip remove <device id>       remove a device from the group
   titip send                     send stdin as a clipboard text
-  titip listen                   print every clipboard text that arrives
+  titip send-file <path>         send a file
+  titip listen [folder]          print clipboard texts, and save files in the folder
+  titip autostart on|off         start the app at login
 
 While the menu bar app runs, use its menu instead.
 ";
@@ -92,13 +97,35 @@ fn main() -> Result<()> {
             }
             drive(c, Some(Cmd::Clip(text)), 30, |e| matches!(e, Event::Sent).then_some(()))
         }
-        ["listen"] => {
+        ["send-file", path] => {
             let _lock = config::lock()?;
-            drive(Config::load()?, None, u64::MAX, |e| {
+            let c = Cmd::SendFile { path: path.into(), to: None };
+            drive(Config::load()?, Some(c), 1800, |e| match e {
+                Event::Transfer(t) => match &t.state {
+                    Progress::Active => None,
+                    Progress::Done => Some(Ok(())),
+                    Progress::Failed(why) => Some(Err(anyhow::anyhow!("{why}"))),
+                },
+                _ => None,
+            })?
+        }
+        #[cfg(target_os = "macos")]
+        ["autostart", on @ ("on" | "off")] => settings::autostart::set(on == "on"),
+        ["listen", ref dir @ ..] if dir.len() <= 1 => {
+            let _lock = config::lock()?;
+            let dir = dir.first().map(|d| Cmd::ReceiveIn(d.into()));
+            drive(Config::load()?, dir, u64::MAX, |e| {
                 match e {
                     Event::Clip { text, .. } => {
                         println!("{text}");
                         let _ = std::io::stdout().flush();
+                    }
+                    Event::Transfer(t) if t.state == Progress::Done => {
+                        println!("file: {}", t.path.as_ref().unwrap().display());
+                        let _ = std::io::stdout().flush();
+                    }
+                    Event::Transfer(t) if matches!(t.state, Progress::Failed(_)) => {
+                        eprintln!("{}: {:?}", t.name, t.state);
                     }
                     Event::Connected => eprintln!("connected"),
                     _ => {}
@@ -119,7 +146,7 @@ fn main() -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn run() -> Result<()> {
-    app::run(Config::load()?)
+    app::run()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -135,7 +162,7 @@ fn ensure_new() -> Result<std::fs::File> {
     config::lock()
 }
 
-fn device_name() -> String {
+pub fn device_name() -> String {
     let out = if cfg!(target_os = "macos") {
         std::process::Command::new("scutil").args(["--get", "ComputerName"]).output()
     } else {
@@ -163,11 +190,12 @@ async fn drive<T>(
     mut done: impl FnMut(&Event) -> Option<T>,
 ) -> Result<T> {
     let (ev, mut evs) = mpsc::unbounded_channel();
-    let (tx, rx) = mpsc::unbounded_channel();
+    let dir = dirs::download_dir().unwrap_or_else(|| ".".into());
+    let (client, tx) = Client::new(cfg, None, dir, std::sync::Arc::new(move |e| drop(ev.send(e))));
     if let Some(c) = cmd {
         let _ = tx.send(c);
     }
-    let client = tokio::spawn(Client::new(cfg, None, move |e| drop(ev.send(e))).run(rx));
+    let client = tokio::spawn(client.run());
     let wait = async {
         while let Some(e) = evs.recv().await {
             if let Some(v) = done(&e) {

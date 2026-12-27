@@ -1,42 +1,110 @@
-//! Menu bar app: watches the clipboard and shows the connection state.
+//! The Mac app: menu bar item, window, and clipboard watcher.
 use crate::{
     clipboard::Clipboard,
     config::{self, Config, Device},
-    net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, now_ms},
+    net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, Progress, Transfer, now_ms},
+    settings::{Settings, autostart},
 };
-use anyhow::{Context, Result};
-use softbuffer::{Context as SoftContext, Surface};
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use std::{
     fs,
-    num::NonZeroU32,
-    rc::Rc,
-    sync::Arc,
+    path::PathBuf,
+    process::Command,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tao::{
     dpi::LogicalSize,
     event::{Event as TaoEvent, StartCause, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget},
-    platform::macos::{ActivationPolicy, EventLoopExtMacOS},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
+    platform::macos::{ActivationPolicy, EventLoopExtMacOS, EventLoopWindowTargetExtMacOS},
     window::{Window, WindowBuilder},
 };
+use tokio::sync::mpsc::UnboundedSender;
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
-    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
 };
+use wry::{DragDropEvent, WebView, WebViewBuilder};
 
 const POLL: Duration = Duration::from_millis(300);
 /// Apps clear the clipboard, write the text, and may then mark it as private, but only the first
 /// step is signalled. So wait before reading, and keep looking for a while if there is no text yet.
 const SETTLE: Duration = Duration::from_millis(200);
 const GIVE_UP: Duration = Duration::from_secs(3);
+const MAX_TRANSFERS: usize = 50;
 
 enum Ui {
-    Net(Event),
+    /// The number tells events of an earlier connection apart.
+    Net(u32, Event),
     Menu(MenuEvent),
+    Page(Do),
+    Dropped(Vec<PathBuf>),
 }
 
-pub fn run(cfg: Config) -> Result<()> {
+/// What the page can ask for.
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "camelCase")]
+enum Do {
+    Ready,
+    Create { server: String, key: String, name: String },
+    Join { code: String, name: String },
+    CancelSetup,
+    Invite,
+    CancelInvite,
+    CopyCode,
+    Remove { id: String },
+    SendClipboard,
+    PickFiles { to: Option<String> },
+    Target { to: Option<String> },
+    Show { id: String },
+    AutoSend { on: bool },
+    Login { on: bool },
+    PickDir,
+    Rename { name: String },
+    Leave,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Status {
+    Wait,
+    On,
+    Error,
+}
+
+struct Tray {
+    icon: TrayIcon,
+    status: MenuItem,
+    pause: CheckMenuItem,
+}
+
+struct App {
+    proxy: EventLoopProxy<Ui>,
+    settings: Settings,
+    clip: Clipboard,
+    tray: Option<Tray>,
+    page: Option<(Window, WebView)>,
+    session: u32,
+    send: Option<UnboundedSender<Cmd>>,
+    /// The group is saved. Until then, a first connection is being tried.
+    ready: bool,
+    server: String,
+    me: Option<Device>,
+    others: Vec<Device>,
+    invite: Option<(String, Instant)>,
+    transfers: Vec<Transfer>,
+    target: Option<String>,
+    status: (Status, String),
+    /// One message for the user, such as why setting up failed.
+    notice: String,
+    last_local: u64,
+    last_text: String,
+    copied: Option<Instant>, // a change that has not been read yet
+}
+
+pub fn run() -> Result<()> {
     let lock = config::lock()?;
     let mut events = EventLoopBuilder::<Ui>::with_user_event().build();
     events.set_activation_policy(ActivationPolicy::Accessory);
@@ -47,191 +115,486 @@ pub fn run(cfg: Config) -> Result<()> {
         let _ = proxy.send_event(Ui::Menu(e));
     })));
 
-    let last_seen = fs::read_to_string(config::dir()?.join("last-seen")).ok();
-    let proxy = events.create_proxy();
-    let client = Client::new(cfg, last_seen, move |e| {
-        let _ = proxy.send_event(Ui::Net(e));
-    });
-    let (send, recv) = tokio::sync::mpsc::unbounded_channel();
-    std::thread::Builder::new().name("net".into()).spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("tokio runtime")
-            .block_on(client.run(recv));
-    })?;
-
-    let status = MenuItem::new("Starting…", false, None);
-    let send_now = MenuItem::new("Send Clipboard Now", true, None);
-    let pause = CheckMenuItem::new("Pause Automatic Sync", true, false, None);
-    let pair = MenuItem::new("Add Device…", true, None);
-    let devices = Submenu::new("Remove Device", false);
-    let quit = MenuItem::new("Quit Titip", true, None);
-    let menu = Menu::with_items(&[
-        &status,
-        &PredefinedMenuItem::separator(),
-        &send_now,
-        &pause,
-        &pair,
-        &devices,
-        &PredefinedMenuItem::separator(),
-        &quit,
-    ])?;
-
-    let mut tray: Option<TrayIcon> = None;
-    let mut menu = Some(menu);
-    let mut qr: Option<QrWindow> = None;
-    let mut peers: Vec<(MenuItem, Device)> = Vec::new();
-    let mut clip = Clipboard::new();
-    let mut last_local = 0u64;
-    let mut last_text = String::new();
+    let mut app = App {
+        proxy: events.create_proxy(),
+        settings: Settings::load(),
+        clip: Clipboard::new(),
+        tray: None,
+        page: None,
+        session: 0,
+        send: None,
+        ready: false,
+        server: String::new(),
+        me: None,
+        others: vec![],
+        invite: None,
+        transfers: vec![],
+        target: None,
+        status: (Status::Wait, "Not set up".into()),
+        notice: String::new(),
+        last_local: 0,
+        last_text: String::new(),
+        copied: None,
+    };
+    let has_config = config::dir()?.join("config.json").exists();
+    if has_config {
+        app.ready = true;
+        app.connect(Config::load()?);
+    }
     let mut next_poll = Instant::now();
-    let mut copied: Option<Instant> = None; // a change that has not been read yet
 
     events.run(move |event, target, flow| {
         let _keep = &lock;
+        *flow = ControlFlow::Wait;
         match event {
-            // macOS wants the status item created once the loop is running.
+            // macOS wants menus and the status item created once the loop is running.
             TaoEvent::NewEvents(StartCause::Init) => {
-                tray = TrayIconBuilder::new()
-                    .with_menu(Box::new(menu.take().unwrap()))
-                    .with_icon_templated(icon(false))
-                    .with_tooltip("Titip")
-                    // Lets macOS and menu bar managers remember where the user put it.
-                    .with_autosave_name("Titip")
-                    .build()
-                    .map_err(|e| eprintln!("no menu bar icon: {e}"))
-                    .ok();
-            }
-            TaoEvent::UserEvent(Ui::Net(Event::Peers(list))) => {
-                for (item, _) in peers.drain(..) {
-                    let _ = devices.remove(&item);
-                }
-                devices.set_enabled(!list.is_empty());
-                for d in list {
-                    let item = MenuItem::new(format!("{}…", d.name), true, None);
-                    let _ = devices.append(&item);
-                    peers.push((item, d));
+                app_menu().unwrap_or_else(|e| eprintln!("no menu: {e}"));
+                app.tray = tray().map_err(|e| eprintln!("no menu bar icon: {e}")).ok();
+                app.show_status();
+                if !has_config || (cfg!(debug_assertions) && std::env::var_os("TITIP_TEST_JS").is_some()) {
+                    app.open(target);
                 }
             }
-            TaoEvent::UserEvent(Ui::Net(Event::Invite(code))) => {
-                match QrWindow::open(target, &code) {
-                    Ok(w) => qr = Some(w),
-                    Err(e) => eprintln!("cannot show the pairing code: {e:#}"),
+            // Opened again from Finder, Spotlight or the Dock. Menu bar managers and a full menu
+            // bar can hide the icon, so everything must work without it.
+            TaoEvent::Reopen { .. } => app.open(target),
+            TaoEvent::UserEvent(Ui::Net(session, e)) if session == app.session => app.on_net(e),
+            TaoEvent::UserEvent(Ui::Menu(e)) => match e.id.0.as_str() {
+                "quit" => *flow = ControlFlow::Exit,
+                "open" => app.open(target),
+                "send" => app.send_clipboard(),
+                "pause" => app.set_auto_send(!app.settings.auto_send),
+                "add" => {
+                    app.open(target);
+                    app.command(Cmd::Invite);
                 }
-            }
-            // Opened again from Finder or Spotlight. Menu bar managers and a full menu bar can hide
-            // the icon, so this must work without it.
-            TaoEvent::Reopen { .. } => {
-                let _ = send.send(Cmd::Invite);
-            }
-            TaoEvent::UserEvent(Ui::Net(Event::Idle)) => {}
-            TaoEvent::UserEvent(Ui::Net(e)) => {
-                let (text, on) = match e {
-                    Event::Connecting => ("Connecting…".to_owned(), false),
-                    Event::Connected => ("Connected".to_owned(), true),
-                    Event::Offline(why) => {
-                        eprintln!("offline: {why}");
-                        ("Offline, retrying…".to_owned(), false)
-                    }
-                    Event::Rejected => ("Not in a group any more: pair again".to_owned(), false),
-                    Event::Joined(name) => {
-                        qr = None;
-                        (format!("Connected, added {name}"), true)
-                    }
-                    Event::Peers(_) | Event::Invite(_) | Event::Idle => unreachable!("handled above"),
-                    Event::Sent => ("Connected, clipboard sent".to_owned(), true),
-                    Event::Clip { id, ts, text } => {
-                        if let Err(e) = config::write_private("last-seen", id.as_bytes()) {
-                            eprintln!("cannot save state: {e:#}");
-                        }
-                        // Keep something copied here after the other device sent its clip.
-                        // Five seconds allow for clocks that differ a little.
-                        if ts + 5000 >= last_local {
-                            clip.set(&text);
-                            copied = None;
-                            last_text = text;
-                        }
-                        ("Connected, clipboard received".to_owned(), true)
-                    }
-                };
-                status.set_text(text);
-                if let Some(t) = &tray {
-                    let _ = t.set_icon_templated(Some(icon(on)));
-                }
-            }
-            TaoEvent::UserEvent(Ui::Menu(e)) => {
-                if e.id == *quit.id() {
-                    *flow = ControlFlow::Exit;
-                    return;
-                } else if e.id == *send_now.id() {
-                    if let Some(t) = clip.text().filter(|t| t.len() <= MAX_TEXT) {
-                        last_local = now_ms();
-                        last_text = t.clone();
-                        let _ = send.send(Cmd::Clip(t));
-                    }
-                } else if e.id == *pair.id() {
-                    let _ = send.send(Cmd::Invite);
-                } else if let Some((_, d)) = peers.iter().find(|(i, _)| *i.id() == e.id)
-                    && confirm_removal(&d.name)
-                {
-                    let _ = send.send(Cmd::Remove(d.id.clone()));
-                }
-            }
+                _ => {}
+            },
+            TaoEvent::UserEvent(Ui::Page(d)) => app.on_page(d),
+            TaoEvent::UserEvent(Ui::Dropped(paths)) => app.send_files(paths, app.target.clone()),
             TaoEvent::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
-                qr = None;
-                let _ = send.send(Cmd::CancelInvite);
-            }
-            // The invite has expired.
-            _ if qr.as_ref().is_some_and(|w| w.opened.elapsed().as_secs() >= INVITE_TTL_S) => qr = None,
-            TaoEvent::RedrawRequested(_) => {
-                if let Some(Err(e)) = qr.as_mut().map(QrWindow::draw) {
-                    eprintln!("cannot draw the pairing code: {e:#}");
-                }
+                app.page = None;
+                app.cancel_invite();
+                target.set_activation_policy_at_runtime(ActivationPolicy::Accessory);
             }
             _ => {}
         }
-
         if Instant::now() >= next_poll {
             next_poll = Instant::now() + POLL;
-            if clip.changed() {
-                last_local = now_ms();
-                copied = Some(Instant::now());
-            }
-            if let Some(since) = copied.map(|t| t.elapsed()).filter(|&d| d >= SETTLE) {
-                let text = clip.text();
-                if text.is_some() || since > GIVE_UP {
-                    copied = None;
-                }
-                if let Some(t) = text.filter(|t| !pause.is_checked() && *t != last_text) {
-                    if t.len() <= MAX_TEXT {
-                        last_text = t.clone();
-                        let _ = send.send(Cmd::Clip(t));
-                    } else {
-                        status.set_text("Connected, last copy was too large");
-                    }
-                }
-            }
+            app.poll();
         }
-        *flow = ControlFlow::WaitUntil(next_poll);
+        if *flow != ControlFlow::Exit {
+            *flow = ControlFlow::WaitUntil(next_poll);
+        }
     })
 }
 
-fn confirm_removal(name: &str) -> bool {
-    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication};
-    use objc2_foundation::{MainThreadMarker, NSString};
-    let mtm = MainThreadMarker::new().expect("menu events arrive on the main thread");
-    #[allow(deprecated)] // the replacement does not bring a menu bar app forward
-    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(&format!("Remove “{name}” from your devices?")));
-    alert.setInformativeText(&NSString::from_str(
-        "It stops syncing at once. To use it again, add it again."));
-    alert.addButtonWithTitle(&NSString::from_str("Remove"));
-    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-    alert.runModal() == NSAlertFirstButtonReturn
+impl App {
+    fn connect(&mut self, cfg: Config) {
+        self.disconnect();
+        self.server = cfg.relay.clone();
+        self.status = (Status::Wait, "Connecting…".into());
+        let last_seen = config::dir().ok().and_then(|d| fs::read_to_string(d.join("last-seen")).ok());
+        let (session, proxy) = (self.session, Mutex::new(self.proxy.clone()));
+        let (client, send) = Client::new(cfg, last_seen, self.settings.receive_dir.clone(),
+            Arc::new(move |e| drop(proxy.lock().unwrap().send_event(Ui::Net(session, e)))));
+        self.send = Some(send);
+        let run = move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build()
+                .expect("tokio runtime").block_on(client.run());
+        };
+        std::thread::Builder::new().name("net".into()).spawn(run).expect("a new thread");
+    }
+
+    /// Ends the connection and forgets everything about the group.
+    fn disconnect(&mut self) {
+        self.session += 1;
+        self.send = None;
+        self.me = None;
+        self.others.clear();
+        self.invite = None;
+        self.target = None;
+    }
+
+    fn command(&self, c: Cmd) {
+        if let Some(s) = &self.send {
+            let _ = s.send(c);
+        }
+    }
+
+    fn on_net(&mut self, e: Event) {
+        match e {
+            Event::Connecting => self.status = (Status::Wait, "Connecting…".into()),
+            Event::Connected => {
+                // A new group exists once its creator has connected. Joining takes one more step.
+                self.ready |= self.others.is_empty();
+                let text = if self.ready { "Connected" } else { "Waiting for the other device…" };
+                self.status = (Status::On, text.into());
+            }
+            Event::Offline(why) => {
+                eprintln!("offline: {why}");
+                if self.ready {
+                    self.status = (Status::Wait, "Offline, retrying…".into());
+                } else {
+                    self.setup_failed(format!("Cannot reach the server: {why}"));
+                }
+            }
+            Event::Rejected => {
+                eprintln!("refused by the relay");
+                if self.ready {
+                    self.status = (Status::Error, "This Mac was removed from the group".into());
+                } else if self.others.is_empty() {
+                    self.setup_failed("The server does not accept this access key.".into());
+                } else {
+                    self.setup_failed("This code was already used, replaced, or is older than \
+                        five minutes. Show a new one.".into());
+                }
+            }
+            Event::Joined(name) => {
+                self.ready = true;
+                self.invite = None;
+                self.status = (Status::On, "Connected".into());
+                self.notice = format!("Paired with {name}");
+            }
+            Event::Devices { me, others } => {
+                if self.target.as_ref().is_some_and(|t| others.iter().all(|d| d.id != *t)) {
+                    self.target = None;
+                }
+                self.me = Some(me);
+                self.others = others;
+            }
+            Event::Invite(code) => self.invite = Some((code, Instant::now())),
+            Event::Sent => self.status = (Status::On, "Clipboard sent".into()),
+            Event::Clip { id, ts, text } => {
+                if let Err(e) = config::write_private("last-seen", id.as_bytes()) {
+                    eprintln!("cannot save state: {e:#}");
+                }
+                // Keep something copied here after the other device sent its clip.
+                // Five seconds allow for clocks that differ a little.
+                if ts + 5000 >= self.last_local {
+                    self.clip.set(&text);
+                    self.copied = None; // a clipboard that was replaced needs no reading
+                    self.last_text = text;
+                }
+                self.status = (Status::On, "Clipboard received".into());
+            }
+            Event::Transfer(t) => {
+                if let Progress::Failed(why) = &t.state {
+                    eprintln!("transfer failed: {why}");
+                }
+                match self.transfers.iter_mut().find(|x| x.id == t.id) {
+                    Some(x) => *x = t,
+                    None => {
+                        self.transfers.insert(0, t);
+                        self.transfers.truncate(MAX_TRANSFERS);
+                    }
+                }
+            }
+            Event::Left => {
+                self.reset();
+                self.notice = "This Mac has left the group.".into();
+            }
+            Event::Idle => return,
+        }
+        self.show_status();
+    }
+
+    fn setup_failed(&mut self, why: String) {
+        self.disconnect();
+        self.status = (Status::Wait, "Not set up".into());
+        self.notice = why;
+    }
+
+    fn reset(&mut self) {
+        self.disconnect();
+        self.ready = false;
+        self.transfers.clear();
+        self.status = (Status::Wait, "Not set up".into());
+        for f in ["config.json", "last-seen"] {
+            if let Ok(d) = config::dir() {
+                let _ = fs::remove_file(d.join(f));
+            }
+        }
+    }
+
+    fn on_page(&mut self, d: Do) {
+        if !matches!(d, Do::Ready | Do::Target { .. }) {
+            self.notice.clear();
+        }
+        match d {
+            Do::Ready => {
+                // Lets the end-to-end check use the real page in debug builds.
+                #[cfg(debug_assertions)]
+                if let (Ok(js), Some((_, view))) = (std::env::var("TITIP_TEST_JS"), &self.page) {
+                    let _ = view.evaluate_script(&js);
+                }
+            }
+            Do::CopyCode => {
+                if let Some((code, _)) = &self.invite {
+                    self.clip.set(code); // not sent on, because this app set it
+                    self.notice = "Code copied. It works once.".into();
+                }
+            }
+            Do::Create { server, key, name } if !self.ready => {
+                match Config::new(server.trim(), key.trim(), name.trim()) {
+                    Ok(c) => self.connect(c),
+                    Err(e) => self.notice = format!("{e:#}"),
+                }
+            }
+            Do::Join { code, name } if !self.ready => match Config::from_pairing(&code, name.trim()) {
+                Ok(c) => self.connect(c),
+                Err(e) => self.notice = format!("{e:#}"),
+            },
+            Do::Create { .. } | Do::Join { .. } => {}
+            Do::CancelSetup if !self.ready => self.setup_failed(String::new()),
+            Do::CancelSetup => {}
+            Do::Invite => self.command(Cmd::Invite),
+            Do::CancelInvite => self.cancel_invite(),
+            Do::Remove { id } => self.command(Cmd::Remove(id)),
+            Do::SendClipboard => self.send_clipboard(),
+            Do::PickFiles { to } => {
+                if let Some(files) = rfd::FileDialog::new().set_title("Send Files").pick_files() {
+                    self.send_files(files, to);
+                }
+            }
+            Do::Target { to } => self.target = to,
+            Do::Show { id } => {
+                if let Some(p) = self.transfers.iter().find(|t| t.id == id).and_then(|t| t.path.as_ref()) {
+                    let _ = Command::new("open").arg("-R").arg(p).spawn();
+                }
+            }
+            Do::AutoSend { on } => self.set_auto_send(on),
+            Do::Login { on } => {
+                if let Err(e) = autostart::set(on) {
+                    self.notice = format!("Cannot change this: {e:#}");
+                }
+            }
+            Do::PickDir => {
+                let dialog = rfd::FileDialog::new().set_directory(&self.settings.receive_dir);
+                if let Some(d) = dialog.pick_folder() {
+                    self.settings.receive_dir = d.clone();
+                    self.command(Cmd::ReceiveIn(d));
+                    self.save_settings();
+                }
+            }
+            Do::Rename { name } => self.command(Cmd::Rename(name)),
+            // A device that was already removed has nobody to tell.
+            Do::Leave if self.status.0 == Status::Error => self.reset(),
+            Do::Leave => {
+                self.command(Cmd::Leave);
+                self.status = (Status::Wait, "Leaving…".into());
+            }
+        }
+        self.show_status();
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save() {
+            self.notice = format!("Cannot save the settings: {e:#}");
+        }
+    }
+
+    fn set_auto_send(&mut self, on: bool) {
+        self.settings.auto_send = on;
+        self.save_settings();
+        self.show_status();
+    }
+
+    fn cancel_invite(&mut self) {
+        if self.invite.take().is_some() {
+            self.command(Cmd::CancelInvite);
+        }
+    }
+
+    fn send_files(&mut self, paths: Vec<PathBuf>, to: Option<String>) {
+        for path in paths {
+            self.command(Cmd::SendFile { path, to: to.clone() });
+        }
+    }
+
+    fn send_clipboard(&mut self) {
+        match self.clip.text() {
+            None => self.notice = "The clipboard has no text to send.".into(),
+            Some(t) if t.len() > MAX_TEXT => self.notice = "The text is too large to send.".into(),
+            Some(t) => {
+                self.last_local = now_ms();
+                self.last_text = t.clone();
+                self.command(Cmd::Clip(t));
+            }
+        }
+        self.show_status();
+    }
+
+    fn poll(&mut self) {
+        if self.invite.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs() >= INVITE_TTL_S) {
+            self.invite = None;
+            self.show_status();
+        }
+        if self.clip.changed() {
+            self.last_local = now_ms();
+            self.copied = Some(Instant::now());
+        }
+        let Some(since) = self.copied.map(|t| t.elapsed()).filter(|&d| d >= SETTLE) else { return };
+        let text = self.clip.text();
+        if text.is_some() || since > GIVE_UP {
+            self.copied = None;
+        }
+        if let Some(t) = text.filter(|t| self.settings.auto_send && self.ready && *t != self.last_text) {
+            if t.len() <= MAX_TEXT {
+                self.last_text = t.clone();
+                self.command(Cmd::Clip(t));
+            } else {
+                self.notice = "The last copy was too large to send.".into();
+                self.show_status();
+            }
+        }
+    }
+
+    fn open(&mut self, target: &EventLoopWindowTarget<Ui>) {
+        target.set_activation_policy_at_runtime(ActivationPolicy::Regular);
+        if self.page.is_none() {
+            match self.build_page(target) {
+                Ok(p) => self.page = Some(p),
+                Err(e) => return eprintln!("cannot open the window: {e:#}"),
+            }
+        }
+        if let Some((w, _)) = &self.page {
+            w.set_minimized(false);
+            w.set_focus();
+        }
+    }
+
+    fn build_page(&self, target: &EventLoopWindowTarget<Ui>) -> Result<(Window, WebView)> {
+        let hidden = cfg!(debug_assertions) && std::env::var_os("TITIP_TEST_JS").is_some();
+        let window = WindowBuilder::new()
+            .with_title("Titip")
+            .with_inner_size(LogicalSize::new(760.0, 540.0))
+            .with_min_inner_size(LogicalSize::new(620.0, 440.0))
+            .with_visible(!hidden)
+            .build(target)?;
+        let (ipc, drop_) = (self.proxy.clone(), self.proxy.clone());
+        let view = WebViewBuilder::new()
+            .with_html(include_str!("ui.html"))
+            .with_ipc_handler(move |r| match serde_json::from_str(r.body()) {
+                Ok(d) => drop(ipc.send_event(Ui::Page(d))),
+                Err(e) => eprintln!("page: {e}: {}", if cfg!(debug_assertions) { r.body() } else { "" }),
+            })
+            .with_drag_drop_handler(move |e| {
+                if let DragDropEvent::Drop { paths, .. } = e {
+                    let _ = drop_.send_event(Ui::Dropped(paths));
+                }
+                false // the page also needs the event, to highlight the drop area
+            })
+            // Only the built-in page is ever shown.
+            .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
+            .with_devtools(false)
+            .build(&window)?;
+        Ok((window, view))
+    }
+
+    fn state(&self) -> Value {
+        let device = |d: &Device| json!({ "id": d.id, "name": d.name });
+        let invite = self.invite.as_ref().map(|(code, at)| {
+            let svg = qrcode::QrCode::new(code).map(|q| q.render::<qrcode::render::svg::Color>()
+                .min_dimensions(240, 240).build()).unwrap_or_default();
+            json!({ "svg": svg, "left": INVITE_TTL_S.saturating_sub(at.elapsed().as_secs()) })
+        });
+        let transfers: Vec<_> = self.transfers.iter().map(|t| json!({
+            "id": t.id, "name": t.name, "incoming": t.incoming, "size": t.size, "done": t.done,
+            "state": match &t.state { Progress::Active => "active", Progress::Done => "done", _ => "failed" },
+            "why": if let Progress::Failed(w) = &t.state { w } else { "" },
+            "path": t.path.is_some(),
+        })).collect();
+        json!({
+            "ready": self.ready,
+            "trying": !self.ready && self.send.is_some(),
+            "status": { "text": self.status.1, "kind": match self.status.0 {
+                Status::On => "on", Status::Wait => "wait", Status::Error => "error" } },
+            "notice": self.notice,
+            "me": self.me.as_ref().map(device),
+            "name": crate::device_name(),
+            "others": self.others.iter().map(device).collect::<Vec<_>>(),
+            "server": self.server,
+            "invite": invite,
+            "transfers": transfers,
+            "target": self.target,
+            "autoSend": self.settings.auto_send,
+            "login": autostart::is_on(),
+            "dir": self.settings.receive_dir,
+            "version": env!("CARGO_PKG_VERSION"),
+        })
+    }
+
+    /// Brings the menu bar item and the window up to date.
+    fn show_status(&self) {
+        if let Some(t) = &self.tray {
+            t.status.set_text(&self.status.1);
+            t.pause.set_checked(!self.settings.auto_send);
+            let _ = t.icon.set_icon_templated(Some(icon(self.status.0 == Status::On)));
+        }
+        if let Some((window, view)) = &self.page {
+            // Keep the pairing code out of screenshots and shared screens.
+            window.set_content_protection(self.invite.is_some());
+            if let Err(e) = view.evaluate_script(&format!("render({})", self.state())) {
+                eprintln!("cannot update the window: {e}");
+            }
+        }
+    }
 }
 
+fn tray() -> Result<Tray> {
+    let status = MenuItem::new("Starting…", false, None);
+    let pause = CheckMenuItem::with_id("pause", "Pause Automatic Sync", true, false, None);
+    let menu = Menu::with_items(&[
+        &status,
+        &PredefinedMenuItem::separator(),
+        &MenuItem::with_id("open", "Open Titip", true, None),
+        &MenuItem::with_id("send", "Send Clipboard Now", true, None),
+        &MenuItem::with_id("add", "Add Device…", true, None),
+        &pause,
+        &PredefinedMenuItem::separator(),
+        &MenuItem::with_id("quit", "Quit Titip", true, None),
+    ])?;
+    let icon = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_icon_templated(icon(false))
+        .with_tooltip("Titip")
+        // Lets macOS and menu bar managers remember where the user put it.
+        .with_autosave_name("Titip")
+        .build()?;
+    Ok(Tray { icon, status, pause })
+}
+
+/// Without an Edit menu, copy and paste shortcuts do nothing in the window.
+fn app_menu() -> Result<()> {
+    let about = AboutMetadata { version: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() };
+    let menu = Menu::with_items(&[
+        &Submenu::with_items("Titip", true, &[
+            &PredefinedMenuItem::about(None, Some(about)),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::hide(None),
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id("quit", "Quit Titip", true, Some("Cmd+Q".parse()?)),
+        ])?,
+        &Submenu::with_items("Edit", true, &[
+            &PredefinedMenuItem::undo(None),
+            &PredefinedMenuItem::redo(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::cut(None),
+            &PredefinedMenuItem::copy(None),
+            &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::select_all(None),
+        ])?,
+        &Submenu::with_items("Window", true, &[
+            &PredefinedMenuItem::minimize(None),
+            &PredefinedMenuItem::close_window(None),
+        ])?,
+    ])?;
+    menu.init_for_nsapp();
+    std::mem::forget(menu); // used until the app quits
+    Ok(())
+}
 /// Without this, macOS slows down timers of apps that have no visible window.
 fn prevent_app_nap() -> impl Sized {
     use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
@@ -263,56 +626,3 @@ fn icon(on: bool) -> Icon {
     Icon::from_rgba(px, N as u32, N as u32).expect("valid icon")
 }
 
-struct QrWindow {
-    window: Rc<Window>,
-    surface: Surface<Rc<Window>, Rc<Window>>,
-    code: qrcode::QrCode,
-    opened: Instant,
-}
-
-impl QrWindow {
-    fn open(target: &EventLoopWindowTarget<Ui>, data: &str) -> Result<Self> {
-        let window = Rc::new(
-            WindowBuilder::new()
-                .with_title("Scan with Titip on Your Phone")
-                .with_inner_size(LogicalSize::new(360.0, 360.0))
-                .with_resizable(false)
-                .with_always_on_top(true)
-                .with_content_protection(true)
-                .build(target)?,
-        );
-        window.set_focus();
-        let err = |e: softbuffer::SoftBufferError| anyhow::anyhow!("{e}");
-        let ctx = SoftContext::new(window.clone()).map_err(err)?;
-        let surface = Surface::new(&ctx, window.clone()).map_err(err)?;
-        window.request_redraw();
-        Ok(QrWindow { window, surface, code: qrcode::QrCode::new(data)?, opened: Instant::now() })
-    }
-
-    fn draw(&mut self) -> Result<()> {
-        let err = |e: softbuffer::SoftBufferError| anyhow::anyhow!("{e}");
-        let s = self.window.inner_size();
-        let (w, h) = (s.width as usize, s.height as usize);
-        self.surface
-            .resize(
-                NonZeroU32::new(s.width).context("empty window")?,
-                NonZeroU32::new(s.height).context("empty window")?,
-            )
-            .map_err(err)?;
-        let n = self.code.width();
-        let cells = self.code.to_colors();
-        let scale = (w.min(h) / (n + 8)).max(1);
-        let (ox, oy) = ((w.saturating_sub(n * scale)) / 2, (h.saturating_sub(n * scale)) / 2);
-        let mut buf = self.surface.buffer_mut().map_err(err)?;
-        for y in 0..h {
-            for x in 0..w {
-                let dark = x >= ox && y >= oy && {
-                    let (cx, cy) = ((x - ox) / scale, (y - oy) / scale);
-                    cx < n && cy < n && cells[cy * n + cx] == qrcode::Color::Dark
-                };
-                buf[y * w + x] = if dark { 0 } else { 0xffffff };
-            }
-        }
-        buf.present().map_err(err)
-    }
-}

@@ -1,6 +1,6 @@
 # Titip
 
-Clipboard sync between your own devices, over any network.
+Clipboard sync and file transfer between your own devices, over any network.
 *Titip* is Indonesian for handing something to someone to carry for you.
 
 Devices keep a connection to a small Cloudflare Worker, which forwards messages encrypted end to end.
@@ -9,9 +9,9 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 | Part | Folder | State |
 |---|---|---|
 | Relay (Cloudflare Worker) | `relay/` | deployed |
-| Mac menu bar app and CLI (Rust) | `desktop/` | text clipboard |
+| Mac menu bar app and CLI (Rust) | `desktop/` | text clipboard, files |
 | Android app (Kotlin, Android 13+) | `android/` | text clipboard |
-| Presentation control, files, Windows, Linux | | planned, in that order |
+| Presentation control, Windows, Linux | | planned, in that order |
 
 Each device has its own keys. A pairing code works for one device and expires after five minutes.
 Any device can remove another one, for example a lost phone.
@@ -25,13 +25,15 @@ npx wrangler deploy                     # prints the relay URL
 openssl rand -hex 32 > ../.relay-key    # ignored by git
 npx wrangler secret put RELAY_KEY < ../.relay-key
 
-cd .. && scripts/install-mac.sh --build-only
-desktop/target/Titip.app/Contents/MacOS/titip init https://<relay URL> < .relay-key
-scripts/install-mac.sh
+cd .. && scripts/install-mac.sh
 ```
+
+Titip opens its window. Choose *Start a new group*, and enter the relay URL and the content of `.relay-key`.
+Only this first device needs them. Every other device gets the address from the pairing code.
 
 This device's private key is stored in `~/Library/Application Support/Titip/config.json`, readable only by your user.
 The log is `~/Library/Logs/Titip.log`.
+The same program is also a command line tool: `~/Applications/Titip.app/Contents/MacOS/titip help`.
 
 ## Add a phone
 
@@ -44,7 +46,7 @@ adb install --user 0 -r android/app/build/outputs/apk/release/app-release.apk
 
 `--user 0` keeps a second copy out of Samsung's Dual Messenger profile.
 
-On the Mac choose *Add Device…* in the menu bar, or open Titip from Spotlight. Then scan the code in the phone app.
+On the Mac choose *Add Device* in the Titip window. Then scan the code in the phone app.
 Then allow running in the background, and add the Quick Settings tile.
 
 The APK is signed with this computer's `~/.android/debug.keystore`.

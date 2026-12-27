@@ -16,6 +16,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Plain {
     Clip { ts: u64, text: String },
+    File { file: String, name: String, size: u64, key: Key32 },
     Roster { v: u64, devices: Vec<Device> },
     Join {
         name: String,
@@ -35,22 +36,21 @@ pub fn pair_key(private: &Key32, public: &Key32) -> Key32 {
     kdf(&Key32(dh.to_bytes()), "titip/v2/pair")
 }
 
-fn seal_with(nonce: [u8; 12], key: &Key32, aad: &str, msg: &[u8]) -> String {
+fn seal_with(nonce: [u8; 12], key: &Key32, aad: &str, msg: &[u8]) -> Vec<u8> {
     let ct = Aes256Gcm::new_from_slice(&key.0)
         .unwrap()
         .encrypt(&Nonce::from(nonce), Payload { msg, aad: aad.as_bytes() })
         .expect("encryption cannot fail for short messages");
-    STANDARD.encode([&nonce[..], &ct].concat())
+    [&nonce[..], &ct].concat()
 }
 
-pub fn seal(key: &Key32, aad: &str, msg: &[u8]) -> String {
+pub fn seal_bytes(key: &Key32, aad: &str, msg: &[u8]) -> Vec<u8> {
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).expect("system random generator");
     seal_with(nonce, key, aad, msg)
 }
 
-pub fn open(key: &Key32, aad: &str, sealed: &str) -> Result<Vec<u8>> {
-    let raw = STANDARD.decode(sealed)?;
+pub fn open_bytes(key: &Key32, aad: &str, raw: &[u8]) -> Result<Vec<u8>> {
     if raw.len() < 28 {
         bail!("message too short");
     }
@@ -61,8 +61,17 @@ pub fn open(key: &Key32, aad: &str, sealed: &str) -> Result<Vec<u8>> {
         .map_err(|_| anyhow!("message does not decrypt"))
 }
 
-/// Returns the body and one wrapped key for each other member.
-pub fn seal_message(cfg: &Config, id: &str, p: &Plain) -> (String, BTreeMap<String, String>) {
+pub fn seal(key: &Key32, aad: &str, msg: &[u8]) -> String {
+    STANDARD.encode(seal_bytes(key, aad, msg))
+}
+
+pub fn open(key: &Key32, aad: &str, sealed: &str) -> Result<Vec<u8>> {
+    open_bytes(key, aad, &STANDARD.decode(sealed)?)
+}
+
+/// Returns the body and one wrapped key for each other member, or only for those in `to`.
+pub fn seal_message(cfg: &Config, id: &str, p: &Plain, to: Option<&[String]>)
+    -> (String, BTreeMap<String, String>) {
     let me = &cfg.device;
     let content = Key32::random();
     let body = seal(&content, &format!("v2|{id}|{me}"), &serde_json::to_vec(p).unwrap());
@@ -70,7 +79,8 @@ pub fn seal_message(cfg: &Config, id: &str, p: &Plain) -> (String, BTreeMap<Stri
         let key = pair_key(&cfg.private, &d.public);
         seal(&key, &format!("v2|{id}|{me}|{}", d.id), &content.0)
     };
-    (body, cfg.peers().map(|d| (d.id.clone(), wrap(d))).collect())
+    (body, cfg.peers().filter(|d| to.is_none_or(|t| t.contains(&d.id)))
+        .map(|d| (d.id.clone(), wrap(d))).collect())
 }
 
 pub fn open_message(cfg: &Config, id: &str, from: &str, body: &str, key: &str) -> Result<Plain> {
@@ -91,7 +101,7 @@ mod tests {
         let mut b = Config::from_pairing(&a.pairing(&Key32::random()), "B").unwrap();
         a.devices.push(b.devices[0].clone());
         let p = Plain::Clip { ts: 5, text: "héllo 👋".into() };
-        let (body, keys) = seal_message(&a, "id", &p);
+        let (body, keys) = seal_message(&a, "id", &p, None);
         assert_eq!(keys.len(), 1);
         let k = &keys[&b.device];
         assert_eq!(open_message(&b, "id", &a.device, &body, k).unwrap(), p);
@@ -115,7 +125,7 @@ mod tests {
         assert_eq!(kdf(&k("invite"), "titip/v2/invite-key"), k("invite_key"));
         let nonce: [u8; 12] = hex::decode(s("nonce")).unwrap().try_into().unwrap();
         let plain = s("plain");
-        assert_eq!(seal_with(nonce, &k("pair_key"), &s("aad"), plain.as_bytes()), s("sealed"));
+        assert_eq!(STANDARD.encode(seal_with(nonce, &k("pair_key"), &s("aad"), plain.as_bytes())), s("sealed"));
         assert_eq!(open(&k("pair_key"), &s("aad"), &s("sealed")).unwrap(), plain.as_bytes());
     }
 }

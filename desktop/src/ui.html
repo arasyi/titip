@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Titip</title>
+<style>
+:root { color-scheme: light dark; --bg:#fff; --side:#f3f4f4; --card:#f6f7f7; --line:#e2e5e5; --text:#1b1f1f; --dim:#687070;
+  --accent:#0f8276; --accent-text:#fff; --bad:#c0392b; --bad-bg:#fdecea; --soft:#e0f1ef; }
+@media (prefers-color-scheme: dark) { :root { --bg:#1c1f1f; --side:#252929; --card:#272b2b; --line:#373d3d; --text:#eceeee; --dim:#9ba4a4;
+  --accent:#2aa596; --accent-text:#06211e; --bad:#ff7b6e; --bad-bg:#42241f; --soft:#1f3b38; } }
+* { box-sizing:border-box; }
+html,body { height:100%; margin:0; }
+body { font:13px/1.45 -apple-system,system-ui,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); cursor:default;
+  user-select:none; -webkit-user-select:none; }
+[hidden] { display:none !important; }
+h1 { font-size:20px; margin:0 0 4px; letter-spacing:-.2px; } h2 { font-size:12px; font-weight:600; color:var(--dim); margin:22px 0 8px; }
+p { margin:0; } .dim { color:var(--dim); }
+button { font:inherit; font-weight:500; border:1px solid var(--line); background:var(--bg); color:var(--text); border-radius:7px; padding:5px 12px; }
+button:active { filter:brightness(.94); } button:disabled { opacity:.45; }
+button.main { background:var(--accent); border-color:transparent; color:var(--accent-text); }
+button.quiet { border-color:transparent; background:none; color:var(--accent); padding:5px 8px; }
+button.bad { color:var(--bad); }
+button:focus-visible, input:focus-visible, select:focus-visible, nav button:focus-visible { outline:3px solid color-mix(in srgb,var(--accent) 45%,transparent); outline-offset:1px; }
+input[type=text], input[type=password], select, textarea { font:inherit; width:100%; padding:7px 10px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--text); }
+textarea { resize:none; height:76px; }
+label.field { display:block; margin:14px 0 0; font-weight:500; } label.field > :is(input,textarea) { margin-top:5px; font-weight:400; }
+svg.i { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+
+#app { display:flex; height:100%; }
+aside { width:190px; background:var(--side); border-right:1px solid var(--line); padding:18px 10px 14px; display:flex; flex-direction:column; }
+.brand { display:flex; align-items:center; gap:10px; padding:0 8px 18px; font-size:16px; font-weight:650; }
+.logo { width:30px; height:30px; border-radius:8px; background:linear-gradient(#149e8f,#0a5c5c); color:#fff; display:grid; place-items:center; }
+nav button { width:100%; display:flex; gap:10px; align-items:center; border:0; background:none; padding:7px 10px; margin-bottom:2px; text-align:left; }
+nav button[aria-current=page] { background:var(--soft); color:var(--accent); font-weight:600; }
+.state { margin-top:auto; padding:10px; display:flex; gap:8px; align-items:center; font-size:12px; color:var(--dim); }
+.dot { width:9px; height:9px; border-radius:50%; background:#e0a100; flex:none; } .on .dot { background:#22a06b; } .error .dot { background:var(--bad); }
+main { flex:1; overflow:auto; padding:26px 30px; position:relative; }
+.head { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:18px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+.row { display:flex; align-items:center; gap:12px; padding:11px 14px; min-height:54px; } .row + .row { border-top:1px solid var(--line); }
+.row .grow { flex:1; min-width:0; } .row .grow > * { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.row .name { font-weight:550; } .row .sub { font-size:12px; color:var(--dim); } .row .sub.bad { color:var(--bad); white-space:normal; }
+.badge { width:34px; height:34px; border-radius:9px; display:grid; place-items:center; background:var(--soft); color:var(--accent); flex:none; }
+.empty { padding:30px 20px; text-align:center; color:var(--dim); }
+.notice { background:var(--soft); border-radius:9px; padding:9px 12px; margin-bottom:16px; user-select:text; -webkit-user-select:text; }
+.notice.bad { background:var(--bad-bg); color:var(--bad); }
+.qr { display:flex; gap:22px; align-items:center; padding:20px; } .qr .code { width:216px; height:216px; background:#fff; border-radius:10px; flex:none; padding:4px; } .qr svg { width:100%; height:100%; display:block; }
+.qr ol { margin:8px 0 14px; padding-left:18px; } .qr li { margin:5px 0; }
+.drop { border:1.5px dashed var(--line); border-radius:12px; padding:26px; text-align:center; } .drop.over { border-color:var(--accent); background:var(--soft); }
+.drop .to { display:flex; gap:8px; justify-content:center; align-items:center; margin-top:14px; } .drop select { width:auto; max-width:230px; }
+progress { width:100%; height:5px; margin-top:6px; appearance:none; border:0; border-radius:3px; overflow:hidden; background:var(--line); display:block; }
+progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-progress-value { background:var(--accent); transition:width .2s; }
+.switch { appearance:none; width:38px; height:22px; border-radius:11px; background:var(--line); position:relative; margin:0; transition:background .15s; flex:none; }
+.switch::after { content:""; position:absolute; width:18px; height:18px; border-radius:50%; background:#fff; top:2px; left:2px; box-shadow:0 1px 2px #0004; transition:left .15s; }
+.switch:checked { background:var(--accent); } .switch:checked::after { left:18px; }
+
+#setup { height:100%; overflow:auto; display:grid; place-items:center; padding:24px; }
+#setup .box { width:400px; max-width:100%; } #setup .logo { width:64px; height:64px; border-radius:17px; margin:0 auto 14px; } #setup .logo svg { width:40px; height:40px; }
+#setup .top { text-align:center; margin-bottom:22px; } .choices { display:grid; gap:10px; }
+.choice { display:flex; gap:14px; align-items:center; text-align:left; padding:14px; border-radius:12px; background:var(--card); font-weight:400; } .choice b { display:block; font-weight:600; }
+.actions { display:flex; justify-content:space-between; margin-top:20px; }
+@media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
+</style></head>
+<body>
+<svg hidden>
+  <symbol id="sync" viewBox="0 0 24 24"><path d="M5.5 8.4h13m-3-3 3 3-3 3M18.5 15.6h-13m3-3-3 3 3 3"/></symbol>
+  <symbol id="devices" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="10" rx="1.5"/><path d="M2 19h11"/><rect x="16" y="9" width="6" height="11" rx="1.5" fill="var(--bg)"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></symbol>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M12 5v14m-6-6 6 6 6-6"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="code" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2m4-2v6h-6"/></symbol>
+</svg>
+
+<div id="setup" hidden><div class="box">
+  <div class="top"><div class="logo"><svg class="i"><use href="#sync"/></svg></div>
+    <h1>Welcome to Titip</h1><p class="dim">Copy on one device, paste on another, on any network.</p></div>
+  <div class="notice bad" data-notice hidden role="alert"></div>
+  <div id="choose" class="choices">
+    <button class="choice" data-step="join"><span class="badge"><svg class="i"><use href="#code"/></svg></span><span><b>Join my devices</b><span class="dim">Titip already runs on another device</span></span></button>
+    <button class="choice" data-step="create"><span class="badge"><svg class="i"><use href="#plus"/></svg></span><span><b>Start a new group</b><span class="dim">This is the first device, and I have a Titip server</span></span></button>
+  </div>
+  <form id="join" hidden>
+    <p class="dim">On the other device, choose Add Device and copy its code. It brings the server address along.</p>
+    <label class="field">Pairing code<textarea name="code" placeholder="titip://pair?…" spellcheck="false" required></textarea></label>
+    <label class="field">Name of this computer<input type="text" name="name" maxlength="40" required></label>
+    <div class="actions"><button type="button" data-step="choose">Back</button><button class="main">Join</button></div>
+  </form>
+  <form id="create" hidden>
+    <label class="field">Server address<input type="text" name="server" placeholder="https://titip-relay.example.workers.dev" spellcheck="false" autocapitalize="off" required></label>
+    <label class="field">Access key<input type="password" name="key" required></label>
+    <p class="dim" style="margin-top:6px">The RELAY_KEY of your server. Only this first device needs it.</p>
+    <label class="field">Name of this computer<input type="text" name="name" maxlength="40" required></label>
+    <div class="actions"><button type="button" data-step="choose">Back</button><button class="main">Create</button></div>
+  </form>
+  <div id="trying" hidden style="text-align:center"><p id="tryingText"></p><button style="margin-top:16px" data-do="cancelSetup">Cancel</button></div>
+</div></div>
+
+<div id="app" hidden>
+  <aside><div class="brand"><div class="logo"><svg class="i"><use href="#sync"/></svg></div>Titip</div>
+    <nav><button data-tab="devices"><svg class="i"><use href="#devices"/></svg>Devices</button>
+      <button data-tab="files"><svg class="i"><use href="#file"/></svg>Files</button>
+      <button data-tab="settings"><svg class="i"><use href="#gear"/></svg>Settings</button></nav>
+    <div class="state" id="state" role="status"><span class="dot"></span><span></span></div></aside>
+  <main>
+    <div class="notice" data-notice hidden role="status"></div>
+    <section id="devices-tab">
+      <div class="head"><div><h1>Devices</h1><p class="dim">Text you copy on one of them can be pasted on the others.</p></div>
+        <button class="main" data-do="invite" id="add">Add Device</button></div>
+      <div class="card" id="invite" hidden style="margin-bottom:16px"><div class="qr"><div class="code" role="img" aria-label="Pairing code"></div><div>
+        <b>Add a device</b><ol><li>Open Titip on the new device.</li><li>Scan this code, or paste it.</li></ol>
+        <p class="dim">Works once. Valid for <span id="left"></span>.</p>
+        <p style="margin-top:12px"><button data-do="copyCode">Copy Code</button> <button class="quiet" data-do="cancelInvite">Cancel</button></p></div></div></div>
+      <div class="card" id="list"></div>
+      <h2>Clipboard</h2>
+      <div class="card"><div class="row"><div class="grow"><div class="name">Send what I copy automatically</div><div class="sub">Passwords marked as private are never sent</div></div>
+        <input type="checkbox" class="switch" data-set="autoSend" aria-label="Send what I copy automatically"></div>
+        <div class="row"><div class="grow"><div class="name">Send the clipboard now</div></div><button data-do="sendClipboard" data-needs-peer>Send</button></div></div>
+    </section>
+    <section id="files-tab" hidden>
+      <div class="head"><div><h1>Files</h1><p class="dim">Up to 200 MB each. Devices that are offline get them within 24 hours.</p></div></div>
+      <div class="drop" id="drop"><p><b>Drop files here</b></p><div class="to"><span class="dim">Send to</span><select id="target" aria-label="Send to"></select>
+        <button class="main" id="pick" data-needs-peer>Choose Files…</button></div></div>
+      <h2>Recent</h2><div class="card" id="transfers"></div>
+    </section>
+    <section id="settings-tab" hidden>
+      <div class="head"><h1>Settings</h1></div>
+      <div class="card">
+        <div class="row"><div class="grow"><div class="name">Name of this computer</div></div><input type="text" id="name" maxlength="40" style="width:230px" aria-label="Name of this computer"></div>
+        <div class="row"><div class="grow"><div class="name">Open at login</div></div><input type="checkbox" class="switch" data-set="login" aria-label="Open at login"></div>
+        <div class="row"><div class="grow"><div class="name">Save received files in</div><div class="sub" id="dir"></div></div><button data-do="pickDir">Change…</button></div></div>
+      <h2>Server</h2>
+      <div class="card"><div class="row"><div class="grow"><div class="name" id="server" style="user-select:text;-webkit-user-select:text"></div>
+        <div class="sub">New devices get this address from the pairing code</div></div></div>
+        <div class="row"><div class="grow"><div class="name">Leave this group</div><div class="sub">Needed to change to another server</div></div><span id="leave" style="display:flex;gap:8px"></span></div></div>
+      <p class="dim" style="margin-top:18px">Titip <span id="version"></span></p>
+    </section>
+  </main>
+</div>
+<script>
+const $ = (s) => document.querySelector(s), all = (s) => document.querySelectorAll(s);
+const send = (d, o) => window.ipc.postMessage(JSON.stringify({ do: d, ...o }));
+let s = {}, tab = "devices", step = "choose", asking = null, deadline = 0;
+
+// Names and file names come from other devices, so they are only ever set as text.
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids.filter((k) => k != null)); return e;
+}
+function pic(name) {
+  const NS = "http://www.w3.org/2000/svg", v = document.createElementNS(NS, "svg"), u = document.createElementNS(NS, "use");
+  v.setAttribute("class", "i"); u.setAttribute("href", "#" + name); v.append(u); return v;
+}
+const row = (icon, name, sub, ...end) => el("div", { className: "row" }, el("span", { className: "badge" }, pic(icon)),
+  el("div", { className: "grow" }, el("div", { className: "name", textContent: name }), sub), ...end);
+const text = (t, c = "sub") => el("div", { className: c, textContent: t });
+const size = (n) => n < 1e3 ? n + " B" : n < 1e6 ? (n / 1e3).toFixed(0) + " KB" : (n / 1e6).toFixed(1) + " MB";
+
+/** A button that asks once more before it acts. */
+function confirmed(key, label, question, act) {
+  if (asking !== key) return [el("button", { className: "quiet bad", textContent: label, onclick() { asking = key; draw(); } })];
+  return [el("button", { textContent: "Cancel", onclick() { asking = null; draw(); } }),
+    el("button", { className: "bad", textContent: question, onclick() { asking = null; act(); draw(); } })];
+}
+
+function render(next) { s = next; if (s.invite) deadline = Date.now() + s.invite.left * 1000; draw(); }
+
+function draw() {
+  $("#setup").hidden = s.ready; $("#app").hidden = !s.ready;
+  for (const n of all("[data-notice]")) { n.hidden = !s.notice; n.textContent = s.notice; }
+  if (!s.ready) {
+    for (const id of ["choose", "join", "create"]) $("#" + id).hidden = s.trying || step !== id;
+    $("#trying").hidden = !s.trying; $("#tryingText").textContent = s.status.text;
+    for (const i of all("#setup input[name=name]")) i.value ||= s.name;
+    return;
+  }
+  step = "choose";
+  for (const f of all("form")) f.reset();
+  for (const b of all("[data-tab]")) {
+    b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+    $(`#${b.dataset.tab}-tab`).hidden = b.dataset.tab !== tab;
+  }
+  $("#state").className = "state " + s.status.kind; $("#state").lastChild.textContent = s.status.text;
+  for (const b of all("[data-needs-peer]")) b.disabled = !s.others.length;
+
+  $("#add").hidden = !!s.invite; $("#invite").hidden = !s.invite;
+  if (s.invite) { $("#invite .code").innerHTML = s.invite.svg; tick(); } else $("#invite .code").textContent = "";
+  $("#list").replaceChildren(
+    s.me ? row("devices", s.me.name, text("This computer")) : "",
+    ...s.others.map((d) => row("devices", d.name, null,
+      asking === d.id ? null : el("button", { textContent: "Send File…", onclick: () => send("pickFiles", { to: d.id }) }),
+      ...confirmed(d.id, "Remove", "Remove", () => send("remove", { id: d.id })))),
+    s.others.length || s.invite ? "" : el("div", { className: "row dim", textContent: "No other device yet. Add your phone to start syncing." }));
+
+  const t = $("#target");
+  t.replaceChildren(el("option", { value: "", textContent: "All devices" }), ...s.others.map((d) => el("option", { value: d.id, textContent: d.name })));
+  t.value = s.target ?? "";
+  $("#transfers").replaceChildren(...s.transfers.map((f) => row(f.incoming ? "down" : "up", f.name,
+    f.state === "active" ? el("div", {}, text(`${f.incoming ? "Receiving" : "Sending"}, ${size(f.done)} of ${size(f.size)}`), el("progress", { max: f.size || 1, value: f.done }))
+      : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}, ${size(f.size)}`) : text("Failed: " + f.why, "sub bad"),
+    f.path && f.state === "done" ? el("button", { textContent: "Show in Finder", onclick: () => send("show", { id: f.id }) }) : null)));
+  if (!s.transfers.length) $("#transfers").append(el("div", { className: "empty", textContent: "Files you send or receive appear here." }));
+
+  for (const c of all("[data-set]")) c.checked = s[c.dataset.set];
+  if (document.activeElement !== $("#name")) $("#name").value = s.me?.name ?? "";
+  $("#dir").textContent = s.dir; $("#server").textContent = s.server; $("#version").textContent = s.version;
+  $("#leave").replaceChildren(...confirmed("leave", "Leave", "Leave Group", () => send("leave")));
+}
+
+function tick() {
+  const n = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+  $("#left").textContent = `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
+}
+setInterval(() => s.invite && tick(), 1000);
+for (const b of all("[data-tab]")) b.onclick = () => { tab = b.dataset.tab; asking = null; draw(); };
+for (const b of all("[data-step]")) b.onclick = () => { step = b.dataset.step; s.notice = ""; draw(); $(`#${step} :is(textarea,input)`)?.focus(); };
+for (const b of all("[data-do]")) b.onclick = () => send(b.dataset.do);
+for (const c of all("[data-set]")) c.onchange = () => send(c.dataset.set, { on: c.checked });
+for (const f of all("form")) f.onsubmit = (e) => { e.preventDefault(); send(f.id, Object.fromEntries(new FormData(f))); };
+$("#pick").onclick = () => send("pickFiles", { to: $("#target").value || null });
+$("#target").onchange = () => send("target", { to: $("#target").value || null });
+$("#name").onchange = () => send("rename", { name: $("#name").value });
+$("#name").onkeydown = (e) => { if (e.key === "Enter") e.target.blur(); };
+// Files dropped anywhere are sent, so show where that happens.
+let depth = 0;
+addEventListener("dragenter", (e) => { e.preventDefault(); if (s.ready && !depth++) { tab = "files"; draw(); } $("#drop").classList.add("over"); });
+addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("#drop").classList.remove("over"); } });
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", (e) => { e.preventDefault(); depth = 0; $("#drop").classList.remove("over"); });
+addEventListener("contextmenu", (e) => { if (!/INPUT|TEXTAREA/.test(e.target.tagName)) e.preventDefault(); });
+addEventListener("load", () => send("ready"));
+</script></body></html>

@@ -24,11 +24,24 @@ pair() { # inviting home, new home
   TITIP_HOME=$1 $bin pair >$tmp/code 2>/dev/null & local p=$!
   for i in {1..50}; do [[ -s $tmp/code ]] && break; sleep .1; done
   TITIP_HOME=$2 $bin join <$tmp/code >/dev/null && wait $p && echo "ok    paired" || { echo "FAIL  pairing"; fail=1; }; }
-echo -n k | TITIP_HOME=$A $bin init http://127.0.0.1:$port >/dev/null
-pair $A $B; pair $B $C   # A learns about C from B
+# The Mac app sets up a new group in its own window, and copies the pairing code from there.
+mkdir -p $A $tmp/in-a $tmp/in-b
+echo "{\"receive_dir\":\"$tmp/in-a\"}" >$A/settings.json
+js="const f=(n,v)=>document.querySelector('#create [name='+n+']').value=v;let done={};
+const once=(k,ok,act)=>{if(ok&&!done[k]){done[k]=1;act()}};
+setInterval(()=>{once('new',s.ready===false,()=>{document.querySelector('[data-step=create]').click();
+f('server','http://127.0.0.1:$port');f('key',KEY);f('name','Test Mac');document.querySelector('#create .main').click()});
+once('invite',s.ready,()=>document.querySelector('#add').click());
+once('copy',s.invite,()=>document.querySelector('[data-do=copyCode]').click())},100)"
+TITIP_HOME=$A TITIP_PASTEBOARD=$pb TITIP_TEST_JS="let KEY='wrong';$js" $bin 2>$tmp/wrong.log & w=$!
+expect "a wrong access key is refused" 8 'grep -q "refused by the relay" $tmp/wrong.log'
+kill $w; wait $w 2>/dev/null; [[ -e $A/config.json ]] && { echo "FAIL  wrong key was saved"; fail=1; }
+TITIP_HOME=$A TITIP_PASTEBOARD=$pb TITIP_TEST_JS="let KEY='k';$js" $bin 2>$tmp/a.log & app=$!; pids+=$app
+expect "the window creates a group and shows a code" 10 '[[ $(paste) == titip://pair* ]]'
+paste | TITIP_HOME=$B $bin join >/dev/null && echo "ok    joined with that code" || { echo "FAIL  join"; fail=1; }
+pair $B $C   # A learns about C from B
 TITIP_HOME=$B $bin join <$tmp/code 2>/dev/null && { echo "FAIL  second join"; fail=1; }
-TITIP_HOME=$A TITIP_PASTEBOARD=$pb $bin 2>$tmp/a.log & app=$!; pids+=$app
-listen_b() { TITIP_HOME=$B $bin listen >>$tmp/b.out 2>>$tmp/b.log & b_pid=$!; pids+=$b_pid; }
+listen_b() { TITIP_HOME=$B $bin listen $tmp/in-b >>$tmp/b.out 2>>$tmp/b.log & b_pid=$!; pids+=$b_pid; }
 listen_b
 expect "other device connects" 10 'grep -q connected $tmp/b.log'
 sleep 2
@@ -51,6 +64,13 @@ curl -sf localhost:$port/health >/dev/null && { echo "FAIL  relay is still up"; 
 copy "copied offline"; sleep 1
 relay; up
 expect "copy made while the relay was down arrives later" 40 'got "copied offline"'
+# Three chunks, sent while one recipient is online and checked byte by byte.
+f=$tmp/laporan\ akhir.bin; head -c 2500000 /dev/urandom >$f; : >$tmp/empty.txt
+TITIP_HOME=$C $bin send-file $f && TITIP_HOME=$C $bin send-file $f && TITIP_HOME=$C $bin send-file $tmp/empty.txt || { echo "FAIL  send file"; fail=1; }
+expect "files arrive intact on the Mac" 10 'cmp -s $f $tmp/in-a/laporan\ akhir.bin && cmp -s $f "$tmp/in-a/laporan akhir (2).bin" && [[ -f $tmp/in-a/empty.txt ]]'
+expect "and on the other device" 10 'cmp -s $f $tmp/in-b/laporan\ akhir.bin && [[ -f $tmp/in-b/empty.txt ]]'
+sleep .5; ls -A $tmp/in-a $tmp/in-b | grep -q '\.titip$' && { echo "FAIL  partial files left"; fail=1; }
+TITIP_HOME=$C $bin send-file $tmp 2>/dev/null && { echo "FAIL  sent a folder"; fail=1; }
 b_id=$(TITIP_HOME=$B $bin devices | awk '/this device/{print $1}')
 TITIP_HOME=$C $bin remove $b_id
 expect "a removed device is told so and stops" 5 '! kill -0 $b_pid 2>/dev/null'
@@ -63,5 +83,14 @@ got "after removal" && { echo "FAIL  removed device got text"; fail=1; } || echo
 grep -q $b_id $A/config.json && { echo "FAIL  roster still lists it"; fail=1; } || echo "ok    the other roster dropped it"
 kill -0 $app 2>/dev/null && echo "ok    app is still running" || { echo "FAIL  app died"; fail=1; }
 [[ $(stat -f %Lp $A/config.json) == 600 ]] && echo "ok    config is private" || { echo "FAIL  config mode"; fail=1; }
+kill $app; wait $app 2>/dev/null
+js="let done={};const once=(k,ok,act)=>{if(ok&&!done[k]){done[k]=1;act()}};const btn=(t)=>[...document.querySelectorAll('#leave button')].find(b=>b.textContent===t);
+setInterval(()=>{const n=document.querySelector('#name');once('name',s.status?.kind==='on',()=>{n.value='New Name';n.onchange()});
+once('ask',s.me?.name==='New Name',()=>setTimeout(()=>{btn('Leave').click();setTimeout(()=>btn('Leave Group').click(),200)},2500))},100)"
+TITIP_HOME=$A TITIP_PASTEBOARD=$pb TITIP_TEST_JS=$js $bin 2>>$tmp/a.log & app=$!; pids+=$app
+expect "renaming reaches the other device" 10 'grep -q "New Name" $C/config.json'
+expect "leaving deletes this Mac's keys" 10 '[[ ! -e $A/config.json ]]'
+expect "and the other device drops it" 5 '! grep -q "New Name" $C/config.json'
+kill -0 $app 2>/dev/null || { echo "FAIL  app died after leaving"; fail=1; }
 (( fail )) && { echo "--- app log"; cat $tmp/a.log; echo "--- device log"; cat $tmp/b.log; }
 exit $fail

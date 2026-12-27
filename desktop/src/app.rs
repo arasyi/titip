@@ -97,6 +97,8 @@ pub fn run(cfg: Config) -> Result<()> {
                     .with_menu(Box::new(menu.take().unwrap()))
                     .with_icon_templated(icon(false))
                     .with_tooltip("Titip")
+                    // Lets macOS and menu bar managers remember where the user put it.
+                    .with_autosave_name("Titip")
                     .build()
                     .map_err(|e| eprintln!("no menu bar icon: {e}"))
                     .ok();
@@ -117,6 +119,11 @@ pub fn run(cfg: Config) -> Result<()> {
                     Ok(w) => qr = Some(w),
                     Err(e) => eprintln!("cannot show the pairing code: {e:#}"),
                 }
+            }
+            // Opened again from Finder or Spotlight. Menu bar managers and a full menu bar can hide
+            // the icon, so this must work without it.
+            TaoEvent::Reopen { .. } => {
+                let _ = send.send(Cmd::Invite);
             }
             TaoEvent::UserEvent(Ui::Net(Event::Idle)) => {}
             TaoEvent::UserEvent(Ui::Net(e)) => {

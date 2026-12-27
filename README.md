@@ -42,7 +42,7 @@ echo sdk.dir=/opt/homebrew/share/android-commandlinetools > android/local.proper
 adb install -r android/app/build/outputs/apk/release/app-release.apk
 ```
 
-On the Mac choose *Add Device…*, and scan the code in the phone app.
+On the Mac choose *Add Device…* in the menu bar, or open Titip from Spotlight. Then scan the code in the phone app.
 Then allow running in the background, and add the Quick Settings tile.
 
 The APK is signed with this computer's `~/.android/debug.keystore`.

@@ -1,0 +1,49 @@
+#!/bin/zsh
+# Runs the release APK in a connected emulator against the live relay, in a temporary group.
+# Uses the CLI as the computer side. Only for emulators: it clears the app's data.
+set -u
+root=${0:A:h:h}; bin=$root/desktop/target/debug/titip
+adb=(${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}/platform-tools/adb -e)
+relay=${1:?relay URL}; out=${2:-$(mktemp -d)}; mkdir -p $out
+export TITIP_HOME=$(mktemp -d); fail=0
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf $TITIP_HOME' EXIT
+ui() { $adb exec-out uiautomator dump /dev/tty 2>/dev/null; }
+has() { ui | grep -qF -- "$1"; }
+tap() { # text of the element
+  local b=$(ui | tr '>' '\n' | grep -iF "text=\"$1\"" | head -1 | grep -oE '\[[0-9]+,[0-9]+\]' | tr -d '[]' | tr ',\n' '  ')
+  [[ -n $b ]] || { echo "      no element: $1"; return 1; }
+  local -a c=(${=b}); $adb shell input tap $(( (c[1]+c[3])/2 )) $(( (c[2]+c[4])/2 )); sleep 1; }
+expect() { for i in {1..$2}; do eval $3 && { echo "ok    $1"; return; }; sleep 1; done; echo "FAIL  $1"; fail=1; $adb exec-out screencap -p > $out/fail-${1// /-}.png; }
+shot() { $adb exec-out screencap -p > $out/$1.png; }
+
+$adb shell pm clear id.titip.app >/dev/null
+$adb shell pm grant id.titip.app android.permission.POST_NOTIFICATIONS
+$bin init $relay < $root/.relay-key >/dev/null || exit 1
+$bin pair > $TITIP_HOME/code 2>/dev/null & p=$!
+$adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 2; shot 1-unpaired
+until [[ -s $TITIP_HOME/code ]]; do sleep .2; done
+tap "Enter pairing code"; $adb shell "input text '$(cat $TITIP_HOME/code)'"; tap Pair
+expect "phone pairs" 15 '! kill -0 $p 2>/dev/null'; wait $p || fail=1
+expect "phone shows Connected" 8 'has Connected'; shot 2-paired
+$bin devices
+$bin listen > $TITIP_HOME/got 2>/dev/null & l=$!; sleep 3
+$adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "from-share" -n id.titip.app/.ShareActivity >/dev/null
+expect "shared text reaches the computer" 8 'grep -qx from-share $TITIP_HOME/got'
+kill $l; wait $l 2>/dev/null
+$adb shell input keyevent HOME; sleep 1
+echo -n "from-computer" | $bin send; sleep 2
+$bin listen > $TITIP_HOME/got 2>/dev/null & l=$!; sleep 3
+# The app was in the background, so the text can only come back if the phone's clipboard was set.
+$adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; tap "Send clipboard"
+expect "background clipboard set, then sent back by one tap" 8 'grep -qx from-computer $TITIP_HOME/got'
+$adb shell input keyevent HOME; $adb shell cmd connectivity airplane-mode enable; sleep 3
+$adb shell cmd connectivity airplane-mode disable
+$adb shell am start -W -n id.titip.app/.MainActivity >/dev/null
+expect "reconnects after losing the network" 25 'has "Connected"'
+$adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "after-airplane" -n id.titip.app/.ShareActivity >/dev/null
+expect "still syncs after that" 15 'grep -qx after-airplane $TITIP_HOME/got'
+kill $l; wait $l 2>/dev/null
+$bin remove $($bin devices | awk '!/this device/{print $1}')
+expect "removed phone says so" 10 'has "Not in a group"'; shot 3-removed
+$adb logcat -d -b crash | grep -A15 id.titip.app && fail=1
+exit $fail

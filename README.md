@@ -8,10 +8,13 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 
 | Part | Folder | State |
 |---|---|---|
-| Relay (Cloudflare Worker) | `relay/` | works locally, not deployed |
+| Relay (Cloudflare Worker) | `relay/` | deployed |
 | Mac menu bar app and CLI (Rust) | `desktop/` | text clipboard |
-| Android app (Kotlin) | `android/` | not started |
+| Android app (Kotlin, Android 13+) | `android/` | text clipboard |
 | Presentation control, files, Windows, Linux | | planned, in that order |
+
+Each device has its own keys. A pairing code works for one device and expires after five minutes.
+Any device can remove another one, for example a lost phone.
 
 ## Set up
 
@@ -27,13 +30,30 @@ desktop/target/Titip.app/Contents/MacOS/titip init https://<relay URL> < .relay-
 scripts/install-mac.sh
 ```
 
-The group secret is stored in `~/Library/Application Support/Titip/config.json`, readable only by your user.
+This device's private key is stored in `~/Library/Application Support/Titip/config.json`, readable only by your user.
 The log is `~/Library/Logs/Titip.log`.
+
+## Add a phone
+
+```sh
+export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+echo sdk.dir=/opt/homebrew/share/android-commandlinetools > android/local.properties
+(cd android && ./gradlew assembleRelease)
+adb install -r android/app/build/outputs/apk/release/app-release.apk
+```
+
+On the Mac choose *Add Device…*, and scan the code in the phone app.
+Then allow running in the background, and add the Quick Settings tile.
+
+The APK is signed with this computer's `~/.android/debug.keystore`.
+Without that file, updates need the app to be uninstalled and paired again.
 
 ## Test
 
 ```sh
 (cd relay && npm run check && npm test)
 (cd desktop && cargo test && cargo build)
-scripts/e2e.sh    # uses a private pasteboard, not your clipboard
+scripts/e2e.sh                         # private pasteboard, not your clipboard
+(cd android && ./gradlew testDebugUnitTest)
+scripts/e2e-android.sh <relay URL>     # emulator only, clears the app's data
 ```

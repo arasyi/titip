@@ -3,6 +3,7 @@ package id.titip.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.StatusBarManager
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -15,6 +16,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -28,12 +30,17 @@ data class UiState(
     val devices: List<Device> = emptyList(),
     val askBackground: Boolean = false,
     val askTile: Boolean = false,
+    val transfers: List<Transfer> = emptyList(),
 )
 
 class MainActivity : ComponentActivity() {
     private val app get() = application as TitipApp
     private var state by mutableStateOf(UiState(null))
     private var askedNotifications = false
+    private var fileTarget: String? = null
+    private val pickFiles = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) {
+        if (it.isNotEmpty()) app.sendFiles(it, fileTarget)
+    }
     private val refresh: () -> Unit = ::update
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -43,7 +50,9 @@ class MainActivity : ComponentActivity() {
             TitipScreen(state, object : Actions {
                 override fun scan() = this@MainActivity.scan()
                 override fun pair(code: String) = this@MainActivity.pair(code)
-                override fun unpair() = app.pair(null)
+                override fun unpair() = app.unpair()
+                override fun sendFile(d: Device) { fileTarget = d.id; pickFiles.launch("*/*") }
+                override fun open(t: Transfer) = this@MainActivity.open(t)
                 override fun send() =
                     startActivity(Intent(this@MainActivity, SendActivity::class.java))
                 override fun remove(d: Device) { app.relay?.remove(d.id) }
@@ -70,12 +79,20 @@ class MainActivity : ComponentActivity() {
             .isIgnoringBatteryOptimizations(packageName)
         state = if (group == null) UiState(null) else UiState(
             app.relay?.status ?: Status.CONNECTING,
-            if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded)
+            if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers)
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             askedNotifications = true
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+    }
+
+    private fun open(t: Transfer) {
+        try {
+            startActivity(Notifications.openFile(t.uri ?: return, this))
+        } catch (e: ActivityNotFoundException) {
+            app.toast("No app can open this file")
         }
     }
 

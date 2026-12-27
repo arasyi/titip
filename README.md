@@ -49,6 +49,9 @@ adb install --user 0 -r android/app/build/outputs/apk/release/app-release.apk
 On the Mac choose *Add Device* in the Titip window. Then scan the code in the phone app.
 Then allow running in the background, and add the Quick Settings tile.
 
+To send files from the phone, share them to Titip from any app, or tap the file button next to a device.
+Received files are saved in Downloads.
+
 The APK is signed with this computer's `~/.android/debug.keystore`.
 Without that file, updates need the app to be uninstalled and paired again.
 

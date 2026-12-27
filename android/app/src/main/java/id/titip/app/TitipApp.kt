@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -21,19 +22,31 @@ class TitipApp : Application() {
         set(v) { ui.edit().putBoolean("tile", v).apply(); changed() }
     var relay: Relay? = null
         private set
+    private var files: Files? = null
+
+    /** Newest first. */
+    var transfers = emptyList<Transfer>()
+        private set
 
     var group: Group? = null
         private set
 
     override fun onCreate() {
         super.onCreate()
+        Notifications.createChannels(this)
         group = prefs.getString("group", null)?.let(Group::parse)
     }
+
+    /** Leaves the group, and tells the other devices if possible. */
+    fun unpair() { relay?.leave { pair(null) } ?: pair(null) }
 
     /** Pairs with a new group, or unpairs if null. Call from the foreground. */
     fun pair(g: Group?) {
         relay?.stop()
         relay = null
+        files?.stop()
+        files = null
+        transfers = emptyList()
         stopService(Intent(this, SyncService::class.java))
         group = g
         prefs.edit().clear().putString("group", g?.json()).apply()
@@ -47,7 +60,8 @@ class TitipApp : Application() {
         val g = group ?: return
         if (relay == null) {
             val save = { prefs.edit().putString("group", g.json()).apply() }
-            relay = Relay(g, prefs.getString("last-seen", null), save, ::changed, ::receive)
+            val f = Files(this, g, ::transferChanged).also { files = it }
+            relay = Relay(g, prefs.getString("last-seen", null), save, ::changed, ::receive, f::receive)
                 .also { it.connect() }
         }
         startForegroundService(Intent(this, SyncService::class.java))
@@ -61,6 +75,27 @@ class TitipApp : Application() {
         getSystemService(ClipboardManager::class.java)
             .setPrimaryClip(ClipData.newPlainText("Titip", text))
         prefs.edit().putString("last-seen", id).apply()
+    }
+
+    private fun transferChanged(t: Transfer) {
+        transfers = if (transfers.any { it.id == t.id }) transfers.map { if (it.id == t.id) t else it }
+            else (listOf(t) + transfers).take(30)
+        Notifications.show(this, t)
+        changed()
+    }
+
+    /** Sends files to one device, or to all others. [opened] is called when they can be read. */
+    fun sendFiles(uris: List<Uri>, to: String?, opened: () -> Unit = {}) {
+        start()
+        val f = files
+        val targets = group?.takeIf { it.invite == null }?.peers.orEmpty().map { it.id }
+            .filter { to == null || it == to }
+        if (f == null || targets.isEmpty() || uris.isEmpty()) {
+            toast(if (uris.isEmpty()) "Nothing to send" else "Pair Titip with your computer first")
+            return opened()
+        }
+        var left = uris.size
+        for (u in uris) f.send(u, targets, { if (--left == 0) opened() }) { m, ids -> relay?.sendFile(m, ids) }
     }
 
     fun send(text: String?) {

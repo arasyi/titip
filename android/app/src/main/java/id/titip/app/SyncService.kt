@@ -13,11 +13,52 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 
 private const val CHANNEL = "sync"
+private const val FILES = "files"
+
+object Notifications {
+    private val last = mutableMapOf<String, Long>()
+
+    fun createChannels(c: Context) = c.getSystemService(NotificationManager::class.java)
+        .createNotificationChannels(listOf(
+            NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW)
+                .apply { setShowBadge(false) },
+            NotificationChannel(FILES, "Files", NotificationManager.IMPORTANCE_DEFAULT)))
+
+    /** Progress and result of a transfer. Files sent successfully leave no notification. */
+    fun show(c: Context, t: Transfer) {
+        val manager = c.getSystemService(NotificationManager::class.java)
+        val active = !t.finished && t.error == null
+        val now = SystemClock.elapsedRealtime()
+        // Android drops updates that come too fast, and could then drop the last one.
+        if (active && t.done > 0 && now - (last[t.id] ?: 0) < 700) return
+        if (active) last[t.id] = now else last.remove(t.id)
+        if (t.finished && !t.incoming) return manager.cancel(t.id, 2)
+        val target = t.uri?.let { openFile(it, c) } ?: Intent(c, MainActivity::class.java)
+        val n = Notification.Builder(c, FILES)
+            .setSmallIcon(R.drawable.ic_sync)
+            .setContentTitle(t.name)
+            .setContentText(t.error?.let { "Failed: $it" }
+                ?: if (t.finished) "Received, tap to open" else if (t.incoming) "Receiving…" else "Sending…")
+            .setContentIntent(PendingIntent.getActivity(c, t.id.hashCode(), target,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            .setOnlyAlertOnce(active)
+            .setOngoing(active)
+            .setAutoCancel(!active)
+        if (active) n.setProgress(100, if (t.size > 0) (t.done * 100 / t.size).toInt() else 0, false)
+        manager.notify(t.id, 2, n.build())
+    }
+
+    fun openFile(uri: Uri, c: Context): Intent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, c.contentResolver.getType(uri))
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+}
 
 /** Keeps the process alive and tells the relay connection about network changes and wake-ups. */
 class SyncService : Service() {
@@ -43,9 +84,6 @@ class SyncService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW)
-                .apply { setShowBadge(false) })
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
         } else {

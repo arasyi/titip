@@ -53,4 +53,13 @@ class ProtocolTest {
         b.devices = listOf(b.me)
         assertThrows(Exception::class.java) { Crypto.openMessage(b, "id", a.device, body, k) }
     }
+
+    @Test
+    fun fileNamesStayInsideTheFolder() {
+        for ((given, want) in listOf("a.txt" to "a.txt", "../../etc/passwd" to "passwd", "C:\\x\\y.pdf" to "y.pdf",
+            ".bashrc" to "bashrc", ".." to "file", "" to "file", "a\nb?.txt" to "a_b_.txt", "x/" to "file")) {
+            assertEquals(want, safeName(given))
+        }
+        assertEquals(listOf(1, 1, 1, 2), listOf(0L, 1L, CHUNK.toLong(), CHUNK + 1L).map(::chunkCount))
+    }
 }

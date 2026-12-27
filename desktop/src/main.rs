@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 const HELP: &str = "\
 Titip: clipboard sync between your own devices
 
-  titip                          run the menu bar app
+  titip                          run the app
   titip init <relay URL>         start a group (relay key is read from stdin)
   titip join                     join a group (pairing code is read from stdin)
   titip pair                     show a pairing code and wait for the new device
@@ -32,7 +32,7 @@ Titip: clipboard sync between your own devices
   titip listen [folder]          print clipboard texts, and save files in the folder
   titip autostart on|off         start the app at login
 
-While the menu bar app runs, use its menu instead.
+While the app runs, use its window instead.
 ";
 
 fn main() -> Result<()> {

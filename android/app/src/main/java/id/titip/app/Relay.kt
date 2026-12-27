@@ -8,12 +8,14 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 const val MAX_TEXT_BYTES = 256 * 1024
 private const val CLIP_TTL_S = 3600L
+private const val FILE_TTL_S = 24L * 3600
 private const val ROSTER_TTL_S = 90L * 24 * 3600
 private const val REMOVED = 4001
 private const val TAG = "Titip"
@@ -34,6 +36,8 @@ class Relay(
     private val save: () -> Unit,
     private val onChange: () -> Unit,
     private val onClip: (id: String, text: String) -> Unit,
+    /** The second argument is called if the file could not be fetched, to have it announced again. */
+    private val onFile: (JSONObject, () -> Unit) -> Unit,
 ) {
     private class Frame(val id: String, val text: String, val done: (Boolean) -> Unit)
 
@@ -48,6 +52,7 @@ class Relay(
     private var ws: WebSocket? = null
     private var session = 0 // callbacks of older connections are ignored
     private var failures = 0
+    private var left: (() -> Unit)? = null // set while leaving the group
     private val retry = Runnable { connect() }
     private val checkFailed = Runnable { connect() }
     private val join = Runnable { askToJoin() }
@@ -133,9 +138,26 @@ class Relay(
         onChange()
     }
 
-    private fun sendMessage(slot: String, ttl: Long, plain: JSONObject, done: (Boolean) -> Unit = {}) {
+    /** Announces a file that has been uploaded. */
+    fun sendFile(message: JSONObject, to: List<String>) =
+        sendMessage("file-" + message.getString("file").take(27), FILE_TTL_S, message, to = to)
+
+    /** Tells the group that this phone leaves it, as far as there is a connection. */
+    fun leave(done: () -> Unit) {
+        if (status != Status.CONNECTED) return done()
+        left = done
+        outbox.clear()
+        val rest = JSONArray(group.peers.map { it.json() })
+        sendMessage("roster-${group.device}", ROSTER_TTL_S, JSONObject().put("kind", "roster")
+            .put("v", group.version + 1).put("devices", rest))
+        queue("leave", JSONObject().put("t", "remove").put("device", group.device))
+        main.postDelayed({ left?.let { left = null; it() } }, 3000)
+    }
+
+    private fun sendMessage(slot: String, ttl: Long, plain: JSONObject, done: (Boolean) -> Unit = {},
+                            to: List<String>? = null) {
         val id = randomBytes(16).toHex()
-        val (body, keys) = Crypto.sealMessage(group, id, plain)
+        val (body, keys) = Crypto.sealMessage(group, id, plain, to)
         queue(slot, JSONObject().put("t", "msg").put("slot", slot).put("ttl", ttl)
             .put("body", body).put("keys", keys), id, done)
     }
@@ -172,6 +194,7 @@ class Relay(
     private fun lost(why: String, rejected: Boolean) {
         Log.i(TAG, "offline: $why")
         drop()
+        left?.let { left = null; return it() }
         status = when {
             !rejected -> Status.OFFLINE
             group.invite != null -> Status.BAD_CODE
@@ -204,6 +227,7 @@ class Relay(
                             val age = System.currentTimeMillis() - p.getLong("ts")
                             if (age <= CLIP_TTL_S * 1000) onClip(id, p.getString("text"))
                         }
+                        "file" -> onFile(p) { seen.remove(id) }
                         "roster" -> adopt(p)
                     }
                 }

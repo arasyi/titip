@@ -1,5 +1,6 @@
 package id.titip.app
 
+import android.text.format.Formatter
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -22,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /** Only pairing again helps. */
@@ -33,6 +35,8 @@ interface Actions {
     fun unpair()
     fun send()
     fun remove(d: Device)
+    fun sendFile(d: Device)
+    fun open(t: Transfer)
     fun allowBackground()
     fun addTile()
 }
@@ -72,7 +76,7 @@ private fun Welcome(actions: Actions) {
             style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(48.dp))
-        Text("On your Mac, click the Titip icon in the menu bar and choose Add Device.",
+        Text("On your computer, open Titip and choose Add Device.",
             style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(20.dp))
@@ -138,6 +142,10 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             if (!status.failed && state.devices.isNotEmpty()) Section("Your devices") {
                 state.devices.forEach { d ->
                     Item(R.drawable.ic_computer, d.name) {
+                        IconButton({ actions.sendFile(d) }) {
+                            Icon(painterResource(R.drawable.ic_file), "Send a file to ${d.name}",
+                                Modifier.size(22.dp), MaterialTheme.colorScheme.primary)
+                        }
                         IconButton({ removing = d }) {
                             Icon(painterResource(R.drawable.ic_close), "Remove ${d.name}",
                                 Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
@@ -153,6 +161,19 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                 if (state.askTile) Item(R.drawable.ic_tile, "Quick Settings tile",
                     "Send from any app") {
                     FilledTonalButton(actions::addTile) { Text("Add") }
+                }
+            }
+            if (state.transfers.isNotEmpty()) Section("Recent files") {
+                state.transfers.forEach { t ->
+                    val detail = when {
+                        t.error != null -> "Failed: ${t.error}"
+                        t.finished -> (if (t.incoming) "In Downloads, " else "Sent, ") +
+                            Formatter.formatShortFileSize(LocalContext.current, t.size)
+                        else -> "${if (t.incoming) "Receiving" else "Sending"}, ${if (t.size > 0) t.done * 100 / t.size else 0}%"
+                    }
+                    Item(R.drawable.ic_file, t.name, detail) {
+                        if (t.uri != null) TextButton({ actions.open(t) }) { Text("Open") }
+                    }
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -213,9 +234,9 @@ private fun Item(@DrawableRes icon: Int, title: String, detail: String? = null, 
     ListItem(
         supportingContent = detail?.let { { Text(it) } },
         leadingContent = { Icon(painterResource(icon), null) },
-        trailingContent = end,
+        trailingContent = { Row(verticalAlignment = Alignment.CenterVertically) { end() } },
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) { Text(title) }
+    ) { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
 @Composable

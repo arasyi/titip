@@ -14,7 +14,7 @@ trap 'kill $(jobs -p) 2>/dev/null; rm -rf $TITIP_HOME' EXIT
 ui() { $adb exec-out uiautomator dump /dev/tty 2>/dev/null; }
 has() { ui | grep -qF -- "$1"; }
 tap() { # text of the element
-  local b=$(ui | tr '>' '\n' | grep -iF "text=\"$1\"" | head -1 | grep -oE '\[[0-9]+,[0-9]+\]' | tr -d '[]' | tr ',\n' '  ')
+  local b=$(ui | tr '>' '\n' | grep -iE "(text|content-desc)=\"$1\"" | head -1 | grep -oE '\[[0-9]+,[0-9]+\]' | tr -d '[]' | tr ',\n' '  ')
   [[ -n $b ]] || { echo "      no element: $1"; return 1; }
   local -a c=(${=b}); $adb shell input tap $(( (c[1]+c[3])/2 )) $(( (c[2]+c[4])/2 )); sleep 1; }
 expect() { for i in {1..$2}; do eval $3 && { echo "ok    $1"; return; }; sleep 1; done; echo "FAIL  $1"; fail=1; $adb exec-out screencap -p > $out/fail-${1// /-}.png; }
@@ -43,6 +43,16 @@ $bin listen > $TITIP_HOME/got 2>/dev/null & l=$!; sleep 3
 $adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "from-share" -n id.titip.app/.ShareActivity >/dev/null
 expect "shared text reaches the computer" 8 'grep -qx from-share $TITIP_HOME/got'
 kill $l; wait $l 2>/dev/null
+f=$TITIP_HOME/foto\ e2e.jpg; head -c 2500000 /dev/urandom >$f
+$adb shell "rm -f '/sdcard/Download/foto e2e.jpg'"
+$bin send-file $f || fail=1
+expect "a file arrives in Downloads" 15 '$adb exec-out "cat \"/sdcard/Download/foto e2e.jpg\" 2>/dev/null" | cmp -s - $f'
+shot 2-file
+mkdir $TITIP_HOME/in; $bin listen $TITIP_HOME/in >$TITIP_HOME/got 2>/dev/null & l=$!; sleep 2
+media=$($adb shell "content query --uri content://media/external/file --projection _id --where \"_display_name='foto e2e.jpg'\"" | grep -oE '_id=[0-9]+' | tail -1 | cut -d= -f2)
+$adb shell am start -W -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM content://media/external/file/$media --grant-read-uri-permission -n id.titip.app/.ShareActivity >/dev/null
+expect "a file shared on the phone arrives here" 15 'cmp -s $f "$TITIP_HOME/in/foto e2e.jpg"'
+kill $l; wait $l 2>/dev/null
 $adb shell input keyevent HOME; sleep 1
 echo -n "from-computer" | $bin send; sleep 2
 $bin listen > $TITIP_HOME/got 2>/dev/null & l=$!; sleep 3
@@ -61,5 +71,11 @@ $bin remove $($bin devices | awk '!/this device/{print $1}')
 expect "removed phone says so" 10 'has "Not in a group"'; shot 3-removed
 sleep 2; tap "Pair again"
 expect "pair again returns to the start" 5 'has "Scan pairing code"'
+$bin pair > $TITIP_HOME/code 2>/dev/null & p=$!; sleep 2; until [[ -s $TITIP_HOME/code ]]; do sleep .2; done
+enter "$(cat $TITIP_HOME/code)"; wait $p
+$bin listen >/dev/null 2>&1 & l=$!; sleep 2
+tap "More options"; tap "Unpair this phone"; tap "Unpair"
+expect "unpairing on the phone removes it here too" 8 '[[ $($bin devices | wc -l) -eq 1 ]]'
+kill $l
 $adb logcat -d -b crash | grep -A15 id.titip.app && fail=1
 exit $fail

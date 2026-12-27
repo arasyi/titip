@@ -33,6 +33,10 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.1")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    constraints {
+        // The scanner asks for a version that is too old for the file picker.
+        implementation("androidx.fragment:fragment:1.9.2")
+    }
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20261213")
 }

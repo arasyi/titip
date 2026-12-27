@@ -2,9 +2,11 @@ package id.titip.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.service.quicksettings.Tile
@@ -27,12 +29,36 @@ class SendActivity : Activity() {
 
 /** Target of the share sheet and of the text selection menu. */
 class ShareActivity : Activity() {
+    private val app get() = application as TitipApp
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
-            ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
-        (application as TitipApp).send(text?.toString())
-        finish()
+        val uris = when (intent.action) {
+            Intent.ACTION_SEND_MULTIPLE ->
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            else -> listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        }
+        if (uris.isEmpty()) {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+                ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+            app.send(text?.toString())
+            return finish()
+        }
+        val peers = app.group?.peers.orEmpty()
+        if (peers.size < 2) return sendTo(uris, null)
+        val night = resources.configuration.isNightModeActive
+        AlertDialog.Builder(this, if (night) android.R.style.Theme_DeviceDefault_Dialog_Alert
+                else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+            .setTitle("Send to")
+            .setItems((peers.map { it.name } + "All devices").toTypedArray()) { _, i ->
+                sendTo(uris, peers.getOrNull(i)?.id)
+            }
+            .setOnCancelListener { finish() }.show()
+    }
+
+    private fun sendTo(uris: List<Uri>, to: String?) {
+        if (app.group != null) app.toast(if (uris.size == 1) "Sending file…" else "Sending ${uris.size} files…")
+        app.sendFiles(uris, to) { finish() }
     }
 }
 

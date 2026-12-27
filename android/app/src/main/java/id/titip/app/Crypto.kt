@@ -56,22 +56,26 @@ object Crypto {
             updateAAD(aad.toByteArray())
         }
 
-    fun seal(key: ByteArray, aad: String, msg: ByteArray, nonce: ByteArray = randomBytes(12)): String =
-        Base64.getEncoder().encodeToString(
-            nonce + cipher(Cipher.ENCRYPT_MODE, key, nonce, aad).doFinal(msg))
+    fun sealBytes(key: ByteArray, aad: String, msg: ByteArray, nonce: ByteArray = randomBytes(12)) =
+        nonce + cipher(Cipher.ENCRYPT_MODE, key, nonce, aad).doFinal(msg)
 
     /** Throws if the message was sealed with another key or for another purpose. */
-    fun open(key: ByteArray, aad: String, sealed: String): ByteArray {
-        val raw = Base64.getDecoder().decode(sealed)
+    fun openBytes(key: ByteArray, aad: String, raw: ByteArray): ByteArray {
         require(raw.size >= 28) { "message too short" }
         return cipher(Cipher.DECRYPT_MODE, key, raw.copyOf(12), aad).doFinal(raw, 12, raw.size - 12)
     }
 
-    /** Returns the body and one wrapped key for each other member. */
-    fun sealMessage(g: Group, id: String, plain: JSONObject): Pair<String, JSONObject> {
+    fun seal(key: ByteArray, aad: String, msg: ByteArray, nonce: ByteArray = randomBytes(12)): String =
+        Base64.getEncoder().encodeToString(sealBytes(key, aad, msg, nonce))
+
+    fun open(key: ByteArray, aad: String, sealed: String): ByteArray =
+        openBytes(key, aad, Base64.getDecoder().decode(sealed))
+
+    /** Returns the body and one wrapped key for each other member, or only for those in [to]. */
+    fun sealMessage(g: Group, id: String, plain: JSONObject, to: List<String>? = null): Pair<String, JSONObject> {
         val content = randomBytes(32)
         val keys = JSONObject()
-        for (d in g.peers) keys.put(d.id,
+        for (d in g.peers) if (to == null || d.id in to) keys.put(d.id,
             seal(pairKey(g.private, d.pub), "v2|$id|${g.device}|${d.id}", content))
         return seal(content, "v2|$id|${g.device}", plain.toString().toByteArray()) to keys
     }

@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- No backup: the settings hold the group secret. -->
@@ -36,7 +37,7 @@
             android:taskAffinity=""
             android:theme="@style/Invisible" />
 
-        <!-- Exported for the share sheet; it only sends text the caller passes in. -->
+        <!-- Exported for the share sheet; it only sends what the caller passes in. -->
         <activity
             android:name=".ShareActivity"
             android:excludeFromRecents="true"
@@ -46,8 +47,9 @@
             android:theme="@style/Invisible">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
+                <data android:mimeType="*/*" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.PROCESS_TEXT" />

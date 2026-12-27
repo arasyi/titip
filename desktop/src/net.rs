@@ -7,6 +7,7 @@ use crate::{
     files::{Gone, Http, Outgoing},
     folder::{self, Job},
     lan::{self, Lan},
+    near::Near,
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -42,6 +43,8 @@ const OFFER_START: Duration = Duration::from_secs(4);
 const OFFER_STALL: Duration = Duration::from_secs(12);
 /// How long a device may take to say how it is connected.
 const CHECK_MS: u64 = 8000;
+/// A question to a computer nearby goes through the relay after this.
+const DIRECT_ANSWER: Duration = Duration::from_secs(10);
 const ADDRESS_TTL_S: u64 = 24 * 3600;
 const SEEN: usize = 1000;
 /// How old a change may be when it arrives.
@@ -57,6 +60,30 @@ pub enum Route {
     Relay,
     Offline,
 }
+
+/// Where a file waits for this computer.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Relay,
+    /// On its own file server, where the other device has put it.
+    Here,
+    /// On the file server of the other computer.
+    There,
+}
+
+/// Why another device is looked for on the local network.
+#[derive(Clone, Copy)]
+pub enum Then {
+    /// It has asked.
+    Answer,
+    /// It has just answered through the relay.
+    Show,
+    Nothing,
+}
+
+/// Lets only one task at a time save a file, and remembers whether that was done: it can come
+/// directly and through the relay.
+type Turn = Arc<tokio::sync::Mutex<bool>>;
 
 pub enum Cmd {
     Clip(String),
@@ -102,7 +129,13 @@ pub enum Cmd {
     Lan(bool),
     /// From the client's own transfer tasks.
     Offer { file: Arc<Outgoing>, to: Vec<String>, dir: Option<String> },
-    Uploaded { ok: Option<(Arc<Outgoing>, Vec<String>, Option<String>)> },
+    Uploaded { ok: Option<(Arc<Outgoing>, Vec<String>, Option<String>)>, near: bool },
+    /// Whether a file that was offered has been fetched.
+    Taken { from: String, file: String, ok: bool, bundle: bool },
+    /// Whether a device can be reached directly.
+    Near { device: String, ok: bool, then: Then },
+    /// A question that was not answered directly.
+    AskAgain { on: String, p: Plain },
     Downloaded { message: String, done: bool },
     BundleProgress { file: String, bytes: u64 },
     Unpacked { file: String, got: Result<Vec<usize>, String> },
@@ -196,6 +229,28 @@ struct Serving {
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
 
+/// The id becomes part of a path and a URL.
+fn is_file_id(file: &str) -> bool {
+    file.len() == 32 && file.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Reports progress and the result of a transfer that runs beside the connection.
+fn transfer(emit: Emit, mut t: Transfer) -> impl Fn(Result<(u64, bool), Result<(Option<PathBuf>, bool), String>>) {
+    emit(Event::Transfer(t.clone()));
+    t.done = 0;
+    move |r| {
+        let mut t = t.clone();
+        match r {
+            Ok((done, direct)) => (t.done, t.direct) = (done, Some(direct)),
+            Err(Ok((path, direct))) => {
+                (t.done, t.path, t.direct, t.state) = (t.size, path, Some(direct), Progress::Done);
+            }
+            Err(Err(why)) => t.state = Progress::Failed(why),
+        }
+        emit(Event::Transfer(t));
+    }
+}
+
 pub struct Client {
     cfg: Config,
     /// Frames the relay has not accepted yet. A newer frame for the same purpose replaces an older one.
@@ -211,6 +266,8 @@ pub struct Client {
     fetching: HashMap<String, (String, Transfer, u64)>,
     jobs: Vec<Job>,
     lan: Option<Lan>,
+    near: Near,
+    saving: HashMap<String, Turn>,
     /// The addresses the others know, and since when.
     published: Option<(Vec<String>, u64)>,
     /// The text that is being sent, and when it was copied.
@@ -260,6 +317,8 @@ impl Client {
             fetching: HashMap::new(),
             jobs: vec![],
             lan: None,
+            near: Near::default(),
+            saving: HashMap::new(),
             published: None,
             routes: HashMap::new(),
             clip: None,
@@ -360,19 +419,37 @@ impl Client {
     }
 
     /// Where a received file is: on the relay, or already on this computer.
-    fn source(&self, direct: bool) -> Result<Http> {
+    fn source(&self, at: At) -> Result<Http> {
         match &self.lan {
-            Some(l) if direct => Http::lan(&self.cfg, l.port, l.own),
+            Some(l) if at == At::Here => Http::lan(&self.cfg, l.port, l.own),
             _ => Http::new(&self.cfg),
         }
     }
 
-    /// The relay also keeps the announcement of a file that came directly, until it is told.
-    fn announced(&self, direct: bool) -> Option<Http> {
-        if direct { Http::new(&self.cfg).ok() } else { None }
+    /// The relay also keeps the announcement of a file that was put here, until it is told.
+    fn announced(&self, at: At) -> Option<Http> {
+        if at == At::Here { Http::new(&self.cfg).ok() } else { None }
+    }
+
+    fn turn(&mut self, file: &str) -> Turn {
+        if self.saving.len() > SEEN {
+            self.saving.retain(|_, t| Arc::strong_count(t) > 1);
+        }
+        self.saving.entry(file.into()).or_default().clone()
+    }
+
+    /// Finds out whether a device can be reached directly, and then says so with `Cmd::Near`.
+    fn look_near(&self, device: &str, then: Then) {
+        let Some(own) = self.own.upgrade() else { return };
+        let (near, device, on) = (self.near.clone(), device.to_owned(), self.lan.is_some());
+        tokio::spawn(async move {
+            let ok = on && near.find(&device).await.is_some();
+            let _ = own.send(Cmd::Near { device, ok, then });
+        });
     }
 
     fn emit_devices(&mut self) {
+        self.near.keep(&self.cfg);
         if let Some(l) = &self.lan {
             l.set_group(&self.cfg);
             self.published = None; // a new device needs the addresses too
@@ -444,7 +521,33 @@ impl Client {
 
     fn ask(&mut self, on: &str, req: String, ask: Value) {
         self.asking.insert(req.clone(), (on.to_owned(), now_ms() + ANSWER_MS));
-        self.queue_live(format!("ask-{req}"), on, &Plain::Ask { req, ts: now_ms(), ask });
+        let p = Plain::Ask { req: req.clone(), ts: now_ms(), ask };
+        let way = self.near.now(on).filter(|_| self.lan.is_some());
+        let (Some(http), Some(own)) = (way, self.own.upgrade()) else {
+            if self.lan.is_some() && self.near.knows(on) {
+                self.look_near(on, Then::Nothing); // for the next time
+            }
+            return self.queue_live(format!("ask-{req}"), on, &p);
+        };
+        let id = random_hex::<16>();
+        let (body, keys) = crypto::seal_message(&self.cfg, &id, &p, Some(&[on.to_owned()]));
+        let text = json!({ "body": body, "key": keys.get(on) }).to_string();
+        let (near, on) = (self.near.clone(), on.to_owned());
+        tokio::spawn(async move {
+            let got = http.once(reqwest::Method::POST, &format!("ask/{id}"), text.into_bytes(), DIRECT_ANSWER).await;
+            let answer = got.ok().and_then(|a| String::from_utf8(a).ok());
+            let id = answer.as_ref().and_then(|a| Some(serde_json::from_str::<Value>(a).ok()?["id"].as_str()?.to_owned()));
+            let _ = own.send(match (answer, id) {
+                (Some(text), Some(id)) => {
+                    near.worked(&on);
+                    Cmd::Message { from: on, id, text }
+                }
+                _ => {
+                    near.failed(&on);
+                    Cmd::AskAgain { on, p }
+                }
+            });
+        });
     }
 
     fn answered(&mut self, req: String, answer: Value) {
@@ -530,9 +633,9 @@ impl Client {
         }
     }
 
-    fn receive_bundle(&mut self, from: &str, file: String, size: u64, key: Key32, direct: bool) {
-        let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(direct)) else { return };
-        let relay = self.announced(direct);
+    fn receive_bundle(&mut self, from: &str, file: String, size: u64, key: Key32, at: At) {
+        let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(at)) else { return };
+        let (relay, direct) = (self.announced(at), at != At::Relay);
         let job = self.jobs.iter_mut().find(|j| j.on == from && j.has(&file));
         let Some((part, to)) = job.and_then(|j| { j.direct = Some(direct); j.arrived(&file) }) else {
             // Cancelled, or from before a restart.
@@ -545,8 +648,25 @@ impl Client {
             return;
         };
         self.active += 1;
+        let (near, from) = (self.near.clone(), from.to_owned());
         tokio::spawn(async move {
             let progress = |bytes| drop(own.send(Cmd::BundleProgress { file: file.clone(), bytes }));
+            if at == At::There {
+                let got = match near.find(&from).await {
+                    Some(http) => http.download_to(&part, &file, &key, size, progress).await,
+                    None => Err(anyhow::anyhow!("no way there")),
+                };
+                let ok = got.is_ok();
+                if ok {
+                    let got = folder::unpack(&part, &to).map_err(|e| format!("{e:#}"));
+                    let _ = own.send(Cmd::Unpacked { file: file.clone(), got });
+                } else {
+                    near.failed(&from);
+                }
+                let _ = std::fs::remove_file(part);
+                let _ = own.send(Cmd::Taken { from, file, ok, bundle: true });
+                return;
+            }
             let got = http.download_to(&part, &file, &key, size, progress).await
                 .and_then(|()| folder::unpack(&part, &to)).map_err(|e| format!("{e:#}"));
             let _ = std::fs::remove_file(part);
@@ -651,8 +771,7 @@ impl Client {
     }
 
     fn on_fetch(&mut self, from: &str, file: String, path: String, items: Option<folder::Wanted>) {
-        // The id becomes part of a path and a URL.
-        if file.len() != 32 || !file.bytes().all(|b| b.is_ascii_hexdigit()) || self.serving.lock().unwrap().contains_key(&file) {
+        if !is_file_id(&file) || self.serving.lock().unwrap().contains_key(&file) {
             return;
         }
         if let Some(error) = self.refusal(from) {
@@ -766,6 +885,23 @@ impl Client {
                     Err(e) => eprintln!("ignored a question: {e:#}"),
                 }
             }
+            Cmd::Near { device, ok, then: Then::Answer } => {
+                self.queue_live(format!("route-{device}"), &device, &Plain::Route { lan: ok, phone: true, control: true });
+            }
+            Cmd::Near { device, ok, then: Then::Show } => self.set_route(&device, if ok { Route::Lan } else { Route::Relay }),
+            Cmd::Near { .. } => {}
+            Cmd::AskAgain { on, p } => {
+                if let Plain::Ask { req, .. } = &p && self.asking.contains_key(req) {
+                    self.queue_live(format!("ask-{req}"), &on, &p);
+                }
+            }
+            Cmd::Taken { from, file, ok, bundle } => {
+                if bundle && !ok {
+                    self.active -= 1; // otherwise `Unpacked` has counted it
+                    if let Some(j) = self.jobs.iter_mut().find(|j| j.has(&file)) { j.lost(&file, now_ms()) }
+                }
+                self.queue_live(format!("offered-{file}"), &from, &Plain::Offered { file, ok });
+            }
             Cmd::Worked { req, answer } => {
                 let Some(w) = self.working.remove(&req) else { return };
                 self.outbox.remove(&format!("working-{req}"));
@@ -876,12 +1012,12 @@ impl Client {
                 self.fetching.insert(file.clone(), (on.clone(), t, now_ms()));
                 self.queue_live(format!("fetch-{file}"), &on, &Plain::Fetch { file, path, items: None });
             }
-            Cmd::Uploaded { ok } => {
+            Cmd::Uploaded { ok, near } => {
                 self.active -= 1;
                 if let Some((f, to, dir)) = ok.filter(|x| !x.1.is_empty()) {
                     let slot = format!("file-{}", &f.id[..27]);
                     let p = Plain::File { file: f.id.clone(), name: f.name.clone(), size: f.size, key: f.key, dir,
-                        bundle: f.bundle, lan: false };
+                        bundle: f.bundle, lan: near };
                     self.queue_message(slot, FILE_TTL_S, &p, Some(&to));
                 }
             }
@@ -1029,24 +1165,6 @@ impl Client {
         }
     }
 
-    /// Reports progress and the result of a transfer that runs beside the connection.
-    fn transfer(&self, mut t: Transfer) -> impl Fn(Result<(u64, bool), Result<(Option<PathBuf>, bool), String>>) + use<> {
-        let emit = self.emit.clone();
-        emit(Event::Transfer(t.clone()));
-        t.done = 0;
-        move |r| {
-            let mut t = t.clone();
-            match r {
-                Ok((done, direct)) => (t.done, t.direct) = (done, Some(direct)),
-                Err(Ok((path, direct))) => {
-                    (t.done, t.path, t.direct, t.state) = (t.size, path, Some(direct), Progress::Done);
-                }
-                Err(Err(why)) => t.state = Progress::Failed(why),
-            }
-            emit(Event::Transfer(t));
-        }
-    }
-
     fn send_file(&mut self, path: PathBuf, to: Option<String>, dir: Option<String>) {
         let to: Vec<String> = self.cfg.peers().map(|d| d.id.clone())
             .filter(|d| to.as_ref().is_none_or(|t| t == d) && self.cfg.perm(d).files).collect();
@@ -1066,10 +1184,11 @@ impl Client {
     /// Sends a file: `asked` if the other device has asked for it.
     fn deliver(&mut self, f: Arc<Outgoing>, to: Vec<String>, dir: Option<String>, asked: bool) {
         let (Some(own), Ok(http)) = (self.own.upgrade(), Http::new(&self.cfg)) else { return };
-        // Only a computer asks for bundles, and computers do not take offers.
-        let offer = self.lan.as_ref().filter(|_| !f.bundle)
+        let near = self.near.clone();
+        let offer = self.lan.as_ref()
             .map(|l| (l.offer(f.clone(), &to), self.offers.clone()));
-        let show = (!f.bundle).then(|| self.transfer(Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
+        let nearby = offer.is_some();
+        let show = (!f.bundle).then(|| transfer(self.emit.clone(), Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
             size: f.size, done: 0, state: Progress::Active, path: Some(f.path.clone()),
             note: String::new(), can_cancel: false, direct: None }));
         let (serving, id) = (self.serving.clone(), f.id.clone());
@@ -1106,9 +1225,16 @@ impl Client {
                 }
             }
             let direct = to.is_empty();
-            let r = if direct { Ok(()) } else {
+            let mut put = false;
+            // It may not get through to this computer, but the other way round.
+            if let (true, [d]) = (nearby, &to[..]) && let Some(http) = near.find(d).await {
+                put = http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok((n, true)))).await.is_ok();
+                if !put { near.failed(d) }
+            }
+            let r = if direct || put { Ok(()) } else {
                 http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok((n, false)))).await
             };
+            let direct = direct || put;
             report(Err(r.as_ref().map(|()| (Some(f.path.clone()), direct)).map_err(|e| format!("{e:#}"))));
             if f.bundle {
                 let _ = std::fs::remove_file(&f.path);
@@ -1117,29 +1243,61 @@ impl Client {
                 let _ = own.send(Cmd::Serve { to: d.clone(), file: f.id.clone(), got: Err(format!("{e:#}")) });
             }
             serving.lock().unwrap().remove(&f.id);
-            let _ = own.send(Cmd::Uploaded { ok: r.is_ok().then_some((f, to, dir)) });
+            let _ = own.send(Cmd::Uploaded { ok: r.is_ok().then_some((f, to, dir)), near: put });
         });
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn receive_file(&mut self, message: &str, file: String, name: String, size: u64, key: Key32, direct: bool,
-        dir: Option<PathBuf>) {
-        // The id becomes part of a path and a URL.
-        if file.len() != 32 || !file.bytes().all(|b| b.is_ascii_hexdigit()) {
+    fn receive_file(&mut self, message: &str, file: String, name: String, size: u64, key: Key32, at: At,
+        from: &str, dir: Option<PathBuf>) {
+        if !is_file_id(&file) {
             return;
         }
-        let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(direct)) else { return };
-        self.fetching.remove(&file);
-        let report = self.transfer(Transfer { id: file.clone(), name: name.clone(), incoming: true,
+        let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(at)) else { return };
+        let (turn, shown) = (self.turn(&file), Transfer { id: file.clone(), name: name.clone(), incoming: true,
             size, done: 0, state: Progress::Active, path: None, note: String::new(), can_cancel: false, direct: None });
         let (dir, message) = (dir.unwrap_or_else(|| self.dir.clone()), message.to_owned());
-        let relay = self.announced(direct);
         self.active += 1;
+        if at == At::There {
+            let (near, emit, from, asked) = (self.near.clone(), self.emit.clone(), from.to_owned(), self.fetching.contains_key(&file));
+            tokio::spawn(async move {
+                let mut saved = turn.lock().await;
+                if !*saved && let Some(http) = near.find(&from).await {
+                    let report = transfer(emit.clone(), shown.clone());
+                    match http.download(&dir, &name, &file, &key, size, |n| report(Ok((n, true)))).await {
+                        Ok(p) => {
+                            *saved = true;
+                            report(Err(Ok((Some(p), true))));
+                        }
+                        Err(e) => {
+                            eprintln!("not possible directly: {e:#}");
+                            near.failed(&from);
+                            // Until it comes through the relay.
+                            let state = if asked { Progress::Waiting } else { Progress::Failed("The direct connection was lost".into()) };
+                            emit(Event::Transfer(Transfer { state, ..shown }));
+                        }
+                    }
+                }
+                let _ = own.send(Cmd::Taken { from, file, ok: *saved, bundle: false });
+                let _ = own.send(Cmd::Downloaded { message, done: true });
+            });
+            return;
+        }
+        let (relay, direct, emit) = (self.announced(at), at != At::Relay, self.emit.clone());
+        self.fetching.remove(&file);
         tokio::spawn(async move {
+            let mut saved = turn.lock().await;
+            if *saved {
+                http.drop_file(&file).await;
+                let _ = own.send(Cmd::Downloaded { message, done: true });
+                return;
+            }
+            let report = transfer(emit, shown);
             let r = http.download(&dir, &name, &file, &key, size, |n| report(Ok((n, direct)))).await;
             if let Some(relay) = relay.filter(|_| r.is_ok()) {
                 relay.drop_file(&file).await;
             }
+            *saved = r.is_ok();
             let done = r.as_ref().map_or_else(|e| e.is::<Gone>(), |_| true);
             report(Err(r.map(|p| (Some(p), direct)).map_err(|e| format!("{e:#}"))));
             let _ = own.send(Cmd::Downloaded { message, done });
@@ -1226,29 +1384,48 @@ impl Client {
             Plain::File { file, lan, dir, .. } if !self.cfg.perm(from).files && !self.fetching.contains_key(&file)
                 && self.folder_for(from, dir.as_deref()).is_none()
                 && !self.jobs.iter().any(|j| j.has(&file)) => {
-                if let Ok(http) = self.source(lan) {
+                if let Ok(http) = self.source(if lan { At::Here } else { At::Relay }) {
                     tokio::spawn(async move { http.drop_file(&file).await });
                 }
             }
-            Plain::File { file, size, key, bundle: true, lan, .. } => self.receive_bundle(from, file, size, key, lan),
+            Plain::File { file, size, key, bundle: true, lan, .. } => {
+                self.receive_bundle(from, file, size, key, if lan { At::Here } else { At::Relay });
+            }
             Plain::File { file, name, size, key, lan, dir, .. } => {
                 let dir = self.folder_for(from, dir.as_deref());
-                self.receive_file(id, file, name, size, key, lan, dir);
+                self.receive_file(id, file, name, size, key, if lan { At::Here } else { At::Relay }, from, dir);
             }
             Plain::Offered { file, ok } => {
                 if let Some(l) = &self.lan {
                     l.answered(&file, from, ok);
                 }
             }
-            // Computers only serve files directly so far; they do not fetch them.
-            Plain::Offer { file, .. } => {
-                self.queue_live(format!("offered-{file}"), from, &Plain::Offered { file, ok: false });
+            Plain::Offer { file, name, size, key, dir } => {
+                let dir = self.folder_for(from, dir.as_deref());
+                let wanted = self.cfg.perm(from).files || dir.is_some() || self.fetching.contains_key(&file);
+                let part = self.jobs.iter().any(|j| j.on == from && j.has(&file));
+                // Nothing is lost by saying no: it then comes through the relay, or is refused there.
+                if !is_file_id(&file) || self.lan.is_none() || !self.near.knows(from) || !(wanted || part) {
+                    self.queue_live(format!("offered-{file}"), from, &Plain::Offered { file, ok: false });
+                } else if part {
+                    self.receive_bundle(from, file, size, key, At::There);
+                } else {
+                    self.receive_file(id, file, name, size, key, At::There, from, dir);
+                }
             }
-            Plain::Lan { .. } => {}
-            // This computer never connects to another device by itself.
-            Plain::Check {} => self.queue_live(format!("route-{from}"), from, &Plain::Route { lan: false, phone: true, control: true }),
+            Plain::Lan { urls } => {
+                self.near.set(&self.cfg, from, &urls);
+                if self.lan.is_some() && self.near.knows(from) {
+                    self.look_near(from, Then::Nothing); // so that the first file can already go directly
+                }
+            }
+            Plain::Check {} => self.look_near(from, Then::Answer),
             Plain::Route { lan, phone, control } => {
                 (self.emit)(Event::Phone { device: from.into(), phone, computer: control });
+                // One direction is enough.
+                if !lan && self.lan.is_some() && self.near.knows(from) {
+                    return self.look_near(from, Then::Show);
+                }
                 self.set_route(from, if lan && self.lan.is_some() { Route::Lan } else { Route::Relay });
             }
             // A guest only speaks for itself: it can leave, or change its name.

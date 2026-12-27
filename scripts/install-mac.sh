@@ -22,6 +22,7 @@ cat > $app/Contents/Info.plist <<P
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSUIElement</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>Titip sends files directly to your other computers on the same network.</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P

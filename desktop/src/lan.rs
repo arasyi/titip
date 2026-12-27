@@ -1,5 +1,5 @@
 //! Moves files directly between devices on the same network. This is a small server with the same
-//! file requests as the relay. What goes through it is encrypted in the same way.
+//! file requests as the relay; `near` connects to the one of another computer. What goes through it is encrypted in the same way.
 use crate::{
     config::{self, Config, Key32},
     crypto::{kdf, pair_key, seal_bytes},
@@ -84,7 +84,7 @@ pub fn addresses() -> Vec<Ipv4Addr> {
     all
 }
 
-fn is_near(a: IpAddr) -> bool {
+pub fn is_near(a: IpAddr) -> bool {
     match a {
         IpAddr::V4(a) => a.is_loopback() || a.is_private() || (a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64),
         IpAddr::V6(_) => false,
@@ -144,7 +144,7 @@ impl Lan {
         let mut s = self.state.lock().unwrap();
         s.room = cfg.room.clone();
         s.me = cfg.device.clone();
-        s.keys = cfg.peers().filter(|d| cfg.perm(&d.id).files || cfg.perm(&d.id).browse).map(|d| (d.id.clone(), pair_key(&cfg.private, &d.public))).collect();
+        s.keys = cfg.peers().filter(|d| { let p = cfg.perm(&d.id); !p.guest || p.files || p.browse || p.clipboard }).map(|d| (d.id.clone(), pair_key(&cfg.private, &d.public))).collect();
         s.keys.insert(cfg.device.clone(), self.own);
     }
 

@@ -208,6 +208,13 @@ impl Job {
         Some((self.work.join(file), to))
     }
 
+    /// The bundle did not come directly after all, so the other device puts it on the relay.
+    pub fn lost(&mut self, file: &str, now: u64) {
+        if let Some(r) = self.running.get_mut(file) {
+            (r.news, r.uploaded, r.downloaded) = (Some(now), 0, 0);
+        }
+    }
+
     /// `got` are the parts that were in the bundle. The phone leaves out files that have changed.
     pub fn unpacked(&mut self, file: &str, got: &[usize]) {
         let Some(r) = self.running.remove(file) else { return };

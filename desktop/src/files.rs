@@ -31,9 +31,12 @@ impl std::error::Error for Gone {}
 #[derive(Clone)]
 pub struct Http {
     client: Client,
+    /// For questions, whose answer can take a while to begin.
+    patient: Client,
     base: String,
     query: String,
     auth: Auth,
+    tries: u32,
 }
 
 #[derive(Clone)]
@@ -53,34 +56,72 @@ pub fn aad(file: &str, n: u64) -> String {
 
 impl Http {
     pub fn new(cfg: &Config) -> Result<Self> {
+        let client = Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(120)).build()?;
         Ok(Http {
-            client: Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(120))
-                .build()?,
+            patient: client.clone(),
+            client,
             base: format!("{}/v1/rooms/{}/files", cfg.relay, cfg.room),
             query: format!("?device={}", cfg.device),
             auth: Auth::Relay(cfg.token.clone()),
+            tries: TRIES,
         })
     }
 
     /// For the file server on this computer.
     pub fn lan(cfg: &Config, port: u16, key: Key32) -> Result<Self> {
+        let client = Client::builder().no_proxy().timeout(Duration::from_secs(30)).build()?;
         Ok(Http {
-            client: Client::builder().no_proxy().timeout(Duration::from_secs(30)).build()?,
+            patient: client.clone(),
+            client,
             base: format!("http://127.0.0.1:{port}/v1/rooms/{}/files", cfg.room),
             query: format!("?device={}", cfg.device),
             auth: Auth::Lan(key),
+            tries: TRIES,
         })
+    }
+
+    /// For the file server of another computer. It gives up early, because there is still the relay.
+    pub fn at(cfg: &Config, url: &str, key: Key32) -> Result<Self> {
+        let client = || Client::builder().no_proxy().connect_timeout(Duration::from_millis(1500)).timeout(Duration::from_secs(30));
+        Ok(Http {
+            patient: client().build()?,
+            client: client().read_timeout(Duration::from_secs(5)).build()?,
+            base: format!("{url}/v1/rooms/{}/files", cfg.room),
+            query: format!("?device={}", cfg.device),
+            auth: Auth::Lan(key),
+            tries: 2,
+        })
+    }
+
+    pub fn same(&self, other: &Http) -> bool {
+        self.base == other.base
+    }
+
+    /// Whether the right computer answers.
+    pub async fn is_there(&self, nonce: String) -> bool {
+        let Auth::Lan(key) = &self.auth else { return false };
+        let got = self.once(Method::GET, &format!("ping/{nonce}"), vec![], Duration::from_secs(2)).await;
+        got.is_ok_and(|a| a == lan::token(key, "PONG", &nonce).into_bytes())
+    }
+
+    /// One request that is not repeated.
+    pub async fn once(&self, method: Method, path: &str, body: Vec<u8>, limit: Duration) -> Result<Vec<u8>> {
+        let sent = self.patient.request(method.clone(), format!("{}/{path}{}", self.base, self.query))
+            .bearer_auth(self.token(&method, path)).body(body).timeout(limit).send().await;
+        Ok(sent.map_err(|e| e.without_url())?.error_for_status().map_err(|e| e.without_url())?.bytes().await?.to_vec())
+    }
+
+    fn token(&self, method: &Method, path: &str) -> String {
+        match &self.auth {
+            Auth::Relay(t) => t.clone(),
+            Auth::Lan(key) => lan::token(key, method.as_str(), path),
+        }
     }
 
     /// Repeats a request while the network or the relay has a problem.
     async fn call(&self, method: Method, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
         let url = format!("{}/{path}{}", self.base, self.query);
-        let token = match &self.auth {
-            Auth::Relay(t) => t.clone(),
-            Auth::Lan(key) => lan::token(key, method.as_str(), path),
-        };
+        let token = self.token(&method, path);
         let mut attempt = 0;
         loop {
             let sent = self.client.request(method.clone(), &url)
@@ -100,7 +141,7 @@ impl Http {
                 Err(e) => e.without_url().into(),
             };
             attempt += 1;
-            if attempt >= TRIES {
+            if attempt >= self.tries {
                 return Err(error);
             }
             tokio::time::sleep(Duration::from_millis((500 << attempt).min(15_000))).await;

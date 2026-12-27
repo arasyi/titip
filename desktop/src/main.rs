@@ -9,6 +9,7 @@ mod files;
 mod folder;
 mod keys;
 mod lan;
+mod near;
 mod net;
 #[cfg(target_os = "macos")]
 mod settings;

@@ -83,21 +83,23 @@ The chunks are encrypted in the same way.
 - Requests have `Authorization: Bearer hex(KDF(pair key, "titip/v2/lan|<method>|<path after /files/>"))`.
 - `GET .../files/ping/<nonce>` is answered with `hex(KDF(pair key, "titip/v2/lan|PONG|<nonce>"))`, which shows that it is the right computer.
 
-A phone that sends to one computer first tries to reach it.
+A device that sends to one computer first tries to reach it.
 If that works it uploads there, and the `file` message has `"lan":true`. The computer then confirms to the relay, too.
 
 A computer that sends a file first offers it with `{"kind":"offer",...}`, which has the fields of a `file` message but no slot.
-The phone fetches it and answers `{"kind":"offered","file":...,"ok":<bool>}`.
+The other device fetches it and answers `{"kind":"offered","file":...,"ok":<bool>}`.
 Without that, or when nothing happens for 4 seconds before or 12 seconds during the transfer, the file goes through the relay under the same id.
 Receivers therefore remember the ids of files they have saved.
+Two computers can do both, so one open direction is enough: a computer whose offer to a single device was not taken tries to upload there before it uses the relay.
+Addresses are only used if they are in a private network.
 
 A phone also sends its finished `answer` messages there, if it has reached the computer within the last 30 seconds:
 `POST .../files/message/<id>` with `{"body":...,"key":...}` as the relay would deliver them. If that fails, it sends the same message through the relay.
-A phone that asks a computer does so with `POST .../files/ask/<id>`, with the same body, and gets the sealed answer as `{"id":...,"body":...,"key":...}`.
-If that fails, or takes more than 12 seconds, it asks the same question through the relay.
+A device that asks a computer does so with `POST .../files/ask/<id>`, with the same body, and gets the sealed answer as `{"id":...,"body":...,"key":...}`.
+If that fails, or takes more than 10 seconds, it asks the same question through the relay.
 Questions to a phone always go through the relay, because phones do not accept connections.
 
-`{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>,"control":<bool>}`, which says whether it can reach the asking device directly, whether it can be browsed at all, and whether it has keys to press.
+`{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>,"control":<bool>}`, which says whether it can reach the asking device directly (a computer that gets a no then looks for itself), whether it can be browsed at all, and whether it has keys to press.
 Both have no slot. The apps ask every 15 seconds, but only while their window shows the answer.
 `progress` messages can have `"lan":{id:<bool>}` for the files whose way is known.
 

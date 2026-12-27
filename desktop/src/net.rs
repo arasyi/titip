@@ -156,7 +156,7 @@ pub enum Event {
     /// How files reach a device now. Only sent when it changes.
     Route { device: String, route: Route },
     /// A device can be browsed, or not.
-    Phone { device: String, phone: bool },
+    Phone { device: String, phone: bool, computer: bool },
     Transfer(Transfer),
     /// `direct` if it came over the local network.
     Answer { req: String, answer: Value, direct: bool },
@@ -1247,8 +1247,8 @@ impl Client {
             Plain::Lan { .. } => {}
             // This computer never connects to another device by itself.
             Plain::Check {} => self.queue_live(format!("route-{from}"), from, &Plain::Route { lan: false, phone: true, control: true }),
-            Plain::Route { lan, phone, .. } => {
-                (self.emit)(Event::Phone { device: from.into(), phone });
+            Plain::Route { lan, phone, control } => {
+                (self.emit)(Event::Phone { device: from.into(), phone, computer: control });
                 self.set_route(from, if lan && self.lan.is_some() { Route::Lan } else { Route::Relay });
             }
             // A guest only speaks for itself: it can leave, or change its name.

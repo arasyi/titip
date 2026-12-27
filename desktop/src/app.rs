@@ -126,7 +126,8 @@ struct App {
     me: Option<Device>,
     others: Vec<Device>,
     routes: HashMap<String, Route>,
-    phones: HashMap<String, bool>,
+    /// Whether it can be browsed, and whether it is a computer.
+    phones: HashMap<String, (bool, bool)>,
     invite: Option<(String, Instant)>,
     invite_guest: bool,
     perms: HashMap<String, Perm>,
@@ -385,8 +386,8 @@ impl App {
             Event::Route { device, route } => {
                 self.routes.insert(device, route);
             }
-            Event::Phone { device, phone } => {
-                if self.phones.insert(device, phone) == Some(phone) {
+            Event::Phone { device, phone, computer } => {
+                if self.phones.insert(device, (phone, computer)) == Some((phone, computer)) {
                     return;
                 }
             }
@@ -729,7 +730,8 @@ impl App {
                     Route::Relay => "relay",
                     Route::Offline => "offline",
                 });
-                json!({"id": d.id, "name": d.name, "route": route, "phone": self.phones.get(&d.id),
+                json!({"id": d.id, "name": d.name, "route": route, "phone": self.phones.get(&d.id).map(|p| p.0),
+                    "computer": self.phones.get(&d.id).map(|p| p.1),
                     "guest": d.guest,
                     // Among my own devices, this is about the other one alone.
                     "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files,

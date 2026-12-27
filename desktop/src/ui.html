@@ -150,6 +150,7 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
     <div class="state" id="state" role="status"><span class="dot"></span><span></span></div></aside>
   <main>
     <div class="notice" data-notice hidden role="status"></div>
+    <div class="notice" id="update" hidden role="status" style="display:flex;gap:12px;align-items:center"></div>
     <section id="devices-tab">
       <div class="head"><div><h1>Devices</h1><p class="dim">Text you copy on one of them can be pasted on the others.</p></div>
         <button class="main" data-do="invite" id="add">Add Device</button></div>
@@ -202,7 +203,10 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
       <div class="card"><div class="row"><div class="grow"><div class="name" id="server" style="user-select:text;-webkit-user-select:text"></div>
         <div class="sub">New devices get this address from the pairing code</div></div></div>
         <div class="row"><div class="grow"><div class="name">Leave this group</div><div class="sub">Needed to change to another server</div></div><span id="leave" style="display:flex;gap:8px"></span></div></div>
-      <p class="dim" style="margin-top:18px">Titip <span id="version"></span></p>
+      <h2>Updates</h2>
+      <div class="card">
+        <div class="row"><div class="grow"><div class="name">Titip <span id="version"></span></div><div class="sub" id="updating"></div></div><button data-do="checkUpdate" id="check">Check Now</button></div>
+        <div class="row"><div class="grow"><div class="name">Look for updates every day</div><div class="sub">You decide when to install them</div></div><input type="checkbox" class="switch" data-set="updates" aria-label="Look for updates every day"></div></div>
       </div>
     </section>
   </main>
@@ -277,6 +281,9 @@ function render(next) { s = next; if (s.invite) deadline = Date.now() + s.invite
 
 function draw() {
   $("#setup").hidden = s.ready; $("#app").hidden = !s.ready;
+  const u = $("#update"); u.style.display = s.update ? "flex" : "none"; u.hidden = !s.update;
+  if (s.update) u.replaceChildren(el("div", { className: "grow" }, el("div", { className: "name", textContent: `Titip ${s.update.version} is available` }), text(s.update.notes)),
+    el("button", { className: "main", textContent: s.updating ? "Installing…" : "Install and Restart", disabled: !!s.updating, onclick: () => send("installUpdate") }));
   for (const n of all("[data-notice]")) { n.hidden = !s.notice; n.textContent = s.notice; }
   if (!s.ready) {
     for (const id of ["choose", "join", "create"]) $("#" + id).hidden = s.trying || step !== id;
@@ -326,6 +333,7 @@ function draw() {
   $("#partRow").hidden = !!s.me?.guest; $("#part").checked = !!s.me?.clip; $("[data-set=autoSend]").disabled = !s.me?.clip;
   if (document.activeElement !== $("#name")) $("#name").value = s.me?.name ?? "";
   $("#dir").textContent = s.dir; $("#server").textContent = s.server; $("#version").textContent = s.version;
+  $("#updating").textContent = s.updating || (s.update ? `${s.update.version} is available` : ""); $("#check").disabled = !!s.updating;
   $("#leave").replaceChildren(...confirmed("leave", "Leave", "Leave Group", () => send("leave")));
 }
 

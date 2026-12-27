@@ -1,0 +1,50 @@
+name: Test
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "test-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs: { desktop: "${{ steps.c.outputs.desktop }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      # Mac minutes count ten times on private repositories, so only use them when it matters.
+      - id: c
+        env: { BEFORE: "${{ github.event.before }}" }
+        run: |
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null && git diff --quiet "$BEFORE" HEAD -- desktop test-vectors.json update-key.pub .github/workflows/test.yml; then
+            echo desktop=false >> "$GITHUB_OUTPUT"; else echo desktop=true >> "$GITHUB_OUTPUT"; fi
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: relay/package-lock.json }
+      - run: npm ci && npm run check && npm test
+        working-directory: relay
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21, cache: gradle }
+      - run: ./gradlew --console=plain testDebugUnitTest
+        working-directory: android
+  mac:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/target
+          key: "mac-${{ hashFiles('desktop/Cargo.lock') }}"
+      - run: rustup update stable --no-self-update && cargo test
+        working-directory: desktop

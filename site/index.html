@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Titip</title>
+<link rel="icon" href="icon.png">
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#f6f8f7, #141817); --card: light-dark(#fff, #1e2322); --line: light-dark(#dfe5e3, #303735); --dim: light-dark(#5b6664, #9aa6a3); --main: light-dark(#0e7a6d, #35b3a2); --on: light-dark(#fff, #06201c); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); font: 16px/1.55 system-ui, sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 64px 24px; }
+header { display: flex; gap: 20px; align-items: center; margin-bottom: 40px; }
+header img { width: 80px; height: 80px; }
+h1 { margin: 0; font-size: 34px; line-height: 1.2; } h2 { font-size: 20px; margin: 0 0 4px; }
+p { margin: 0; } .dim { color: var(--dim); font-size: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+.button { display: block; margin: 16px 0; padding: 12px; border-radius: 10px; background: var(--main); color: var(--on); text-align: center; text-decoration: none; font-weight: 600; }
+ol { margin: 0; padding-left: 20px; } li { margin: 6px 0; }
+details { margin-top: 24px; } code { overflow-wrap: anywhere; font-size: 13px; }
+</style>
+<main>
+  <header><img src="icon.png" alt=""><div><h1>Titip</h1><p>Copy on one device, paste on another, on any network.</p></div></header>
+  <div class="cards">
+    <section class="card">
+      <h2>Mac</h2><p class="dim">Apple silicon, {{MAC_SIZE}}</p>
+      <a class="button" href="{{MAC}}">Download for Mac</a>
+      <ol><li>Open the zip file, and move Titip to Applications.</li><li>Open Titip. macOS refuses the first time, because Titip is not from the App Store.</li><li>In System Settings, open Privacy &amp; Security, scroll down, and choose Open Anyway.</li></ol>
+    </section>
+    <section class="card">
+      <h2>Android</h2><p class="dim">Android 13 or newer, {{APK_SIZE}}</p>
+      <a class="button" href="{{APK}}">Download for Android</a>
+      <ol><li>Open the downloaded file.</li><li>If Android asks, allow your browser to install apps.</li><li>Open Titip, and scan the pairing code that the computer shows under Add Device.</li></ol>
+    </section>
+  </div>
+  <details><summary>Version {{VERSION}}</summary><p>{{NOTES}}</p><p class="dim">SHA-256 of the Mac file: <code>{{MAC_SHA}}</code></p><p class="dim">SHA-256 of the Android file: <code>{{APK_SHA}}</code></p></details>
+</main>
+</html>

@@ -21,6 +21,7 @@ import android.os.SystemClock
 
 private const val CHANNEL = "sync"
 private const val FILES = "files"
+private const val UPDATES = "updates"
 
 object Notifications {
     private val last = mutableMapOf<String, Long>()
@@ -29,7 +30,14 @@ object Notifications {
         .createNotificationChannels(listOf(
             NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW)
                 .apply { setShowBadge(false) },
-            NotificationChannel(FILES, "Files", NotificationManager.IMPORTANCE_DEFAULT)))
+            NotificationChannel(FILES, "Files", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(UPDATES, "Updates", NotificationManager.IMPORTANCE_LOW)))
+
+    fun update(c: Context, u: Update) = c.getSystemService(NotificationManager::class.java).notify(3,
+        Notification.Builder(c, UPDATES).setSmallIcon(R.drawable.ic_sync)
+            .setContentTitle("Titip ${u.version} is available").setContentText("Tap to open Titip and update")
+            .setContentIntent(PendingIntent.getActivity(c, 3, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .setAutoCancel(true).build())
 
     /** Progress and result of a transfer. Files sent successfully leave no notification. */
     fun show(c: Context, t: Transfer) {

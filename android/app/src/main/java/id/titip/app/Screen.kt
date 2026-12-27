@@ -48,6 +48,9 @@ interface Actions {
     fun allowFiles(d: Device, on: Boolean)
     fun shareClipboard(d: Device, on: Boolean)
     fun joinClipboard(on: Boolean)
+    fun checkUpdate()
+    fun installUpdate()
+    fun updateDaily(on: Boolean)
     fun allowLan()
     fun allowBackground()
     fun addTile()
@@ -135,7 +138,12 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                     Icon(painterResource(R.drawable.ic_more), "More options")
                 }
                 DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text("Check for updates") }, { menu = false; actions.checkUpdate() }, enabled = !state.updating)
+                    DropdownMenuItem({ Text("Check every day") }, { actions.updateDaily(!state.updatesDaily) },
+                        trailingIcon = { Checkbox(state.updatesDaily, null) })
                     DropdownMenuItem({ Text("Unpair this phone") }, { menu = false; unpairing = true })
+                    HorizontalDivider()
+                    DropdownMenuItem({ Text("Version ${state.version}") }, {}, enabled = false)
                 }
             },
         )
@@ -145,6 +153,13 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                 .padding(horizontal = 20.dp, vertical = 8.dp),
         ) {
             StatusCard(status, actions)
+            state.update?.let { u ->
+                Section("Update") {
+                    Item(R.drawable.ic_download, "Titip ${u.version}", u.notes) {
+                        FilledTonalButton(actions::installUpdate, enabled = !state.updating) { Text(if (state.updating) "Downloading…" else "Update") }
+                    }
+                }
+            }
             Spacer(Modifier.height(16.dp))
             Button(actions::send, Modifier.fillMaxWidth().height(64.dp),
                 enabled = !status.failed && state.devices.isNotEmpty(),

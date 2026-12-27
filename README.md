@@ -93,6 +93,28 @@ The keys go to the app in front, which the phone shows at the top.
 macOS ties this permission to the signature of the app. Run `scripts/signing-cert.sh` once to make a certificate for Titip in your keychain, which `scripts/install-mac.sh` then uses, so the permission stays when you install a new build.
 Without it, macOS asks again after every update.
 
+## Updates and releases
+
+The apps look for a new version once a day and ask before they install it. This can be turned off in the settings on the Mac, and in the menu on the phone.
+The downloads are on <https://arasyi.github.io/titip/>. This repository is private, and the page has only the `site` folder and the released files.
+
+To make a release, commit your work on `main` and run:
+
+```sh
+scripts/release.sh 0.2.0 "What is new, in a sentence."
+```
+
+It tests, builds and signs both apps here, and publishes them. With `--dry-run` at the end, it leaves the files in `dist` and publishes nothing.
+The keys are not in this repository and not on GitHub. **Keep a backup of the folder `~/.titip-release`**: without it, installed apps cannot be updated any more.
+
+| File | Use |
+|---|---|
+| `update-key.pem` | Signs the announcement of a release. The apps refuse any other. |
+| `android.jks`, `android.pass` | Sign the Android app. |
+| `android.lineage`, `android-old.*` | Let phones move from the first, temporary key to the new one. |
+
+The Mac app is signed with *Titip Signing* from the login keychain. If that is lost, `scripts/signing-cert.sh` makes a new one, and macOS asks for the permissions again.
+
 ## Test
 
 ```sh

@@ -179,3 +179,10 @@ From a roster that a guest sends, receivers only take its own new name, or that 
 
 Each device decides for itself whether it exchanges files with another one, and lets it browse its own files. A guest can also stop sharing its clipboard with a device.
 Without files, files from it are not fetched, except those that were asked for.
+
+## Updates
+
+`https://arasyi.github.io/titip/latest.json` is `{"data":<string>,"sig":<base64>}`.
+`sig` is an ECDSA P-256 signature with SHA-256, in DER, of the UTF-8 bytes of `data`. The public key is in `update-key.pub`.
+`data` is JSON: `{"version":"1.2.3","notes":<text>,"files":{"mac":{"path":<relative to the page>,"size":<bytes>,"sha256":<hex>},"android":{...}}}`.
+An app takes a release only if the signature is right, the version is higher than its own, and the file matches its size and hash.

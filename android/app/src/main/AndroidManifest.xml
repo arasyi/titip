@@ -15,6 +15,9 @@
         tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- For updates of Titip itself. Android asks the user each time. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- No backup: the settings hold the group secret.
          Plain http is only for computers on the same network, with contents encrypted by the app;
          the relay must use https. -->
@@ -82,6 +85,8 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <receiver android:name=".InstallReceiver" android:exported="false" />
 
         <receiver android:name=".StartReceiver" android:exported="false">
             <intent-filter>

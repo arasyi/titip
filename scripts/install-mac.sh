@@ -5,6 +5,7 @@
 set -eu
 root=${0:A:h:h}; id=id.titip.desktop
 cd $root/desktop && cargo build --release
+version=$(awk -F\" '/^version/{print $2; exit}' Cargo.toml)
 app=$root/desktop/target/Titip.app
 rm -rf $app && mkdir -p $app/Contents/{MacOS,Resources}
 cp $root/assets/Titip.icns $app/Contents/Resources/
@@ -18,8 +19,8 @@ cat > $app/Contents/Info.plist <<P
   <key>CFBundleExecutable</key><string>titip</string>
   <key>CFBundleIconFile</key><string>Titip</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

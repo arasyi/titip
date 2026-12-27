@@ -1,6 +1,6 @@
 //! The Mac app: menu bar item, window, and clipboard watcher.
 use crate::{
-    clipboard::Clipboard, keys,
+    clipboard::Clipboard, keys, updates::{self, Update},
     config::{self, Config, Device, Perm},
     net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, Progress, Route, Transfer, now_ms},
     settings::{Settings, autostart},
@@ -35,6 +35,7 @@ const POLL: Duration = Duration::from_millis(300);
 /// step is signalled. So wait before reading, and keep looking for a while if there is no text yet.
 const SETTLE: Duration = Duration::from_millis(200);
 const GIVE_UP: Duration = Duration::from_secs(3);
+const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const MAX_TRANSFERS: usize = 50;
 
 enum Ui {
@@ -43,6 +44,9 @@ enum Ui {
     Menu(MenuEvent),
     Page(Do),
     Dropped(Vec<PathBuf>),
+    /// The result of looking for a new version, and whether the user asked for it.
+    Checked(Result<Option<Update>, String>, bool),
+    Installed(Result<(), String>),
 }
 
 /// What the page can ask for.
@@ -64,6 +68,9 @@ enum Do {
     Remove { id: String },
     SendClipboard { to: Option<String> },
     KeySettings,
+    CheckUpdate,
+    InstallUpdate,
+    Updates { on: bool },
     PickFiles { to: Option<String> },
     Target { to: Option<String> },
     Ask { on: String, req: String, ask: Value },
@@ -102,6 +109,7 @@ struct Tray {
     icon: TrayIcon,
     status: MenuItem,
     pause: CheckMenuItem,
+    update: MenuItem,
 }
 
 struct App {
@@ -134,6 +142,10 @@ struct App {
     last_local: u64,
     last_text: String,
     copied: Option<Instant>, // a change that has not been read yet
+    update: Option<Update>,
+    /// What is happening with updates, for the settings page.
+    updating: String,
+    next_check: Instant,
 }
 
 pub fn run() -> Result<()> {
@@ -173,6 +185,9 @@ pub fn run() -> Result<()> {
         last_local: 0,
         last_text: String::new(),
         copied: None,
+        update: None,
+        updating: String::new(),
+        next_check: Instant::now() + Duration::from_secs(20),
     };
     // In the background, because macOS may first ask whether Titip can use this folder.
     let (dir, start) = (app.settings.receive_dir.clone(), std::time::SystemTime::now());
@@ -206,6 +221,10 @@ pub fn run() -> Result<()> {
                 "open" => app.open(target),
                 "send" => app.send_clipboard(None),
                 "pause" => app.set_auto_send(!app.settings.auto_send),
+                "update" => {
+                    app.open(target);
+                    if app.update.is_none() { app.check_update(true) }
+                }
                 "add" => {
                     app.open(target);
                     app.invite_guest = false;
@@ -214,6 +233,15 @@ pub fn run() -> Result<()> {
                 _ => {}
             },
             TaoEvent::UserEvent(Ui::Page(d)) => app.on_page(d),
+            TaoEvent::UserEvent(Ui::Checked(r, asked)) => app.on_checked(r, asked),
+            TaoEvent::UserEvent(Ui::Installed(r)) => match r.and_then(|_| updates::restart_after_exit().map_err(|e| format!("{e:#}"))) {
+                Ok(()) => *flow = ControlFlow::Exit,
+                Err(e) => {
+                    app.updating.clear();
+                    app.notice = format!("The update was not installed: {e}");
+                    app.show_status();
+                }
+            },
             TaoEvent::UserEvent(Ui::Dropped(paths)) => match app.drop_into.clone() {
                 Some((to, dir)) => app.send_files(paths, Some(to), Some(dir)),
                 None => app.send_files(paths, app.target.clone(), None),
@@ -265,6 +293,44 @@ impl App {
         self.invite = None;
         self.target = None;
         self.drop_into = None;
+    }
+
+    /// Looks for a new version. Problems are only shown if the user `asked`.
+    fn check_update(&mut self, asked: bool) {
+        self.next_check = Instant::now() + UPDATE_EVERY;
+        if !self.updating.is_empty() { return }
+        self.updating = "Looking for a new version…".into();
+        let proxy = self.proxy.clone();
+        in_background(async move {
+            let r = updates::check().await.map_err(|e| format!("{e:#}"));
+            let _ = proxy.send_event(Ui::Checked(r, asked));
+        });
+        self.show_status();
+    }
+
+    fn on_checked(&mut self, r: Result<Option<Update>, String>, asked: bool) {
+        self.updating.clear();
+        match r {
+            Ok(u) => {
+                if u.is_none() && asked { self.notice = "This is the newest version.".into() }
+                self.update = u;
+            }
+            Err(e) => {
+                eprintln!("cannot look for updates: {e}");
+                if asked { self.notice = format!("Cannot look for a new version: {e}") }
+            }
+        }
+        self.show_status();
+    }
+
+    fn install_update(&mut self) {
+        let Some(u) = self.update.clone().filter(|_| self.updating.is_empty()) else { return };
+        self.updating = format!("Installing {}…", u.version);
+        let proxy = self.proxy.clone();
+        in_background(async move {
+            let r = updates::install(&u).await.map_err(|e| format!("{e:#}"));
+            let _ = proxy.send_event(Ui::Installed(r));
+        });
     }
 
     fn command(&self, c: Cmd) {
@@ -434,6 +500,12 @@ impl App {
                 self.command(Cmd::Allow { id, what, on });
             }
             Do::KeySettings => keys::open_settings(),
+            Do::CheckUpdate => self.check_update(true),
+            Do::InstallUpdate => self.install_update(),
+            Do::Updates { on } => {
+                self.settings.updates = on;
+                self.save_settings();
+            }
             Do::Share => drop(self.pick_share()),
             Do::Unshare { path } => self.command(Cmd::Unshare(path)),
             Do::CancelInvite => self.cancel_invite(),
@@ -561,6 +633,9 @@ impl App {
     }
 
     fn poll(&mut self) {
+        if self.settings.updates && Instant::now() >= self.next_check && !cfg!(debug_assertions) {
+            self.check_update(false);
+        }
         if self.invite.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs() >= INVITE_TTL_S) {
             self.invite = None;
             self.show_status();
@@ -664,6 +739,9 @@ impl App {
             "server": self.server,
             "shares": self.shares,
             "canPress": self.can_press,
+            "updates": self.settings.updates,
+            "updating": self.updating,
+            "update": self.update.as_ref().map(|u| json!({ "version": u.version, "notes": u.notes })),
             "invite": invite,
             "transfers": transfers,
             "target": self.target,
@@ -683,6 +761,10 @@ impl App {
         if let Some(t) = &self.tray {
             t.status.set_text(&self.status.1);
             t.pause.set_checked(!self.settings.auto_send);
+            t.update.set_text(match &self.update {
+                Some(u) => format!("Update to {}…", u.version),
+                None => "Check for Updates…".into(),
+            });
             let _ = t.icon.set_icon_templated(Some(icon(self.status.0 == Status::On)));
         }
         if let Some((window, view)) = &self.page {
@@ -695,9 +777,15 @@ impl App {
     }
 }
 
+fn in_background(f: impl Future<Output = ()> + Send + 'static) {
+    std::thread::spawn(move || tokio::runtime::Builder::new_current_thread().enable_all().build()
+        .expect("tokio runtime").block_on(f));
+}
+
 fn tray() -> Result<Tray> {
     let status = MenuItem::new("Starting…", false, None);
     let pause = CheckMenuItem::with_id("pause", "Pause Automatic Sync", true, false, None);
+    let update = MenuItem::with_id("update", "Check for Updates…", true, None);
     let menu = Menu::with_items(&[
         &status,
         &PredefinedMenuItem::separator(),
@@ -706,6 +794,7 @@ fn tray() -> Result<Tray> {
         &MenuItem::with_id("add", "Add Device…", true, None),
         &pause,
         &PredefinedMenuItem::separator(),
+        &update,
         &MenuItem::with_id("quit", "Quit Titip", true, None),
     ])?;
     let icon = TrayIconBuilder::new()
@@ -715,7 +804,7 @@ fn tray() -> Result<Tray> {
         // Lets macOS and menu bar managers remember where the user put it.
         .with_autosave_name("Titip")
         .build()?;
-    Ok(Tray { icon, status, pause })
+    Ok(Tray { icon, status, pause, update })
 }
 
 /// Without an Edit menu, copy and paste shortcuts do nothing in the window.

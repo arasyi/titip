@@ -1,0 +1,28 @@
+# Publishes the download page: the site folder and the files of the last two releases, and nothing else.
+# This repository is private, but the page is public.
+name: Page
+on:
+  release: { types: [published] }
+  workflow_dispatch:
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: { group: page }
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: "${{ steps.d.outputs.page_url }}" }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p out/files
+          # Two, because an announcement can stay in caches for some minutes.
+          for t in $(gh release list --limit 2 --exclude-drafts --json tagName -q '.[].tagName' | tac); do
+            gh release download "$t" --dir out/files --pattern 'Titip-*' --clobber
+            gh release download "$t" --dir out --pattern latest.json --clobber
+          done
+          scripts/page.sh out
+          find out -type f
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: out }
+      - id: d
+        uses: actions/deploy-pages@v4

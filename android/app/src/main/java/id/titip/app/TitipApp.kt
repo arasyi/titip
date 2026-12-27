@@ -30,6 +30,8 @@ class TitipApp : Application() {
     private var browse: Browse? = null
     private var remote: Remote? = null
 
+    val updates by lazy { Updates(this, ::changed, ::toast) }
+
     /** The open file screen. Kept here, so that it survives a rotation. */
     var explorer by mutableStateOf<Explorer?>(null)
         private set
@@ -139,6 +141,7 @@ class TitipApp : Application() {
     private fun connectionChanged() {
         val connected = relay?.status == Status.CONNECTED
         if (connected && !wasConnected) checkWays()
+        if (connected) updates.checkDaily()
         wasConnected = connected
         changed()
     }

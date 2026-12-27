@@ -12,6 +12,7 @@ mod lan;
 mod net;
 #[cfg(target_os = "macos")]
 mod settings;
+mod updates;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
@@ -48,6 +49,7 @@ Titip: clipboard sync between your own devices
                                  get a file from a device that allows it
   titip get-folder <device id> <path> [folder]
   titip listen [folder]          print clipboard texts, and save files in the folder
+  titip update [check]           install the newest version, or only look for it
   titip autostart on|off         start the app at login
 
 While the app runs, use its window instead.
@@ -91,6 +93,18 @@ fn main() -> Result<()> {
                 _ => None,
             })?;
             eprintln!("Added {name}.");
+            Ok(())
+        }
+        ["update", ref only @ ..] if matches!(only, [] | ["check"]) => {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            match rt.block_on(updates::check())? {
+                None => println!("{} is the newest version", env!("CARGO_PKG_VERSION")),
+                Some(u) if !only.is_empty() => println!("{} is available: {}", u.version, u.notes),
+                Some(u) => {
+                    rt.block_on(updates::install(&u))?;
+                    println!("Installed {}. It runs after a restart of Titip.", u.version);
+                }
+            }
             Ok(())
         }
         ["devices"] => {

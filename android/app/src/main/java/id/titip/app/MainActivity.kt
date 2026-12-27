@@ -45,6 +45,10 @@ data class UiState(
     val lookers: Set<String> = emptySet(),
     /** Devices that have keys to press. */
     val computers: Set<String> = emptySet(),
+    val version: String = "",
+    val update: Update? = null,
+    val updating: Boolean = false,
+    val updatesDaily: Boolean = true,
 )
 
 class MainActivity : ComponentActivity() {
@@ -91,6 +95,9 @@ class MainActivity : ComponentActivity() {
                 override fun allowFiles(d: Device, on: Boolean) { app.relay?.allowFiles(d.id, on) }
                 override fun joinClipboard(on: Boolean) { app.group?.let { app.relay?.shareClipboard(it.device, on) } }
                 override fun shareClipboard(d: Device, on: Boolean) { app.relay?.shareClipboard(d.id, on) }
+                override fun checkUpdate() = app.updates.check(true)
+                override fun installUpdate() = this@MainActivity.installUpdate()
+                override fun updateDaily(on: Boolean) { app.updates.daily = on }
                 override fun allowLan() = this@MainActivity.allowLan()
                 override fun allowBackground() = this@MainActivity.allowBackground()
                 override fun addTile() = this@MainActivity.addTile()
@@ -129,7 +136,8 @@ class MainActivity : ComponentActivity() {
             if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers,
             app.allowedBrowsers, Environment.isExternalStorageManager(), lanBlocked(), group.isGuest, group.me.clip,
             group.peers.associate { it.id to group.perm(it.id) },
-            if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap(), app.lookers, app.computers)
+            if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap(), app.lookers, app.computers,
+            app.updates.version, app.updates.available, app.updates.busy, app.updates.daily)
         app.toOpen?.let { app.toOpen = null; open(it) }
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&
@@ -173,6 +181,16 @@ class MainActivity : ComponentActivity() {
         if (!granted && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_LOCAL_NETWORK)) startActivity(
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         update()
+    }
+
+    private val allowInstall = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (packageManager.canRequestPackageInstalls()) app.updates.install()
+    }
+
+    /** Before the first update, the user has to let Titip install apps. */
+    private fun installUpdate() {
+        if (packageManager.canRequestPackageInstalls()) app.updates.install()
+        else allowInstall.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
     }
 
     private fun allowLan() = requestLan.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)

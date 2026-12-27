@@ -54,7 +54,8 @@ Receivers ignore senders that are not in their roster. The JSON is one of:
 - `{"kind":"clip","ts":<unix ms>,"text":...}`, slot `clip`, one hour. Receivers drop older clips. Text is limited to 256 KiB of UTF-8.
 - `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...}]}`, slot `roster-<sender>`, 90 days. Receivers adopt it if `v` is higher than their own.
 
-- `{"kind":"file","file":<file id>,"name":...,"size":<bytes>,"key":<file key>}`, slot `file-<first 27 characters of the file id>`, 24 hours.
+- `{"kind":"file","file":<file id>,"name":...,"size":<bytes>,"key":<file key>}`, slot `file-<first 27 characters of the file id>`, 24 hours. With `"dir":<path>`, a phone saves it in that folder if the sender may browse it, and otherwise in Downloads.
+- The messages under "Browsing", without a slot.
 
 ## Files
 
@@ -69,6 +70,23 @@ An empty file has one empty chunk.
 
 The relay deletes the file once every recipient has confirmed, when the sender deletes it, or after 24 hours.
 Status 404 means it is gone.
+
+## Browsing
+
+A phone can let chosen devices see its shared storage.
+Paths are relative to it, with `/` between the parts, and `""` is the storage itself.
+Anything that resolves to a place outside is refused, and names that start with a dot are left out.
+These messages go to one device and are not stored, so a device that is offline never sees them.
+
+| Message | Meaning |
+|---|---|
+| `{"kind":"browse","req":<32 hex>,"path":...,"sort":"name" or "time","from":<n>}` | List a folder, starting with entry `n`. |
+| `{"kind":"listing","req":...,"total":<n>,"entries":[{"name","dir","size","time"}],"places":[[<name>,<path>]]}` | At most 1000 entries, folders first. `places` are shortcuts. With `error`, a text for the user, nothing else is set. |
+| `{"kind":"fetch","file":<new file id>,"path":...}` | Send a file. It is uploaded under this id and announced with a `file` message. |
+| `{"kind":"progress","files":{<file id>:<bytes uploaded>}}` | Sent every two seconds until the files are uploaded, also while they wait. |
+| `{"kind":"refused","file":...,"error":...}` | The file will not come. |
+
+Devices that do not share files answer with an error.
 
 ## Pairing
 

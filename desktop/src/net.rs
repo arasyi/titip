@@ -2,7 +2,7 @@
 //! the roster up to date.
 use crate::{
     config::{Config, Device, Key32, random_hex},
-    crypto::{self, Plain},
+    crypto::{self, Listing, Plain},
     files::{Gone, Http, Outgoing},
 };
 use anyhow::{Context, Result, bail};
@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -31,6 +31,11 @@ const TICK: Duration = Duration::from_secs(5);
 const PING_EVERY: Duration = Duration::from_secs(25);
 const DEAD_AFTER: Duration = Duration::from_secs(40);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long another device may be silent after it was asked for something.
+const ANSWER_MS: u64 = 12_000;
+const FETCH_MS: u64 = 45_000;
+const SEEN: usize = 1000;
+const SILENT: &str = "The device does not answer. It may be offline, or need a newer Titip.";
 
 pub enum Cmd {
     Clip(String),
@@ -40,8 +45,12 @@ pub enum Cmd {
     Remove(String),
     /// Stop once the relay has accepted everything.
     Finish,
-    /// Send a file to one device, or to all others.
-    SendFile { path: PathBuf, to: Option<String> },
+    /// Send a file to one device, or to all others. A phone can save it in the folder `dir`.
+    SendFile { path: PathBuf, to: Option<String>, dir: Option<String> },
+    /// List a folder of another device. Answered with `Event::Listing`.
+    Browse { on: String, path: String, sort: String, from: u64 },
+    /// Get a file from another device.
+    Fetch { on: String, path: String, size: u64 },
     /// Where received files go.
     ReceiveIn(PathBuf),
     /// Rename this device.
@@ -49,12 +58,14 @@ pub enum Cmd {
     /// Leave the group. Answered with `Event::Left`.
     Leave,
     /// From the client's own transfer tasks.
-    Uploaded { ok: Option<(Outgoing, Vec<String>)> },
+    Uploaded { ok: Option<(Outgoing, Vec<String>, Option<String>)> },
     Downloaded { message: String, done: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Progress {
+    /// The other device is still uploading it.
+    Waiting,
     Active,
     Done,
     Failed(String),
@@ -89,6 +100,7 @@ pub enum Event {
     /// All members, after any change.
     Devices { me: Device, others: Vec<Device> },
     Transfer(Transfer),
+    Listing(Listing),
     Left,
 }
 
@@ -119,6 +131,9 @@ pub struct Client {
     finish: bool,
     leaving: bool,
     active: usize, // running transfers
+    browsing: Option<(Listing, String, u64)>, // the open request, its device, and when it ends
+    /// Files asked for: the device, the state, and when it last gave news.
+    fetching: HashMap<String, (String, Transfer, u64)>,
     dir: PathBuf,
     cmds: Option<UnboundedReceiver<Cmd>>,
     own: WeakUnboundedSender<Cmd>,
@@ -140,6 +155,8 @@ impl Client {
             finish: false,
             leaving: false,
             active: 0,
+            browsing: None,
+            fetching: HashMap::new(),
             dir,
             cmds: Some(rx),
             own: tx.downgrade(),
@@ -221,6 +238,29 @@ impl Client {
         self.queue(slot, id, frame);
     }
 
+    /// For one device, and only if it is connected now.
+    fn queue_live(&mut self, purpose: String, to: &str, p: &Plain) {
+        let id = random_hex::<16>();
+        let (body, keys) = crypto::seal_message(&self.cfg, &id, p, Some(&[to.to_owned()]));
+        self.queue(purpose, id, json!({"t": "msg", "body": body, "keys": keys}));
+    }
+
+    /// Gives up on devices that do not answer. A fetched file that arrives later is still accepted.
+    fn check_answers(&mut self) {
+        let now = now_ms();
+        if self.browsing.as_ref().is_some_and(|b| now > b.2) {
+            let (l, ..) = self.browsing.take().unwrap();
+            self.outbox.remove("browse");
+            (self.emit)(Event::Listing(Listing { error: Some(SILENT.into()), ..l }));
+        }
+        for (_, t, news) in self.fetching.values_mut() {
+            if t.state == Progress::Waiting && now.saturating_sub(*news) > FETCH_MS {
+                t.state = Progress::Failed(SILENT.into());
+                (self.emit)(Event::Transfer(t.clone()));
+            }
+        }
+    }
+
     fn queue_roster(&mut self) {
         let p = Plain::Roster { v: self.cfg.version, devices: self.cfg.devices.clone() };
         self.queue_message(format!("roster-{}", self.cfg.device), ROSTER_TTL_S, &p, None);
@@ -251,12 +291,27 @@ impl Client {
                 self.queue("~leave".into(), random_hex::<16>(),
                     json!({"t": "remove", "device": self.cfg.device}));
             }
-            Cmd::SendFile { path, to } => self.send_file(path, to),
+            Cmd::SendFile { path, to, dir } => self.send_file(path, to, dir),
+            Cmd::Browse { on, path, sort, from } => {
+                let req = random_hex::<16>();
+                let open = Listing { req: req.clone(), path: path.clone(), from, ..Default::default() };
+                self.browsing = Some((open, on.clone(), now_ms() + ANSWER_MS));
+                self.queue_live("browse".into(), &on, &Plain::Browse { req, path, sort, from });
+            }
+            Cmd::Fetch { on, path, size } => {
+                let file = random_hex::<16>();
+                let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+                let t = Transfer { id: file.clone(), name, incoming: true, size, done: 0,
+                    state: Progress::Waiting, path: None };
+                (self.emit)(Event::Transfer(t.clone()));
+                self.fetching.insert(file.clone(), (on.clone(), t, now_ms()));
+                self.queue_live(format!("fetch-{file}"), &on, &Plain::Fetch { file, path });
+            }
             Cmd::Uploaded { ok } => {
                 self.active -= 1;
-                if let Some((f, to)) = ok {
+                if let Some((f, to, dir)) = ok {
                     let slot = format!("file-{}", &f.id[..27]);
-                    let p = Plain::File { file: f.id, name: f.name, size: f.size, key: f.key };
+                    let p = Plain::File { file: f.id, name: f.name, size: f.size, key: f.key, dir };
                     self.queue_message(slot, FILE_TTL_S, &p, Some(&to));
                 }
             }
@@ -371,6 +426,7 @@ impl Client {
                     }
                     last_tick = now;
                     self.ask_to_join();
+                    self.check_answers();
                 }
             }
         }
@@ -392,7 +448,7 @@ impl Client {
         }
     }
 
-    fn send_file(&mut self, path: PathBuf, to: Option<String>) {
+    fn send_file(&mut self, path: PathBuf, to: Option<String>, dir: Option<String>) {
         let to: Vec<String> = self.cfg.peers().map(|d| d.id.clone())
             .filter(|d| to.as_ref().is_none_or(|t| t == d)).collect();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -412,7 +468,7 @@ impl Client {
         tokio::spawn(async move {
             let r = http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok(n))).await;
             report(Err(r.as_ref().map(|()| Some(f.path.clone())).map_err(|e| format!("{e:#}"))));
-            let _ = own.send(Cmd::Uploaded { ok: r.is_ok().then_some((f, to)) });
+            let _ = own.send(Cmd::Uploaded { ok: r.is_ok().then_some((f, to, dir)) });
         });
     }
 
@@ -422,6 +478,7 @@ impl Client {
             return;
         }
         let (Some(own), Ok(http)) = (self.own.upgrade(), Http::new(&self.cfg)) else { return };
+        self.fetching.remove(&file);
         let report = self.transfer(Transfer { id: file.clone(), name: name.clone(), incoming: true,
             size, done: 0, state: Progress::Active, path: None });
         let (dir, message) = (self.dir.clone(), message.to_owned());
@@ -469,13 +526,18 @@ impl Client {
                 let r = if s("key") == "join" {
                     self.on_join(id, s("from"), s("body"))
                 } else {
-                    crypto::open_message(&self.cfg, id, s("from"), s("body"), s("key"))
-                        .map(|p| self.on_message(id, p))
+                    match crypto::open_message(&self.cfg, id, s("from"), s("body"), s("key")) {
+                        // Answers are never stored and come often, so they are not worth remembering.
+                        Ok(p @ (Plain::Listing(_) | Plain::Progress { .. })) => {
+                            return self.on_message(id, s("from"), p);
+                        }
+                        r => r.map(|p| self.on_message(id, s("from"), p)),
+                    }
                 };
                 match r {
                     Ok(()) => {
                         self.seen.push_back(id.to_owned());
-                        if self.seen.len() > 64 { self.seen.pop_front(); }
+                        if self.seen.len() > SEEN { self.seen.pop_front(); }
                     }
                     Err(e) => eprintln!("ignored a message: {e:#}"),
                 }
@@ -484,14 +546,14 @@ impl Client {
         }
     }
 
-    fn on_message(&mut self, id: &str, p: Plain) {
+    fn on_message(&mut self, id: &str, from: &str, p: Plain) {
         match p {
             Plain::Clip { ts, text } => {
                 if now_ms().saturating_sub(ts) <= CLIP_TTL_S * 1000 {
                     (self.emit)(Event::Clip { id: id.into(), ts, text });
                 }
             }
-            Plain::File { file, name, size, key } => self.receive_file(id, file, name, size, key),
+            Plain::File { file, name, size, key, dir: _ } => self.receive_file(id, file, name, size, key),
             Plain::Roster { v, devices } => {
                 // A roster without this device means it was removed; the relay reports that.
                 if v <= self.cfg.version || !devices.iter().any(|d| d.id == self.cfg.device) {
@@ -506,6 +568,38 @@ impl Client {
                     let name = self.cfg.peers().next().map(|d| d.name.clone());
                     (self.emit)(Event::Joined(name.unwrap_or_default()));
                 }
+            }
+            Plain::Listing(l) => {
+                if self.browsing.as_ref().is_some_and(|(b, on, _)| b.req == l.req && on == from) {
+                    let (open, ..) = self.browsing.take().unwrap();
+                    (self.emit)(Event::Listing(Listing { path: open.path, from: open.from, ..l }));
+                }
+            }
+            Plain::Progress { files } => {
+                for (file, done) in files {
+                    if let Some((_, t, news)) = self.fetching.get_mut(&file).filter(|f| f.0 == from) {
+                        *news = now_ms();
+                        (t.done, t.state) = (done.min(t.size), Progress::Waiting);
+                        (self.emit)(Event::Transfer(t.clone()));
+                    }
+                }
+            }
+            Plain::Refused { file, error } => {
+                if self.fetching.get(&file).is_some_and(|f| f.0 == from) {
+                    let (_, mut t, _) = self.fetching.remove(&file).unwrap();
+                    t.state = Progress::Failed(error);
+                    (self.emit)(Event::Transfer(t));
+                }
+            }
+            // Only phones let others see their files.
+            Plain::Browse { req, .. } => {
+                let error = Some("This device does not share its files.".into());
+                self.queue_live(format!("listing-{req}"), from,
+                    &Plain::Listing(Listing { req, error, ..Default::default() }));
+            }
+            Plain::Fetch { file, .. } => {
+                let error = "This device does not share its files.".into();
+                self.queue_live(format!("refused-{file}"), from, &Plain::Refused { file, error });
             }
             Plain::Join { .. } => {}
         }

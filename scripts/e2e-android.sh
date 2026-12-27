@@ -1,24 +1,7 @@
 #!/bin/zsh
 # Runs the release APK in a connected emulator against the live relay, in a temporary group.
 # Uses the CLI as the computer side. Only for emulators: it clears the app's data.
-set -u
-root=${0:A:h:h}; bin=$root/desktop/target/debug/titip
-adb=(${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}/platform-tools/adb)
-# `adb -e` also matches a real phone connected over Wi-Fi, so name the emulator explicitly.
-serial=$($adb devices | awk '/^emulator-[0-9]+\tdevice$/{print $1; exit}')
-[[ -n $serial ]] || { echo "no emulator is running"; exit 1; }
-adb+=(-s $serial)
-relay=${1:?relay URL}; out=${2:-$(mktemp -d)}; mkdir -p $out
-export TITIP_HOME=$(mktemp -d); fail=0
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf $TITIP_HOME' EXIT
-ui() { $adb exec-out uiautomator dump /dev/tty 2>/dev/null; }
-has() { ui | grep -qF -- "$1"; }
-tap() { # text of the element
-  local b=$(ui | tr '>' '\n' | grep -iE "(text|content-desc)=\"$1\"" | head -1 | grep -oE '\[[0-9]+,[0-9]+\]' | tr -d '[]' | tr ',\n' '  ')
-  [[ -n $b ]] || { echo "      no element: $1"; return 1; }
-  local -a c=(${=b}); $adb shell input tap $(( (c[1]+c[3])/2 )) $(( (c[2]+c[4])/2 )); sleep 1; }
-expect() { for i in {1..$2}; do eval $3 && { echo "ok    $1"; return; }; sleep 1; done; echo "FAIL  $1"; fail=1; $adb exec-out screencap -p > $out/fail-${1// /-}.png; }
-shot() { $adb exec-out screencap -p > $out/$1.png; }
+source ${0:A:h}/android-lib.sh
 
 $adb shell pm clear id.titip.app >/dev/null
 $adb shell pm grant id.titip.app android.permission.POST_NOTIFICATIONS
@@ -30,7 +13,6 @@ pid=$($adb shell pidof id.titip.app); tap "Scan pairing code"; sleep 3
 [[ -n $pid && $($adb shell pidof id.titip.app) == $pid ]] && echo "ok    opening the scanner does not crash" || { echo "FAIL  scanner crash"; fail=1; }
 has "Enter pairing code" || { $adb shell input keyevent BACK; sleep 1; }
 until [[ -s $TITIP_HOME/code ]]; do sleep .2; done
-enter() { tap "Enter pairing code"; $adb shell "input text '$1'"; tap Pair; }
 enter "$(sed -E 's/invite=.{8}/invite=AAAAAAAA/' $TITIP_HOME/code)"
 expect "a wrong code is explained" 10 'has "Pairing code not valid"'; shot 1-bad-code
 tap "Pair again"; expect "and can be tried again" 5 'has "Enter pairing code"'

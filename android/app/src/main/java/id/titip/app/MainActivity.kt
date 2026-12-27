@@ -11,6 +11,7 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -31,6 +32,8 @@ data class UiState(
     val askBackground: Boolean = false,
     val askTile: Boolean = false,
     val transfers: List<Transfer> = emptyList(),
+    val browsers: Set<String> = emptySet(),
+    val filesAllowed: Boolean = false,
 )
 
 class MainActivity : ComponentActivity() {
@@ -56,6 +59,7 @@ class MainActivity : ComponentActivity() {
                 override fun send() =
                     startActivity(Intent(this@MainActivity, SendActivity::class.java))
                 override fun remove(d: Device) { app.relay?.remove(d.id) }
+                override fun allowBrowsing(d: Device, on: Boolean) = this@MainActivity.allowBrowsing(d, on)
                 override fun allowBackground() = this@MainActivity.allowBackground()
                 override fun addTile() = this@MainActivity.addTile()
             })
@@ -79,7 +83,8 @@ class MainActivity : ComponentActivity() {
             .isIgnoringBatteryOptimizations(packageName)
         state = if (group == null) UiState(null) else UiState(
             app.relay?.status ?: Status.CONNECTING,
-            if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers)
+            if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers,
+            app.browsers, Environment.isExternalStorageManager())
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -111,6 +116,12 @@ class MainActivity : ComponentActivity() {
         } catch (e: IllegalArgumentException) {
             app.toast(e.message ?: "Not a valid pairing code")
         }
+    }
+
+    private fun allowBrowsing(d: Device, on: Boolean) {
+        app.browsers = if (on) app.browsers + d.id else app.browsers - d.id
+        if (on && !Environment.isExternalStorageManager()) startActivity(
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
     }
 
     @SuppressLint("BatteryLife") // a permanent connection is the purpose of this app

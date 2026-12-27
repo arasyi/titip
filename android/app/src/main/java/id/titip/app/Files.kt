@@ -2,6 +2,7 @@ package id.titip.app
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Environment
 import android.os.Handler
@@ -20,7 +21,9 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -39,6 +42,7 @@ data class Transfer(
     val finished: Boolean = false,
     val error: String? = null,
     val uri: Uri? = null, // of a received file
+    val folder: String = "Downloads", // where it was saved
 )
 
 /** The file is no longer on the relay: expired, or removed by its sender. */
@@ -134,7 +138,6 @@ class Files(
     fun send(uri: Uri, to: List<String>, opened: () -> Unit, announce: (JSONObject, List<String>) -> Unit) = run {
         var t = Transfer(randomBytes(16).toHex(), "file", false, 0)
         var copy: File? = null
-        var announced = false
         var openedDone = false
         fun opened() { if (!openedDone) { openedDone = true; main.post(opened) } }
         try {
@@ -158,30 +161,8 @@ class Files(
             }
             opened()
             t = t.copy(size = size)
-            if (size > MAX_FILE) throw Refused("Larger than 200 MB")
-            report(t)
-            val key = randomBytes(32)
-            call("POST", t.id, JSONObject().put("to", JSONArray(to)).put("size", size).toString().toByteArray())
-            announced = true
-            input.use {
-                for (group in (0 until chunkCount(size)).chunked(PARALLEL)) {
-                    // Read in order, upload side by side.
-                    val data = group.map { n ->
-                        val want = minOf(CHUNK.toLong(), size - n.toLong() * CHUNK).toInt()
-                        n to it.readNBytes(want).also { d -> if (d.size != want) throw IOException("The file changed") }
-                    }
-                    together(data.map { (n, d) -> { call("PUT", "${t.id}/$n", Crypto.sealBytes(key, aad(t.id, n), d)) } })
-                    t = t.copy(done = t.done + data.sumOf { (_, d) -> d.size })
-                    report(t)
-                }
-                if (it.read() != -1) throw IOException("The file changed")
-            }
-            val message = JSONObject().put("kind", "file").put("file", t.id).put("name", t.name)
-                .put("size", size).put("key", key.toB64Url())
-            main.post { if (!stopped) announce(message, to) }
-            report(t.copy(done = size, finished = true))
+            upload(t, input, to, announce)
         } catch (e: Exception) {
-            if (announced && !stopped) delete(t.id)
             report(t.copy(error = e.message ?: e.javaClass.simpleName))
         } finally {
             opened()
@@ -189,7 +170,47 @@ class Files(
         }
     }
 
-    private fun copyLimited(from: InputStream, to: java.io.OutputStream): Long {
+    /** Sends a file that a computer asked for, under the id it chose. */
+    fun send(file: File, id: String, to: List<String>, announce: (JSONObject, List<String>) -> Unit) = run {
+        val t = Transfer(id, file.name, false, file.length())
+        try {
+            upload(t, file.inputStream(), to, announce)
+        } catch (e: Exception) {
+            report(t.copy(error = e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    private fun upload(start: Transfer, input: InputStream, to: List<String>,
+                       announce: (JSONObject, List<String>) -> Unit) = input.use {
+        var t = start
+        val size = t.size
+        if (size > MAX_FILE) throw Refused("Larger than 200 MB")
+        report(t)
+        val key = randomBytes(32)
+        call("POST", t.id, JSONObject().put("to", JSONArray(to)).put("size", size).toString().toByteArray())
+        try {
+            for (group in (0 until chunkCount(size)).chunked(PARALLEL)) {
+                // Read in order, upload side by side.
+                val data = group.map { n ->
+                    val want = minOf(CHUNK.toLong(), size - n.toLong() * CHUNK).toInt()
+                    n to it.readNBytes(want).also { d -> if (d.size != want) throw IOException("The file changed") }
+                }
+                together(data.map { (n, d) -> { call("PUT", "${t.id}/$n", Crypto.sealBytes(key, aad(t.id, n), d)) } })
+                t = t.copy(done = t.done + data.sumOf { (_, d) -> d.size })
+                report(t)
+            }
+            if (it.read() != -1) throw IOException("The file changed")
+        } catch (e: Exception) {
+            if (!stopped) delete(t.id)
+            throw e
+        }
+        val message = JSONObject().put("kind", "file").put("file", t.id).put("name", t.name)
+            .put("size", size).put("key", key.toB64Url())
+        main.post { if (!stopped) announce(message, to) }
+        report(t.copy(done = size, finished = true))
+    }
+
+    private fun copyLimited(from: InputStream, to: OutputStream): Long {
         val buffer = ByteArray(64 * 1024)
         var total = 0L
         while (true) {
@@ -201,39 +222,31 @@ class Files(
         }
     }
 
-    /** Saves a file in Downloads. [failed] is called if it should be tried again later. */
-    fun receive(message: JSONObject, failed: () -> Unit) {
+    /**
+     * Saves a file in [folder], or in Downloads if that is null.
+     * [failed] is called if it should be tried again later.
+     */
+    fun receive(message: JSONObject, folder: File?, failed: () -> Unit) {
         val id = message.getString("file")
         if (!id.matches(Regex("[0-9a-f]{32}"))) return
         val key = key32(message.getString("key"))
-        val size = message.getLong("size")
-        var t = Transfer(id, safeName(message.getString("name")), true, size)
+        var t = Transfer(id, safeName(message.getString("name")), true, message.getLong("size"),
+            folder = folder?.name ?: "Downloads")
         report(t)
+        fun download(out: OutputStream) = out.use {
+            for (group in (0 until chunkCount(t.size)).chunked(PARALLEL)) {
+                together(group.map { n -> { Crypto.openBytes(key, aad(id, n), call("GET", "$id/$n")) } })
+                    .forEach { d -> it.write(d); t = t.copy(done = t.done + d.size) }
+                report(t)
+            }
+            if (t.done != t.size) throw Refused("The file is incomplete")
+        }
         run {
-            val files = context.contentResolver
-            var uri: Uri? = null
             try {
-                if (size !in 0..MAX_FILE) throw Refused("Larger than 200 MB")
-                val type = MimeTypeMap.getSingleton()
-                    .getMimeTypeFromExtension(t.name.substringAfterLast('.', "").lowercase())
-                uri = files.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, t.name)
-                    put(MediaStore.Downloads.MIME_TYPE, type ?: "application/octet-stream")
-                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                    put(MediaStore.Downloads.IS_PENDING, 1) // hidden until it is complete
-                }) ?: throw IOException("Cannot save to Downloads")
-                files.openOutputStream(uri)!!.use { out ->
-                    for (group in (0 until chunkCount(size)).chunked(PARALLEL)) {
-                        together(group.map { n -> { Crypto.openBytes(key, aad(id, n), call("GET", "$id/$n")) } })
-                            .forEach { out.write(it); t = t.copy(done = t.done + it.size) }
-                        report(t)
-                    }
-                }
-                if (t.done != size) throw Refused("The file is incomplete")
-                files.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                if (t.size !in 0..MAX_FILE) throw Refused("Larger than 200 MB")
+                val uri = if (folder != null) saveIn(folder, t, ::download) else saveInDownloads(t, ::download)
                 report(t.copy(finished = true, uri = uri))
             } catch (e: Exception) {
-                uri?.let { files.delete(it, null, null) }
                 report(t.copy(error = e.message ?: e.javaClass.simpleName))
                 if (e !is Gone) main.post(failed)
                 return@run
@@ -241,4 +254,52 @@ class Files(
             delete(id) // tells the relay that this phone has it
         }
     }
+
+    private fun mimeType(name: String) = MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+
+    private fun saveInDownloads(t: Transfer, download: (OutputStream) -> Unit): Uri {
+        val store = context.contentResolver
+        val uri = store.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, t.name)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType(t.name) ?: "application/octet-stream")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.Downloads.IS_PENDING, 1) // hidden until it is complete
+        }) ?: throw IOException("Cannot save to Downloads")
+        try {
+            download(store.openOutputStream(uri) ?: throw IOException("Cannot save to Downloads"))
+            store.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            return uri
+        } catch (e: Exception) {
+            store.delete(uri, null, null)
+            throw e
+        }
+    }
+
+    private fun saveIn(folder: File, t: Transfer, download: (OutputStream) -> Unit): Uri? {
+        val part = File(folder, ".${t.id}.titip")
+        try {
+            download(part.outputStream())
+            val to = freeName(folder, t.name)
+            if (!part.renameTo(to)) throw IOException("Cannot save in ${folder.name}")
+            // Makes it show up in Gallery and other apps, and gives other apps a way to open it.
+            var uri: Uri? = null
+            val scanned = CountDownLatch(1)
+            MediaScannerConnection.scanFile(context, arrayOf(to.path), null) { _, u -> uri = u; scanned.countDown() }
+            scanned.await(5, TimeUnit.SECONDS)
+            return uri
+        } finally {
+            part.delete() // does nothing after the rename
+        }
+    }
+}
+
+/** Reserves a name that is not taken yet, because an existing file must never be replaced. */
+fun freeName(folder: File, name: String): File {
+    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+    for (i in 1..999) {
+        val f = File(folder, if (i == 1) name else "${name.take(dot)} ($i)${name.drop(dot)}")
+        if (f.createNewFile()) return f
+    }
+    throw IOException("Too many files are called $name")
 }

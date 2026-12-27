@@ -62,4 +62,22 @@ class ProtocolTest {
         }
         assertEquals(listOf(1, 1, 1, 2), listOf(0L, 1L, CHUNK.toLong(), CHUNK + 1L).map(::chunkCount))
     }
+
+    @Test
+    fun browsingStaysInsideTheStorage() {
+        val base = java.nio.file.Files.createTempDirectory("titip").toFile()
+        val root = java.io.File(base, "0").apply { mkdir() }
+        java.io.File(base, "01").mkdir()
+        java.io.File(root, "DCIM").mkdir()
+        java.nio.file.Files.createSymbolicLink(java.io.File(root, "link").toPath(), base.toPath())
+        assertEquals(root.canonicalFile, inside(root, ""))
+        assertEquals("DCIM", inside(root, "DCIM").name)
+        assertEquals("DCIM", inside(root, "/DCIM/../DCIM").name)
+        for (bad in listOf("..", "../01", "DCIM/../../01", "link", "link/01")) {
+            assertThrows(java.io.IOException::class.java) { inside(root, bad) }
+        }
+        assertEquals("a.txt", freeName(root, "a.txt").name)
+        assertEquals("a (2).txt", freeName(root, "a.txt").name)
+        base.deleteRecursively()
+    }
 }

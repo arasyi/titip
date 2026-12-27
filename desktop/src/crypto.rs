@@ -16,13 +16,50 @@ use x25519_dalek::{PublicKey, StaticSecret};
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Plain {
     Clip { ts: u64, text: String },
-    File { file: String, name: String, size: u64, key: Key32 },
+    File {
+        file: String,
+        name: String,
+        size: u64,
+        key: Key32,
+        /// The folder on the phone to save it in, instead of Downloads.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
+    },
+    Browse { req: String, path: String, sort: String, from: u64 },
+    Listing(Listing),
+    /// Asks for a file, to be sent under this file id.
+    Fetch { file: String, path: String },
+    /// How much of the files that were asked for has been uploaded.
+    Progress { files: BTreeMap<String, u64> },
+    Refused { file: String, error: String },
     Roster { v: u64, devices: Vec<Device> },
     Join {
         name: String,
         #[serde(rename = "pub")]
         public: Key32,
     },
+}
+
+/// One page of a folder.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Listing {
+    pub req: String,
+    pub path: String,
+    pub from: u64,
+    pub total: u64,
+    pub entries: Vec<Entry>,
+    /// Folders worth a shortcut, as names and paths.
+    pub places: Vec<(String, String)>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub name: String,
+    pub dir: bool,
+    pub size: u64,
+    pub time: u64,
 }
 
 pub fn kdf(secret: &Key32, info: &str) -> Key32 {

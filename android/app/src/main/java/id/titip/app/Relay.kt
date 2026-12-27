@@ -36,8 +36,10 @@ class Relay(
     private val save: () -> Unit,
     private val onChange: () -> Unit,
     private val onClip: (id: String, text: String) -> Unit,
-    /** The second argument is called if the file could not be fetched, to have it announced again. */
-    private val onFile: (JSONObject, () -> Unit) -> Unit,
+    /** The last argument is called if the file could not be fetched, to have it announced again. */
+    private val onFile: (from: String, JSONObject, () -> Unit) -> Unit,
+    /** Another device asks for a folder or a file. */
+    private val onAsk: (from: String, JSONObject) -> Unit,
 ) {
     private class Frame(val id: String, val text: String, val done: (Boolean) -> Unit)
 
@@ -142,6 +144,14 @@ class Relay(
     fun sendFile(message: JSONObject, to: List<String>) =
         sendMessage("file-" + message.getString("file").take(27), FILE_TTL_S, message, to = to)
 
+    /** Sends a message that only matters now, to one device. */
+    fun tell(to: String, message: JSONObject) {
+        val id = randomBytes(16).toHex()
+        val (body, keys) = Crypto.sealMessage(group, id, message, listOf(to))
+        if (online) ws?.send(JSONObject().put("t", "msg").put("id", id)
+            .put("body", body).put("keys", keys).toString())
+    }
+
     /** Tells the group that this phone leaves it, as far as there is a connection. */
     fun leave(done: () -> Unit) {
         if (status != Status.CONNECTED) return done()
@@ -221,13 +231,14 @@ class Relay(
                     val p = Crypto.openMessage(group, id, m.getString("from"),
                         m.getString("body"), m.getString("key"))
                     seen.addLast(id)
-                    if (seen.size > 64) seen.removeFirst()
+                    if (seen.size > 1000) seen.removeFirst()
                     when (p.getString("kind")) {
                         "clip" -> {
                             val age = System.currentTimeMillis() - p.getLong("ts")
                             if (age <= CLIP_TTL_S * 1000) onClip(id, p.getString("text"))
                         }
-                        "file" -> onFile(p) { seen.remove(id) }
+                        "browse", "fetch" -> onAsk(m.getString("from"), p)
+                        "file" -> onFile(m.getString("from"), p) { seen.remove(id) }
                         "roster" -> adopt(p)
                     }
                 }

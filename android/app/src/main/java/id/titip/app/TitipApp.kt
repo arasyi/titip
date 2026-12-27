@@ -23,6 +23,12 @@ class TitipApp : Application() {
     var relay: Relay? = null
         private set
     private var files: Files? = null
+    private var browse: Browse? = null
+
+    /** The computers that may see this phone's files. */
+    var browsers: Set<String>
+        get() = prefs.getStringSet("browsers", null).orEmpty().toSet()
+        set(v) { prefs.edit().putStringSet("browsers", v).apply(); changed() }
 
     /** Newest first. */
     var transfers = emptyList<Transfer>()
@@ -46,6 +52,8 @@ class TitipApp : Application() {
         relay = null
         files?.stop()
         files = null
+        browse?.stop()
+        browse = null
         transfers = emptyList()
         stopService(Intent(this, SyncService::class.java))
         group = g
@@ -61,7 +69,11 @@ class TitipApp : Application() {
         if (relay == null) {
             val save = { prefs.edit().putString("group", g.json()).apply() }
             val f = Files(this, g, ::transferChanged).also { files = it }
-            relay = Relay(g, prefs.getString("last-seen", null), save, ::changed, ::receive, f::receive)
+            val b = Browse(f, { it in browsers }, { to, m -> relay?.tell(to, m) }, { m, ids -> relay?.sendFile(m, ids) })
+                .also { browse = it }
+            relay = Relay(g, prefs.getString("last-seen", null), save, ::changed, ::receive, { from, m, again ->
+                f.receive(m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), again)
+            }, b::receive)
                 .also { it.connect() }
         }
         startForegroundService(Intent(this, SyncService::class.java))
@@ -80,6 +92,7 @@ class TitipApp : Application() {
     private fun transferChanged(t: Transfer) {
         transfers = if (transfers.any { it.id == t.id }) transfers.map { if (it.id == t.id) t else it }
             else (listOf(t) + transfers).take(30)
+        browse?.transferChanged(t)
         Notifications.show(this, t)
         changed()
     }

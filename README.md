@@ -10,7 +10,7 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 |---|---|---|
 | Relay (Cloudflare Worker) | `relay/` | deployed |
 | Mac app and CLI (Rust) | `desktop/` | text clipboard, files |
-| Android app (Kotlin, Android 13+) | `android/` | text clipboard, files |
+| Android app (Kotlin, Android 13+) | `android/` | text clipboard, files, browsing |
 | Presentation control, Windows, Linux | | planned, in that order |
 
 Each device has its own keys. A pairing code works for one device and expires after five minutes.
@@ -52,6 +52,13 @@ Then allow running in the background, and add the Quick Settings tile.
 To send files from the phone, share them to Titip from any app, or tap the file button next to a device.
 Received files are saved in Downloads.
 
+## Browse the phone from the Mac
+
+On the phone, turn on the computer under *File access*, and allow *All files access* in the settings page that opens.
+Then use *Browse Phone* in the Titip window: click files to select them, double-click to download one, or drop files in to add them to the open folder.
+It works over any network and does not need adb.
+Every computer is allowed separately, and can then read everything in the phone's shared storage.
+
 The APK is signed with this computer's `~/.android/debug.keystore`.
 Without that file, updates need the app to be uninstalled and paired again.
 
@@ -63,4 +70,5 @@ Without that file, updates need the app to be uninstalled and paired again.
 scripts/e2e.sh                         # private pasteboard, not your clipboard
 (cd android && ./gradlew testDebugUnitTest)
 scripts/e2e-android.sh <relay URL>     # emulator only, clears the app's data
+scripts/e2e-browse.sh <relay URL>      # the same
 ```

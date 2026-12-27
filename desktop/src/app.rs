@@ -59,12 +59,23 @@ enum Do {
     SendClipboard,
     PickFiles { to: Option<String> },
     Target { to: Option<String> },
+    Browse { on: String, path: String, sort: String, from: u64 },
+    Fetch { on: String, files: Vec<Wanted> },
+    Upload { to: String, dir: String },
+    /// Files dropped on the window go to this phone folder.
+    DropInto { at: Option<(String, String)> },
     Show { id: String },
     AutoSend { on: bool },
     Login { on: bool },
     PickDir,
     Rename { name: String },
     Leave,
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    path: String,
+    size: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,6 +107,7 @@ struct App {
     invite: Option<(String, Instant)>,
     transfers: Vec<Transfer>,
     target: Option<String>,
+    drop_into: Option<(String, String)>,
     status: (Status, String),
     /// One message for the user, such as why setting up failed.
     notice: String,
@@ -130,6 +142,7 @@ pub fn run() -> Result<()> {
         invite: None,
         transfers: vec![],
         target: None,
+        drop_into: None,
         status: (Status::Wait, "Not set up".into()),
         notice: String::new(),
         last_local: 0,
@@ -172,9 +185,13 @@ pub fn run() -> Result<()> {
                 _ => {}
             },
             TaoEvent::UserEvent(Ui::Page(d)) => app.on_page(d),
-            TaoEvent::UserEvent(Ui::Dropped(paths)) => app.send_files(paths, app.target.clone()),
+            TaoEvent::UserEvent(Ui::Dropped(paths)) => match app.drop_into.clone() {
+                Some((to, dir)) => app.send_files(paths, Some(to), Some(dir)),
+                None => app.send_files(paths, app.target.clone(), None),
+            },
             TaoEvent::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 app.page = None;
+                app.drop_into = None;
                 app.cancel_invite();
                 target.set_activation_policy_at_runtime(ActivationPolicy::Accessory);
             }
@@ -215,6 +232,7 @@ impl App {
         self.others.clear();
         self.invite = None;
         self.target = None;
+        self.drop_into = None;
     }
 
     fn command(&self, c: Cmd) {
@@ -291,6 +309,12 @@ impl App {
                     }
                 }
             }
+            Event::Listing(l) => {
+                if let Some((_, view)) = &self.page {
+                    let _ = view.evaluate_script(&format!("listing({})", json!(l)));
+                }
+                return;
+            }
             Event::Left => {
                 self.reset();
                 self.notice = "This Mac has left the group.".into();
@@ -319,7 +343,7 @@ impl App {
     }
 
     fn on_page(&mut self, d: Do) {
-        if !matches!(d, Do::Ready | Do::Target { .. }) {
+        if !matches!(d, Do::Ready | Do::Target { .. } | Do::DropInto { .. }) {
             self.notice.clear();
         }
         match d {
@@ -355,9 +379,21 @@ impl App {
             Do::SendClipboard => self.send_clipboard(),
             Do::PickFiles { to } => {
                 if let Some(files) = rfd::FileDialog::new().set_title("Send Files").pick_files() {
-                    self.send_files(files, to);
+                    self.send_files(files, to, None);
                 }
             }
+            Do::Upload { to, dir } => {
+                if let Some(files) = rfd::FileDialog::new().set_title("Add Files to the Phone").pick_files() {
+                    self.send_files(files, Some(to), Some(dir));
+                }
+            }
+            Do::Browse { on, path, sort, from } => self.command(Cmd::Browse { on, path, sort, from }),
+            Do::Fetch { on, files } => {
+                for f in files {
+                    self.command(Cmd::Fetch { on: on.clone(), path: f.path, size: f.size });
+                }
+            }
+            Do::DropInto { at } => self.drop_into = at,
             Do::Target { to } => self.target = to,
             Do::Show { id } => {
                 if let Some(p) = self.transfers.iter().find(|t| t.id == id).and_then(|t| t.path.as_ref()) {
@@ -407,9 +443,9 @@ impl App {
         }
     }
 
-    fn send_files(&mut self, paths: Vec<PathBuf>, to: Option<String>) {
+    fn send_files(&mut self, paths: Vec<PathBuf>, to: Option<String>, dir: Option<String>) {
         for path in paths {
-            self.command(Cmd::SendFile { path, to: to.clone() });
+            self.command(Cmd::SendFile { path, to: to.clone(), dir: dir.clone() });
         }
     }
 
@@ -502,7 +538,7 @@ impl App {
         });
         let transfers: Vec<_> = self.transfers.iter().map(|t| json!({
             "id": t.id, "name": t.name, "incoming": t.incoming, "size": t.size, "done": t.done,
-            "state": match &t.state { Progress::Active => "active", Progress::Done => "done", _ => "failed" },
+            "state": match &t.state { Progress::Waiting => "waiting", Progress::Active => "active", Progress::Done => "done", _ => "failed" },
             "why": if let Progress::Failed(w) = &t.state { w } else { "" },
             "path": t.path.is_some(),
         })).collect();

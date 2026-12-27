@@ -14,6 +14,7 @@ use config::Config;
 use net::{Client, Cmd, Event, MAX_TEXT, Progress};
 use std::{
     io::{Read, Write},
+    path::PathBuf,
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -28,7 +29,11 @@ Titip: clipboard sync between your own devices
   titip devices                  list the devices in the group
   titip remove <device id>       remove a device from the group
   titip send                     send stdin as a clipboard text
-  titip send-file <path>         send a file
+  titip send-file <path> [<device id> [<phone folder>]]
+                                 send a file
+  titip ls <device id> [folder]  list a folder of a phone that allows it
+  titip get <device id> <path> [folder]
+                                 get a file from a phone that allows it
   titip listen [folder]          print clipboard texts, and save files in the folder
   titip autostart on|off         start the app at login
 
@@ -97,15 +102,43 @@ fn main() -> Result<()> {
             }
             drive(c, Some(Cmd::Clip(text)), 30, |e| matches!(e, Event::Sent).then_some(()))
         }
-        ["send-file", path] => {
+        ["send-file", path, ref rest @ ..] if rest.len() <= 2 => {
             let _lock = config::lock()?;
-            let c = Cmd::SendFile { path: path.into(), to: None };
+            let c = Cmd::SendFile {
+                path: path.into(),
+                to: rest.first().map(|d| d.to_string()),
+                dir: rest.get(1).map(|d| d.to_string()),
+            };
             drive(Config::load()?, Some(c), 1800, |e| match e {
-                Event::Transfer(t) => match &t.state {
-                    Progress::Active => None,
-                    Progress::Done => Some(Ok(())),
-                    Progress::Failed(why) => Some(Err(anyhow::anyhow!("{why}"))),
-                },
+                Event::Transfer(t) => finished(t),
+                _ => None,
+            })?
+        }
+        ["ls", on, ref path @ ..] if path.len() <= 1 => {
+            let _lock = config::lock()?;
+            let path = path.first().unwrap_or(&"").to_string();
+            let c = Cmd::Browse { on: on.into(), path, sort: "name".into(), from: 0 };
+            let l = drive(Config::load()?, Some(c), 30, |e| match e {
+                Event::Listing(l) => Some(l.clone()),
+                _ => None,
+            })?;
+            if let Some(e) = l.error {
+                bail!("{e}");
+            }
+            for e in &l.entries {
+                println!("{:>12}  {}{}", e.size, e.name, if e.dir { "/" } else { "" });
+            }
+            if l.total > l.entries.len() as u64 {
+                eprintln!("and {} more", l.total - l.entries.len() as u64);
+            }
+            Ok(())
+        }
+        ["get", on, path, ref dir @ ..] if dir.len() <= 1 => {
+            let _lock = config::lock()?;
+            let c = Cmd::Fetch { on: on.into(), path: path.into(), size: 0 };
+            let dir = dir.first().map(PathBuf::from);
+            drive_in(dir, Config::load()?, Some(c), 1800, |e| match e {
+                Event::Transfer(t) => finished(t),
                 _ => None,
             })?
         }
@@ -181,16 +214,30 @@ fn stdin() -> Result<String> {
     Ok(s)
 }
 
+/// The result of a transfer that has ended.
+fn finished(t: &net::Transfer) -> Option<Result<()>> {
+    match &t.state {
+        Progress::Waiting | Progress::Active => None,
+        Progress::Done => Some(Ok(())),
+        Progress::Failed(why) => Some(Err(anyhow::anyhow!("{why}"))),
+    }
+}
+
 /// Run a connection until `done` returns something.
+fn drive<T>(cfg: Config, cmd: Option<Cmd>, seconds: u64, done: impl FnMut(&Event) -> Option<T>) -> Result<T> {
+    drive_in(None, cfg, cmd, seconds, done)
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn drive<T>(
+async fn drive_in<T>(
+    dir: Option<PathBuf>,
     cfg: Config,
     cmd: Option<Cmd>,
     seconds: u64,
     mut done: impl FnMut(&Event) -> Option<T>,
 ) -> Result<T> {
     let (ev, mut evs) = mpsc::unbounded_channel();
-    let dir = dirs::download_dir().unwrap_or_else(|| ".".into());
+    let dir = dir.or_else(dirs::download_dir).unwrap_or_else(|| ".".into());
     let (client, tx) = Client::new(cfg, None, dir, std::sync::Arc::new(move |e| drop(ev.send(e))));
     if let Some(c) = cmd {
         let _ = tx.send(c);

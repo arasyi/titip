@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,6 +39,7 @@ interface Actions {
     fun remove(d: Device)
     fun sendFile(d: Device)
     fun open(t: Transfer)
+    fun allowBrowsing(d: Device, on: Boolean)
     fun allowBackground()
     fun addTile()
 }
@@ -111,6 +114,7 @@ private fun Welcome(actions: Actions) {
 @Composable
 private fun Home(state: UiState, status: Status, actions: Actions) {
     var removing by remember { mutableStateOf<Device?>(null) }
+    var sharing by remember { mutableStateOf<Device?>(null) }
     var unpairing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     Scaffold(topBar = {
@@ -163,11 +167,26 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                     FilledTonalButton(actions::addTile) { Text("Add") }
                 }
             }
+            if (!status.failed && state.devices.isNotEmpty()) Section("File access") {
+                state.devices.forEach { d ->
+                    val chosen = d.id in state.browsers
+                    val detail = when {
+                        !chosen -> "Cannot see this phone's files"
+                        state.filesAllowed -> "Can browse this phone's files"
+                        else -> "Needs the All files access permission"
+                    }
+                    Item(R.drawable.ic_folder, d.name, detail) {
+                        Switch(chosen && state.filesAllowed,
+                            { if (it) sharing = d else actions.allowBrowsing(d, false) },
+                            Modifier.semantics { contentDescription = "File access for ${d.name}" })
+                    }
+                }
+            }
             if (state.transfers.isNotEmpty()) Section("Recent files") {
                 state.transfers.forEach { t ->
                     val detail = when {
                         t.error != null -> "Failed: ${t.error}"
-                        t.finished -> (if (t.incoming) "In Downloads, " else "Sent, ") +
+                        t.finished -> (if (t.incoming) "In ${t.folder}, " else "Sent, ") +
                             Formatter.formatShortFileSize(LocalContext.current, t.size)
                         else -> "${if (t.incoming) "Receiving" else "Sending"}, ${if (t.size > 0) t.done * 100 / t.size else 0}%"
                     }
@@ -182,6 +201,11 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
     removing?.let { d ->
         Confirm("Remove “${d.name}”?", "It stops syncing at once. To use it again, pair it again.",
             "Remove", { removing = null }) { actions.remove(d) }
+    }
+    sharing?.let { d ->
+        Confirm("Let “${d.name}” see your files?", "It can open, copy and add files in this phone's storage at any time, " +
+            "without asking. Anyone who can use that computer can do the same. Turn it off here at any time.",
+            "Allow", { sharing = null }) { actions.allowBrowsing(d, true) }
     }
     if (unpairing) Confirm("Unpair this phone?", "It stops syncing until you pair it again.",
         "Unpair", { unpairing = false }, actions::unpair)

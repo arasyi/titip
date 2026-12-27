@@ -55,7 +55,7 @@ pub struct Job {
     /// The folder on the phone that all paths start from.
     pub base: String,
     /// Whether the last bundle came over the local network.
-    pub direct: bool,
+    pub direct: Option<bool>,
     single: bool,
     dir: PathBuf,
     work: PathBuf,
@@ -128,7 +128,7 @@ impl Job {
     fn new(id: String, on: String, name: String, base: String, dir: PathBuf, single: bool) -> Result<Self> {
         let work = dir.join(format!(".{id}.titip"));
         fs::create_dir_all(&work).with_context(|| format!("cannot use {}", dir.display()))?;
-        Ok(Job { id, on, name, base, direct: false, single, dir, work, items: vec![], listing: None, listed: 0,
+        Ok(Job { id, on, name, base, direct: None, single, dir, work, items: vec![], listing: None, listed: 0,
             todo: VecDeque::new(), running: HashMap::new() })
     }
 

@@ -35,6 +35,7 @@ data class UiState(
     val browsers: Set<String> = emptySet(),
     val filesAllowed: Boolean = false,
     val askLan: Boolean = false,
+    val ways: Map<String, TitipApp.Way> = emptyMap(),
 )
 
 class MainActivity : ComponentActivity() {
@@ -72,9 +73,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         app.start()
         app.observe(refresh)
+        app.watch(true)
     }
 
     override fun onPause() {
+        app.watch(false)
         app.forget(refresh)
         super.onPause()
     }
@@ -86,7 +89,8 @@ class MainActivity : ComponentActivity() {
         state = if (group == null) UiState(null) else UiState(
             app.relay?.status ?: Status.CONNECTING,
             if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers,
-            app.browsers, Environment.isExternalStorageManager(), lanBlocked())
+            app.browsers, Environment.isExternalStorageManager(), lanBlocked(),
+            if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap())
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {

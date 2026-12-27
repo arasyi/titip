@@ -39,9 +39,19 @@ const FETCH_MS: u64 = 45_000;
 /// How long to wait for a device to take a file directly, before it starts and between two parts.
 const OFFER_START: Duration = Duration::from_secs(4);
 const OFFER_STALL: Duration = Duration::from_secs(12);
+/// How long a device may take to say how it is connected.
+const CHECK_MS: u64 = 8000;
 const ADDRESS_TTL_S: u64 = 24 * 3600;
 const SEEN: usize = 1000;
 const SILENT: &str = "The device does not answer. It may be offline, or need a newer Titip.";
+
+/// How files get to another device now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Route {
+    Lan,
+    Relay,
+    Offline,
+}
 
 pub enum Cmd {
     Clip(String),
@@ -67,6 +77,10 @@ pub enum Cmd {
     Rename(String),
     /// Leave the group. Answered with `Event::Left`.
     Leave,
+    /// From a device on the local network.
+    Message { from: String, id: String, text: String },
+    /// Find out how each device is connected.
+    Check,
     /// Use the local network when possible.
     Lan(bool),
     /// From the client's own transfer tasks.
@@ -98,8 +112,8 @@ pub struct Transfer {
     /// Something to know about a finished transfer.
     pub note: String,
     pub can_cancel: bool,
-    /// Over the local network.
-    pub direct: bool,
+    /// Whether it goes over the local network, once that is known.
+    pub direct: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -119,8 +133,13 @@ pub enum Event {
     Joined(String),
     /// All members, after any change.
     Devices { me: Device, others: Vec<Device> },
+    /// How files reach a device now. Only sent when it changes.
+    Route { device: String, route: Route },
+    /// A device can be browsed, or not.
+    Phone { device: String, phone: bool },
     Transfer(Transfer),
-    Answer { req: String, answer: Value },
+    /// `direct` if it came over the local network.
+    Answer { req: String, answer: Value, direct: bool },
     Left,
 }
 
@@ -158,6 +177,10 @@ pub struct Client {
     lan: Option<Lan>,
     /// The addresses the others know, and since when.
     published: Option<(Vec<String>, u64)>,
+    /// How each device is connected, and since when it has not answered a check.
+    routes: HashMap<String, (Option<Route>, Option<u64>)>,
+    /// The answer that is being handled came over the local network.
+    near_answer: bool,
     offers: Arc<Semaphore>, // the phone takes two files at a time
     dir: PathBuf,
     cmds: Option<UnboundedReceiver<Cmd>>,
@@ -185,6 +208,8 @@ impl Client {
             jobs: vec![],
             lan: None,
             published: None,
+            routes: HashMap::new(),
+            near_answer: false,
             offers: Arc::new(Semaphore::new(2)),
             dir,
             cmds: Some(rx),
@@ -256,6 +281,24 @@ impl Client {
         }
     }
 
+    fn check_routes(&mut self) {
+        self.publish_addresses();
+        let peers: Vec<_> = self.cfg.peers().map(|d| d.id.clone()).collect();
+        for d in peers {
+            self.routes.entry(d.clone()).or_default().1.get_or_insert(now_ms());
+            // Sorted after "lan-…", so the device knows the addresses when it gets this.
+            self.queue_live(format!("near-{d}"), &d, &Plain::Check {});
+        }
+    }
+
+    fn set_route(&mut self, device: &str, route: Route) {
+        let r = self.routes.entry(device.to_owned()).or_default();
+        r.1 = None;
+        if r.0.replace(route) != Some(route) {
+            (self.emit)(Event::Route { device: device.to_owned(), route });
+        }
+    }
+
     /// Where a received file is: on the relay, or already on this computer.
     fn source(&self, direct: bool) -> Result<Http> {
         match &self.lan {
@@ -310,6 +353,11 @@ impl Client {
     /// Gives up on devices that do not answer. A fetched file that arrives later is still accepted.
     fn check_answers(&mut self) {
         let now = now_ms();
+        let gone: Vec<_> = self.routes.iter().filter(|(_, r)| r.1.is_some_and(|t| now > t + CHECK_MS))
+            .map(|(d, _)| d.clone()).collect();
+        for d in gone {
+            self.set_route(&d, Route::Offline);
+        }
         let late: Vec<_> = self.asking.iter().filter(|(_, a)| now > a.1).map(|(r, _)| r.clone()).collect();
         for req in late {
             self.asking.remove(&req);
@@ -339,7 +387,7 @@ impl Client {
 
     fn answered(&mut self, req: String, answer: Value) {
         let Some(i) = self.jobs.iter().position(|j| j.listing.as_ref() == Some(&req)) else {
-            return (self.emit)(Event::Answer { req, answer });
+            return (self.emit)(Event::Answer { req, answer, direct: std::mem::take(&mut self.near_answer) });
         };
         match self.jobs[i].list(&answer) {
             Ok(Some(from)) => self.list_folder(i, from),
@@ -366,7 +414,7 @@ impl Client {
             Err(e) => {
                 (self.emit)(Event::Transfer(Transfer { id: random_hex::<16>(), name: name.into(), incoming: true,
                     size: 0, done: 0, state: Progress::Failed(format!("{e:#}")), path: None,
-                    note: String::new(), can_cancel: false, direct: false }));
+                    note: String::new(), can_cancel: false, direct: None }));
                 false
             }
         }
@@ -424,7 +472,7 @@ impl Client {
         let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(direct)) else { return };
         let relay = self.announced(direct);
         let job = self.jobs.iter_mut().find(|j| j.on == from && j.has(&file));
-        let Some((part, to)) = job.and_then(|j| { j.direct = direct; j.arrived(&file) }) else {
+        let Some((part, to)) = job.and_then(|j| { j.direct = Some(direct); j.arrived(&file) }) else {
             // Cancelled, or from before a restart.
             tokio::spawn(async move {
                 http.drop_file(&file).await;
@@ -457,10 +505,25 @@ impl Client {
         match c {
             Cmd::Finish => self.finish = true,
             Cmd::ReceiveIn(dir) => self.dir = dir,
+            Cmd::Check => self.check_routes(),
+            // Only answers come this way. They fit a question that is open, so an old one does nothing.
+            Cmd::Message { from, id, text } => {
+                let v: Value = serde_json::from_str(&text).unwrap_or_default();
+                let s = |k: &str| v[k].as_str().unwrap_or_default();
+                match crypto::open_message(&self.cfg, &id, &from, s("body"), s("key")) {
+                    Ok(p @ Plain::Answer { .. }) => {
+                        self.near_answer = true;
+                        self.on_message(&id, &from, p);
+                        self.near_answer = false;
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("ignored a message: {e:#}"),
+                }
+            }
             Cmd::Lan(on) => {
                 self.lan = None;
                 if on {
-                    self.lan = Lan::start(&self.cfg)
+                    self.lan = Lan::start(&self.cfg, Some(self.own.clone()))
                         .map_err(|e| eprintln!("cannot use the local network: {e:#}")).ok();
                 }
                 self.publish_addresses();
@@ -536,7 +599,7 @@ impl Client {
                 let file = random_hex::<16>();
                 let name = path.rsplit('/').next().unwrap_or_default().to_owned();
                 let t = Transfer { id: file.clone(), name, incoming: true, size, done: 0,
-                    state: Progress::Waiting, path: None, note: String::new(), can_cancel: false, direct: false };
+                    state: Progress::Waiting, path: None, note: String::new(), can_cancel: false, direct: None };
                 (self.emit)(Event::Transfer(t.clone()));
                 self.fetching.insert(file.clone(), (on.clone(), t, now_ms()));
                 self.queue_live(format!("fetch-{file}"), &on, &Plain::Fetch { file, path, items: None });
@@ -614,6 +677,9 @@ impl Client {
             self.save();
         }
         (self.emit)(Event::Connected);
+        for r in self.routes.values_mut() {
+            r.1 = None; // the time without a connection does not count
+        }
 
         let mut sent = VecDeque::new(); // ids sent on this connection
         let mut tick = tokio::time::interval(TICK);
@@ -669,16 +735,16 @@ impl Client {
     }
 
     /// Reports progress and the result of a transfer that runs beside the connection.
-    fn transfer(&self, mut t: Transfer) -> impl Fn(Result<u64, Result<(Option<PathBuf>, bool), String>>) + use<> {
+    fn transfer(&self, mut t: Transfer) -> impl Fn(Result<(u64, bool), Result<(Option<PathBuf>, bool), String>>) + use<> {
         let emit = self.emit.clone();
         emit(Event::Transfer(t.clone()));
         t.done = 0;
         move |r| {
             let mut t = t.clone();
             match r {
-                Ok(done) => t.done = done,
+                Ok((done, direct)) => (t.done, t.direct) = (done, Some(direct)),
                 Err(Ok((path, direct))) => {
-                    (t.done, t.path, t.direct, t.state) = (t.size, path, direct, Progress::Done);
+                    (t.done, t.path, t.direct, t.state) = (t.size, path, Some(direct), Progress::Done);
                 }
                 Err(Err(why)) => t.state = Progress::Failed(why),
             }
@@ -692,7 +758,7 @@ impl Client {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let failed = |why: String| Transfer { id: random_hex::<16>(), name: name.clone(), incoming: false,
             size: 0, done: 0, state: Progress::Failed(why), path: Some(path.clone()),
-            note: String::new(), can_cancel: false, direct: false };
+            note: String::new(), can_cancel: false, direct: None };
         if to.is_empty() {
             return (self.emit)(Event::Transfer(failed("there is no other device".into())));
         }
@@ -704,7 +770,7 @@ impl Client {
         let offer = self.lan.as_ref().map(|l| (l.offer(f.clone(), &to), self.offers.clone()));
         let report = self.transfer(Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
             size: f.size, done: 0, state: Progress::Active, path: Some(f.path.clone()),
-            note: String::new(), can_cancel: false, direct: false });
+            note: String::new(), can_cancel: false, direct: None });
         self.active += 1;
         tokio::spawn(async move {
             // First directly, then through the relay for those that did not take it.
@@ -725,13 +791,13 @@ impl Client {
                         break;
                     }
                     if let Some(n) = taken.values().filter(|t| waits(t)).map(|t| t.bytes).min().filter(|&n| n > 0) {
-                        report(Ok(n));
+                        report(Ok((n, true)));
                     }
                 }
             }
             let direct = to.is_empty();
             let r = if direct { Ok(()) } else {
-                http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok(n))).await
+                http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok((n, false)))).await
             };
             report(Err(r.as_ref().map(|()| (Some(f.path.clone()), direct)).map_err(|e| format!("{e:#}"))));
             let _ = own.send(Cmd::Uploaded { ok: r.is_ok().then_some((f, to, dir)) });
@@ -746,12 +812,12 @@ impl Client {
         let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(direct)) else { return };
         self.fetching.remove(&file);
         let report = self.transfer(Transfer { id: file.clone(), name: name.clone(), incoming: true,
-            size, done: 0, state: Progress::Active, path: None, note: String::new(), can_cancel: false, direct: false });
+            size, done: 0, state: Progress::Active, path: None, note: String::new(), can_cancel: false, direct: None });
         let (dir, message) = (self.dir.clone(), message.to_owned());
         let relay = self.announced(direct);
         self.active += 1;
         tokio::spawn(async move {
-            let r = http.download(&dir, &name, &file, &key, size, |n| report(Ok(n))).await;
+            let r = http.download(&dir, &name, &file, &key, size, |n| report(Ok((n, direct)))).await;
             if let Some(relay) = relay.filter(|_| r.is_ok()) {
                 relay.drop_file(&file).await;
             }
@@ -798,7 +864,8 @@ impl Client {
                 } else {
                     match crypto::open_message(&self.cfg, id, s("from"), s("body"), s("key")) {
                         // These are never stored and come often, so they are not worth remembering.
-                        Ok(p @ (Plain::Ask { .. } | Plain::Answer { .. } | Plain::Progress { .. })) => {
+                        Ok(p @ (Plain::Ask { .. } | Plain::Answer { .. } | Plain::Progress { .. }
+                            | Plain::Check {} | Plain::Route { .. })) => {
                             return self.on_message(id, s("from"), p);
                         }
                         r => r.map(|p| self.on_message(id, s("from"), p)),
@@ -835,6 +902,12 @@ impl Client {
                 self.queue_live(format!("offered-{file}"), from, &Plain::Offered { file, ok: false });
             }
             Plain::Lan { .. } => {}
+            // This computer never connects to another device by itself.
+            Plain::Check {} => self.queue_live(format!("route-{from}"), from, &Plain::Route { lan: false, phone: false }),
+            Plain::Route { lan, phone } => {
+                (self.emit)(Event::Phone { device: from.into(), phone });
+                self.set_route(from, if lan && self.lan.is_some() { Route::Lan } else { Route::Relay });
+            }
             Plain::Roster { v, devices } => {
                 // A roster without this device means it was removed; the relay reports that.
                 if v <= self.cfg.version || !devices.iter().any(|d| d.id == self.cfg.device) {
@@ -859,13 +932,15 @@ impl Client {
                     open.1 = now_ms() + ANSWER_MS;
                 }
             }
-            Plain::Progress { files } => {
+            Plain::Progress { files, lan } => {
                 for (file, done) in files {
                     if let Some((_, t, news)) = self.fetching.get_mut(&file).filter(|f| f.0 == from) {
                         *news = now_ms();
                         (t.done, t.state) = (done.min(t.size), Progress::Waiting);
+                        t.direct = lan.get(&file).copied().or(t.direct);
                         (self.emit)(Event::Transfer(t.clone()));
                     } else if let Some(i) = self.jobs.iter().position(|j| j.on == from && j.has(&file)) {
+                        self.jobs[i].direct = lan.get(&file).copied().or(self.jobs[i].direct);
                         self.jobs[i].uploaded(&file, done, now_ms());
                         self.show_job(i, Progress::Active, None, "");
                     }

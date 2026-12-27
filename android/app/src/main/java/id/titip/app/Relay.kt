@@ -148,6 +148,17 @@ class Relay(
     fun tell(to: String, message: JSONObject) {
         val id = randomBytes(16).toHex()
         val (body, keys) = Crypto.sealMessage(group, id, message, listOf(to))
+        tell(id, body, keys)
+    }
+
+    /** The same, but directly if possible: [near] gets the message, and what to do if it cannot send it. */
+    fun tellNear(to: String, message: JSONObject, near: (id: String, sealed: String, other: () -> Unit) -> Unit) {
+        val id = randomBytes(16).toHex()
+        val (body, keys) = Crypto.sealMessage(group, id, message, listOf(to))
+        near(id, JSONObject().put("body", body).put("key", keys.getString(to)).toString()) { tell(id, body, keys) }
+    }
+
+    private fun tell(id: String, body: String, keys: JSONObject) {
         if (online) ws?.send(JSONObject().put("t", "msg").put("id", id)
             .put("body", body).put("keys", keys).toString())
     }
@@ -231,14 +242,14 @@ class Relay(
                     val p = Crypto.openMessage(group, id, m.getString("from"),
                         m.getString("body"), m.getString("key"))
                     // Questions are never stored, and [Browse] remembers those that change something.
-                    if (p.getString("kind") != "ask") seen.addLast(id)
+                    if (p.getString("kind") !in listOf("ask", "check", "route")) seen.addLast(id)
                     if (seen.size > 1000) seen.removeFirst()
                     when (p.getString("kind")) {
                         "clip" -> {
                             val age = System.currentTimeMillis() - p.getLong("ts")
                             if (age <= CLIP_TTL_S * 1000) onClip(id, p.getString("text"))
                         }
-                        "ask", "fetch", "lan", "offer" -> onAsk(m.getString("from"), p)
+                        "ask", "fetch", "lan", "offer", "check", "route" -> onAsk(m.getString("from"), p)
                         "file" -> onFile(m.getString("from"), p) { seen.remove(id) }
                         "roster" -> adopt(p)
                     }

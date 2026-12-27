@@ -35,6 +35,7 @@ Titip: clipboard sync between your own devices
   titip send-file <path> [<device id> [<phone folder>]]
                                  send a file
   titip ls <device id> [folder]  list a folder of a phone that allows it
+  titip routes                   how each device is connected now
   titip ask <device id> <json>   anything else about its files; see PROTOCOL.md
   titip get <device id> <path> [folder]
                                  get a file from a phone that allows it
@@ -132,6 +133,20 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        ["routes"] => {
+            let _lock = config::lock()?;
+            let cfg = Config::load()?;
+            let mut left: Vec<_> = cfg.peers().map(|d| (d.id.clone(), d.name.clone())).collect();
+            if left.is_empty() {
+                return Ok(());
+            }
+            drive(cfg, Some(Cmd::Check), 30, |e| {
+                let Event::Route { device, route } = e else { return None };
+                let i = left.iter().position(|d| d.0 == *device)?;
+                println!("{}  {}: {route:?}", device, left.remove(i).1);
+                left.is_empty().then_some(Ok(()))
+            })?
+        }
         ["ask", on, question] => {
             println!("{}", ask(on, serde_json::from_str(question)?)?);
             Ok(())
@@ -161,7 +176,7 @@ fn main() -> Result<()> {
                         let _ = std::io::stdout().flush();
                     }
                     Event::Transfer(t) if t.state == Progress::Done => {
-                        println!("file{}: {}", if t.direct { " (direct)" } else { "" }, t.path.as_ref().unwrap().display());
+                        println!("file{}: {}", if t.direct == Some(true) { " (direct)" } else { "" }, t.path.as_ref().unwrap().display());
                         let _ = std::io::stdout().flush();
                     }
                     Event::Transfer(t) if matches!(t.state, Progress::Failed(_)) => {
@@ -226,7 +241,12 @@ fn ask(on: &str, ask: Value) -> Result<Value> {
     let _lock = config::lock()?;
     let req = config::random_hex::<16>();
     let answer = drive(Config::load()?, Some(Cmd::Ask { on: on.into(), req, ask }), 600, |e| match e {
-        Event::Answer { answer, .. } => Some(answer.clone()),
+        Event::Answer { answer, direct, .. } => {
+            if *direct {
+                eprintln!("over the local network");
+            }
+            Some(answer.clone())
+        }
         _ => None,
     })?;
     match answer["error"].as_str() {
@@ -240,7 +260,7 @@ fn finished(t: &net::Transfer) -> Option<Result<()>> {
     match &t.state {
         Progress::Waiting | Progress::Active => None,
         Progress::Done => {
-            if t.direct {
+            if t.direct == Some(true) {
                 eprintln!("over the local network");
             }
             if !t.note.is_empty() {

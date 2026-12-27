@@ -2,13 +2,14 @@
 use crate::{
     clipboard::Clipboard,
     config::{self, Config, Device},
-    net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, Progress, Transfer, now_ms},
+    net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, Progress, Route, Transfer, now_ms},
     settings::{Settings, autostart},
 };
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     fs,
     path::PathBuf,
     process::Command,
@@ -70,6 +71,7 @@ enum Do {
     AutoSend { on: bool },
     Login { on: bool },
     Lan { on: bool },
+    Check,
     PickDir,
     Rename { name: String },
     Leave,
@@ -109,6 +111,8 @@ struct App {
     server: String,
     me: Option<Device>,
     others: Vec<Device>,
+    routes: HashMap<String, Route>,
+    phones: HashMap<String, bool>,
     invite: Option<(String, Instant)>,
     transfers: Vec<Transfer>,
     target: Option<String>,
@@ -144,6 +148,8 @@ pub fn run() -> Result<()> {
         server: String::new(),
         me: None,
         others: vec![],
+        routes: HashMap::new(),
+        phones: HashMap::new(),
         invite: None,
         transfers: vec![],
         target: None,
@@ -239,6 +245,8 @@ impl App {
         self.send = None;
         self.me = None;
         self.others.clear();
+        self.routes.clear();
+        self.phones.clear();
         self.invite = None;
         self.target = None;
         self.drop_into = None;
@@ -291,6 +299,14 @@ impl App {
                 self.me = Some(me);
                 self.others = others;
             }
+            Event::Route { device, route } => {
+                self.routes.insert(device, route);
+            }
+            Event::Phone { device, phone } => {
+                if self.phones.insert(device, phone) == Some(phone) {
+                    return;
+                }
+            }
             Event::Invite(code) => self.invite = Some((code, Instant::now())),
             Event::Sent => self.status = (Status::On, "Clipboard sent".into()),
             Event::Clip { id, ts, text } => {
@@ -318,7 +334,10 @@ impl App {
                     }
                 }
             }
-            Event::Answer { req, answer } => {
+            Event::Answer { req, answer, direct } => {
+                if cfg!(debug_assertions) {
+                    eprintln!("answer {}", if direct { "over the local network" } else { "through the relay" });
+                }
                 if let Some((_, view)) = &self.page {
                     let _ = view.evaluate_script(&format!("answered({}, {answer})", json!(req)));
                 }
@@ -352,7 +371,7 @@ impl App {
     }
 
     fn on_page(&mut self, d: Do) {
-        if !matches!(d, Do::Ready | Do::Target { .. } | Do::DropInto { .. } | Do::Ask { .. }) {
+        if !matches!(d, Do::Ready | Do::Target { .. } | Do::DropInto { .. } | Do::Ask { .. } | Do::Check) {
             self.notice.clear();
         }
         match d {
@@ -397,6 +416,7 @@ impl App {
                 }
             }
             // The page shows these by itself, so there is nothing to update.
+            Do::Check => return self.command(Cmd::Check),
             Do::Ask { on, req, ask } => return self.command(Cmd::Ask { on, req, ask }),
             Do::View { view, sort, reverse } => {
                 (self.settings.view, self.settings.sort, self.settings.reverse) = (view, sort, reverse);
@@ -424,6 +444,7 @@ impl App {
             Do::Lan { on } => {
                 self.settings.lan = on;
                 self.command(Cmd::Lan(on));
+                self.command(Cmd::Check);
                 self.save_settings();
             }
             Do::Login { on } => {
@@ -575,7 +596,14 @@ impl App {
             "notice": self.notice,
             "me": self.me.as_ref().map(device),
             "name": crate::device_name(),
-            "others": self.others.iter().map(device).collect::<Vec<_>>(),
+            "others": self.others.iter().map(|d| {
+                let route = self.routes.get(&d.id).filter(|_| self.status.0 == Status::On).map(|r| match r {
+                    Route::Lan => "lan",
+                    Route::Relay => "relay",
+                    Route::Offline => "offline",
+                });
+                json!({"id": d.id, "name": d.name, "route": route, "phone": self.phones.get(&d.id)})
+            }).collect::<Vec<_>>(),
             "server": self.server,
             "invite": invite,
             "transfers": transfers,

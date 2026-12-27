@@ -39,7 +39,9 @@ section { flex:1; min-height:0; display:flex; flex-direction:column; } .head { p
 .card { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
 .row { display:flex; align-items:center; gap:12px; padding:11px 14px; min-height:54px; } .row + .row { border-top:1px solid var(--line); }
 .row .grow { flex:1; min-width:0; } .row .grow > * { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.row .name { font-weight:550; } .row .sub { font-size:12px; color:var(--dim); } .row .sub.bad { color:var(--bad); white-space:normal; }
+.row .name { font-weight:550; } .row .sub { font-size:12px; color:var(--dim); } .route::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; background:#9aa3a3; } .route.lan::before { background:#22a06b; } .route.relay::before { background:#f38020; }
+#route { align-self:center; font-size:12px; color:var(--dim); white-space:nowrap; margin-right:4px; }
+.row .sub.bad { color:var(--bad); white-space:normal; }
 .badge { width:34px; height:34px; border-radius:9px; display:grid; place-items:center; background:var(--soft); color:var(--accent); flex:none; }
 .empty { padding:30px 20px; text-align:center; color:var(--dim); }
 .notice { background:var(--soft); border-radius:9px; padding:9px 12px; margin-bottom:16px; user-select:text; -webkit-user-select:text; }
@@ -163,7 +165,7 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
     </section>
     <section id="browse-tab" hidden>
       <div class="head"><div class="title grow"><select id="on" aria-label="Phone"></select><div class="crumbs" id="crumbs"></div></div>
-        <span class="tools"><button class="icon" id="mkdir" aria-label="New folder" title="New folder"><svg class="i"><use href="#newfolder"/></svg></button><button class="main" id="upload">Add Files…</button></span></div>
+        <span class="tools"><span id="route" hidden></span><button class="icon" id="mkdir" aria-label="New folder" title="New folder"><svg class="i"><use href="#newfolder"/></svg></button><button class="main" id="upload">Add Files…</button></span></div>
       <div class="bar"><div class="search"><svg class="i"><use href="#find-i"/></svg><input type="text" id="find" placeholder="Search this folder" aria-label="Search this folder and the folders in it" spellcheck="false" autocomplete="off"></div>
         <select id="sort" aria-label="Sort files"><option value="time">Newest</option><option value="name">Name</option><option value="size">Largest</option></select>
         <span class="toggle"><button class="icon" data-view="icons" aria-label="Icons" title="Icons"><svg class="i"><use href="#grid-i"/></svg></button><button class="icon" data-view="list" aria-label="List" title="List"><svg class="i"><use href="#list-i"/></svg></button></span>
@@ -218,6 +220,22 @@ const row = (icon, name, sub, ...end) => el("div", { className: "row" }, el("spa
 const text = (t, c = "sub") => el("div", { className: c, textContent: t });
 const size = (n) => n < 1e3 ? n + " B" : n < 1e6 ? (n / 1e3).toFixed(0) + " KB" : (n / 1e6).toFixed(1) + " MB";
 
+/** How files reach a device now, which each device finds out for itself. */
+const ROUTES = { lan: ["Local network", "Files, folder lists and previews come directly over your local network."],
+  relay: ["Cloudflare", "Not on the same network, so files go through Cloudflare."],
+  offline: ["Not connected", "This device does not answer now. Files you send wait for it for up to 24 hours."] };
+const route = (d, c = "sub") => ROUTES[d?.route] ? el("div", { className: `${c} route ${d.route}`, textContent: ROUTES[d.route][0], title: ROUTES[d.route][1] }) : null;
+const via = (f) => f.direct == null ? "" : f.direct ? " over the local network" : " through Cloudflare";
+let checkedFor = "";
+/** Keeps the routes current while somebody can see them. */
+function check(always) {
+  const now = document.hidden || !s.ready || s.status.kind !== "on" ? "" : s.others.map((d) => d.id).join();
+  if (now && (always || now !== checkedFor)) send("check");
+  checkedFor = now;
+}
+setInterval(() => check(true), 15000);
+document.addEventListener("visibilitychange", () => check(true));
+
 /** A button that asks once more before it acts. */
 function confirmed(key, label, question, act) {
   if (asking !== key) return [el("button", { className: "quiet bad", textContent: label, onclick() { asking = key; draw(); } })];
@@ -245,23 +263,24 @@ function draw() {
   $("#state").className = "state " + s.status.kind; $("#state").lastChild.textContent = s.status.text;
   for (const b of all("[data-needs-peer]")) b.disabled = !s.others.length;
 
+  check();
   $("#add").hidden = !!s.invite; $("#invite").hidden = !s.invite;
   if (s.invite) { $("#invite .code").innerHTML = s.invite.svg; tick(); } else $("#invite .code").textContent = "";
   $("#list").replaceChildren(
     s.me ? row("devices", s.me.name, text("This computer")) : "",
-    ...s.others.map((d) => row("devices", d.name, null,
+    ...s.others.map((d) => row("devices", d.name, route(d),
       asking === d.id ? null : el("button", { textContent: "Send File…", onclick: () => send("pickFiles", { to: d.id }) }),
-      asking === d.id ? null : el("button", { textContent: "Browse", onclick: () => { tab = "browse"; draw(); go(d.id, ""); } }),
+      asking === d.id || d.phone === false ? null : el("button", { textContent: "Browse", onclick: () => { tab = "browse"; draw(); go(d.id, ""); } }),
       ...confirmed(d.id, "Remove", "Remove", () => send("remove", { id: d.id })))),
     s.others.length || s.invite ? "" : el("div", { className: "row dim", textContent: "No other device yet. Add your phone to start syncing." }));
 
   const t = $("#target");
-  t.replaceChildren(el("option", { value: "", textContent: "All devices" }), ...s.others.map((d) => el("option", { value: d.id, textContent: d.name })));
+  t.replaceChildren(el("option", { value: "", textContent: "All devices" }), ...s.others.map((d) => el("option", { value: d.id, textContent: d.name + (ROUTES[d.route] ? ` (${ROUTES[d.route][0]})` : "") })));
   t.value = s.target ?? "";
   $("#transfers").replaceChildren(...s.transfers.map((f) => row(f.incoming ? "down" : "up", f.name,
-    f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the phone, ${size(f.done)} of ${size(f.size)}` : "Waiting for the phone"), el("progress", { max: f.size || 1, value: f.done }))
-      : f.state === "active" ? el("div", {}, text(`${f.incoming ? "Receiving" : "Sending"}, ${size(f.done)} of ${size(f.size)}`), el("progress", { max: f.size || 1, value: f.done }))
-      : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}, ${size(f.size)}${f.direct ? ", directly" : ""}${f.note ? ". " + f.note : ""}`) : f.why === "cancelled" ? text("Cancelled") : text("Failed: " + f.why, "sub bad"),
+    f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the phone${via(f)}, ${size(f.done)} of ${size(f.size)}` : "Waiting for the phone"), el("progress", { max: f.size || 1, value: f.done }))
+      : f.state === "active" ? el("div", {}, text(`${f.incoming ? "Receiving" : "Sending"}${via(f)}, ${size(f.done)} of ${size(f.size)}`), el("progress", { max: f.size || 1, value: f.done }))
+      : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}${via(f)}, ${size(f.size)}${f.note ? ". " + f.note : ""}`) : f.why === "cancelled" ? text("Cancelled") : text("Failed: " + f.why, "sub bad"),
     f.path && f.state === "done" ? el("button", { textContent: "Show in Finder", onclick: () => send("show", { id: f.id }) }) : f.canCancel ? el("button", { textContent: "Cancel", onclick: () => send("cancel", { id: f.id }) }) : null)));
   if (!s.transfers.length) $("#transfers").append(el("div", { className: "empty", textContent: "Files you send or receive appear here." }));
 
@@ -293,11 +312,13 @@ function answered(req, a) { waiting.get(req)?.(a); waiting.delete(req); }
 
 function drawBrowse() {
   const on = $("#on");
-  on.replaceChildren(...s.others.map((d) => el("option", { value: d.id, textContent: d.name })));
-  if (b.on && !s.others.some((d) => d.id === b.on)) { b.on = ""; b.entries = []; b.places = []; }
-  on.value = b.on; on.hidden = s.others.length < 2;
+  const phones = s.others.filter((d) => d.phone !== false); // unknown until a device has answered once
+  on.replaceChildren(...phones.map((d) => el("option", { value: d.id, textContent: d.name })));
+  if (b.on && !phones.some((d) => d.id === b.on)) { b.on = ""; b.entries = []; b.places = []; }
+  on.value = b.on; on.hidden = !phones.length; on.disabled = phones.length < 2;
   if (!b.view) { b.view = s.view; $("#sort").value = s.sort; b.reverse = s.reverse; }
-  if (tab === "browse" && !b.on) s.others.length ? go(s.others[0].id, "") : drawEntries();
+  if (tab === "browse" && !b.on) phones.length ? go(phones[0].id, "") : drawEntries();
+  const way = route(s.others.find((d) => d.id === b.on), ""); $("#route").hidden = !way; $("#route").replaceChildren(way ?? "");
   $("#places").hidden = tab !== "browse" || !b.places.length;
   // The phone needs a moment to fetch what was added; then show it.
   for (const f of s.transfers) if (!f.incoming && f.state === "done" && sentUp.delete(f.name)) for (const t of [2000, 6000]) setTimeout(() => tab === "browse" && refresh(), t);

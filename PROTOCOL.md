@@ -89,6 +89,14 @@ The phone fetches it and answers `{"kind":"offered","file":...,"ok":<bool>}`.
 Without that, or when nothing happens for 4 seconds before or 12 seconds during the transfer, the file goes through the relay under the same id.
 Receivers therefore remember the ids of files they have saved.
 
+A phone also sends its finished `answer` messages there, if it has reached the computer within the last 30 seconds:
+`POST .../files/message/<id>` with `{"body":...,"key":...}` as the relay would deliver them. If that fails, it sends the same message through the relay.
+Questions always go through the relay, because phones do not accept connections.
+
+`{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>}`, which says whether it can reach the asking device directly, and whether it has files to browse.
+Both have no slot. The apps ask every 15 seconds, but only while their window shows the answer.
+`progress` messages can have `"lan":{id:<bool>}` for the files whose way is known.
+
 ## Browsing
 
 A phone can let chosen devices see its shared storage.

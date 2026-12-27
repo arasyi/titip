@@ -166,7 +166,7 @@ class Browse(
     private val tell: (String, JSONObject) -> Unit, // on the main thread
     private val announce: (JSONObject, List<String>) -> Unit,
 ) {
-    private class Asked(val by: String, var done: Long = 0)
+    private class Asked(val by: String, var done: Long = 0, var direct: Boolean? = null)
 
     private val main = Handler(Looper.getMainLooper())
     private val lists = Executors.newSingleThreadExecutor()
@@ -181,7 +181,8 @@ class Browse(
             // Also sent without progress: what waits for its turn must not look lost.
             for ((by, list) in asked.entries.groupBy { it.value.by }) {
                 tell(by, JSONObject().put("kind", "progress")
-                    .put("files", JSONObject(list.associate { it.key to it.value.done })))
+                    .put("files", JSONObject(list.associate { it.key to it.value.done }))
+                    .put("lan", JSONObject(list.filter { it.value.direct != null }.associate { it.key to it.value.direct })))
             }
             for ((req, by) in working) tell(by, answer(req, false))
             if (asked.isNotEmpty() || working.isNotEmpty()) main.postDelayed(this, NEWS_MS)
@@ -433,6 +434,7 @@ class Browse(
     fun transferChanged(t: Transfer) {
         val a = asked[t.id] ?: return
         a.done = t.done
+        a.direct = t.direct
         if (t.error != null) refuse(a.by, t.id, t.error)
         if (t.error != null || t.finished) asked.remove(t.id)
     }

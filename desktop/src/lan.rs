@@ -4,6 +4,7 @@ use crate::{
     config::{self, Config, Key32},
     crypto::{kdf, pair_key, seal_bytes},
     files::{CHUNK, MAX_FILE, Outgoing, aad, chunks},
+    net::Cmd,
 };
 use anyhow::{Context, Result};
 use http_body_util::{BodyExt, Full, Limited};
@@ -18,11 +19,12 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
-use tokio::{sync::Semaphore, task::JoinHandle};
+use tokio::{sync::{Semaphore, mpsc::WeakUnboundedSender}, task::JoinHandle};
 
 const KEEP: Duration = Duration::from_secs(24 * 3600);
 const MAX_WAITING: usize = 64;
 const MAX_CONNECTIONS: usize = 64;
+const MAX_MESSAGE: usize = 1_000_000;
 
 /// Proves that a request comes from a device in the group, without showing the key.
 pub fn token(pair: &Key32, method: &str, path: &str) -> String {
@@ -50,6 +52,7 @@ struct State {
     incoming: HashMap<String, (String, u64, Instant)>, // sender, size, and when it began
     offered: HashMap<String, Offered>,
     dir: PathBuf,
+    news: Option<WeakUnboundedSender<Cmd>>,
 }
 
 pub struct Lan {
@@ -88,7 +91,7 @@ fn is_near(a: IpAddr) -> bool {
 
 impl Lan {
     /// Call from inside the runtime.
-    pub fn start(cfg: &Config) -> Result<Self> {
+    pub fn start(cfg: &Config, news: Option<WeakUnboundedSender<Cmd>>) -> Result<Self> {
         let dir = config::dir()?.join("incoming");
         for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let time = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
@@ -101,7 +104,7 @@ impl Lan {
         let port = listener.local_addr()?.port();
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let own = Key32::random();
-        let state = Arc::new(Mutex::new(State { dir, ..Default::default() }));
+        let state = Arc::new(Mutex::new(State { dir, news, ..Default::default() }));
         let shared = state.clone();
         let server = tokio::spawn(async move {
             let limit = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -212,6 +215,15 @@ async fn handle(state: &Mutex<State>, r: Request<Incoming>) -> Result<(StatusCod
         // Shows the other device that this is really the one it knows.
         return Ok((StatusCode::OK, token(&key, "PONG", rest).into_bytes()));
     }
+    if id == "message" && method == Method::POST {
+        let text = Limited::new(r.into_body(), MAX_MESSAGE).collect().await
+            .map_err(|e| anyhow::anyhow!("{e}"))?.to_bytes();
+        let news = state.lock().unwrap().news.as_ref().and_then(|n| n.upgrade());
+        let Some(news) = news else { return no(StatusCode::NOT_FOUND) };
+        let text = String::from_utf8(text.to_vec())?;
+        let _ = news.send(Cmd::Message { from: device, id: rest.to_owned(), text });
+        return no(StatusCode::OK);
+    }
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return no(StatusCode::BAD_REQUEST);
     }
@@ -304,7 +316,7 @@ mod tests {
         mac.devices.push(phone.devices[0].clone());
         let dir = std::env::temp_dir().join(format!("titip-{}", random_hex::<8>()));
         fs::create_dir_all(&dir).unwrap();
-        let lan = Lan::start(&mac).unwrap();
+        let lan = Lan::start(&mac, None).unwrap();
         lan.state.lock().unwrap().dir = dir.join("incoming");
         let pair = |c: &Config| pair_key(&c.private, &mac.devices[0].public);
         let as_phone = Http::lan(&phone, lan.port, pair(&phone)).unwrap();

@@ -3,7 +3,8 @@ set -u
 root=${0:A:h:h}; bin=$root/desktop/target/debug/titip
 adb=(${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}/platform-tools/adb)
 # `adb -e` also matches a real phone connected over Wi-Fi, so name the emulator explicitly.
-serial=$($adb devices | awk '/^emulator-[0-9]+\tdevice$/{print $1; exit}')
+serial=${TITIP_EMULATOR:-$($adb devices | awk '/^emulator-[0-9]+\tdevice$/{print $1; exit}')}
+[[ -z $serial || $serial == emulator-* ]] || { echo "not an emulator: $serial"; exit 1; }
 [[ -n $serial ]] || { echo "no emulator is running"; exit 1; }
 adb+=(-s $serial)
 relay=${1:?relay URL}; out=${2:-$(mktemp -d)}; mkdir -p $out

@@ -31,6 +31,54 @@ class TitipApp : Application() {
         get() = prefs.getStringSet("browsers", null).orEmpty().toSet()
         set(v) { prefs.edit().putStringSet("browsers", v).apply(); changed() }
 
+    /** How files get to another device now. */
+    enum class Way(val text: String) { LAN("Local network"), RELAY("Cloudflare"), OFFLINE("Not connected") }
+
+    /** Only kept current while [watching]. */
+    var ways = emptyMap<String, Way>()
+        private set
+    private val unanswered = mutableSetOf<String>()
+    private var wasConnected = false
+    private var watching = false
+    private val checkWays = Runnable { checkWays() }
+    private val noAnswer = Runnable {
+        if (relay?.status == Status.CONNECTED) unanswered.toList().forEach { setWay(it, Way.OFFLINE) }
+    }
+
+    /** Asks the other devices how they are connected, again and again while a screen shows it. */
+    fun watch(on: Boolean) {
+        watching = on
+        checkWays()
+    }
+
+    private fun checkWays() {
+        main.removeCallbacks(checkWays)
+        main.removeCallbacks(noAnswer)
+        if (!watching) return unanswered.clear()
+        if (relay?.status == Status.CONNECTED) {
+            for (d in group?.peers.orEmpty()) {
+                unanswered += d.id
+                relay?.tell(d.id, JSONObject().put("kind", "check"))
+            }
+            main.postDelayed(noAnswer, 8000)
+        }
+        main.postDelayed(checkWays, 15_000)
+    }
+
+    private fun setWay(device: String, way: Way) {
+        unanswered -= device
+        if (ways[device] == way) return
+        ways = ways + (device to way)
+        changed()
+    }
+
+    private fun connectionChanged() {
+        val connected = relay?.status == Status.CONNECTED
+        if (connected && !wasConnected) checkWays()
+        wasConnected = connected
+        changed()
+    }
+
     /** Newest first. */
     var transfers = emptyList<Transfer>()
         private set
@@ -56,6 +104,9 @@ class TitipApp : Application() {
         browse?.stop()
         browse = null
         transfers = emptyList()
+        ways = emptyMap()
+        unanswered.clear()
+        wasConnected = false
         stopService(Intent(this, SyncService::class.java))
         group = g
         prefs.edit().clear().putString("group", g?.json()).apply()
@@ -70,13 +121,22 @@ class TitipApp : Application() {
         if (relay == null) {
             val save = { prefs.edit().putString("group", g.json()).apply() }
             val f = Files(this, g, ::transferChanged).also { files = it }
-            val b = Browse(this, f, { it in browsers }, { to, m -> relay?.tell(to, m) }, { m, ids -> relay?.sendFile(m, ids) })
+            val b = Browse(this, f, { it in browsers }, { to, m ->
+                if (m.getString("kind") == "answer" && m.optBoolean("done")) {
+                    relay?.tellNear(to, m) { id, sealed, other -> f.sendNear(to, id, sealed, other) }
+                } else relay?.tell(to, m)
+            }, { m, ids -> relay?.sendFile(m, ids) })
                 .also { browse = it }
-            relay = Relay(g, prefs.getString("last-seen", null), save, ::changed, ::receive, { from, m, again ->
+            relay = Relay(g, prefs.getString("last-seen", null), save, ::connectionChanged, ::receive, { from, m, again ->
                 f.receive(m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), again)
             }, { from, m ->
                 when (m.getString("kind")) {
                     "lan" -> m.getJSONArray("urls").let { a -> f.setAddresses(from, List(a.length()) { a.getString(it) }) }
+                    // This phone does not accept connections, so only its own view counts.
+                    "check" -> f.checkNear(from) { near ->
+                        relay?.tell(from, JSONObject().put("kind", "route").put("lan", near).put("phone", true))
+                    }
+                    "route" -> f.checkNear(from) { near -> setWay(from, if (near) Way.LAN else Way.RELAY) }
                     "offer" -> f.receiveDirectly(from, m, b.folder(from, m.optString("dir").takeIf { m.has("dir") })) { ok ->
                         relay?.tell(from, JSONObject().put("kind", "offered").put("file", m.getString("file")).put("ok", ok))
                     }

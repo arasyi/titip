@@ -61,7 +61,20 @@ pub enum Plain {
         items: Option<Wanted>,
     },
     /// How much of the files that were asked for has been uploaded.
-    Progress { files: BTreeMap<String, u64> },
+    /// `lan` says for some of the files whether they travel over the local network.
+    Progress {
+        files: BTreeMap<String, u64>,
+        #[serde(default)]
+        lan: BTreeMap<String, bool>,
+    },
+    /// Asks whether the receiver is there and how it reaches the sender; answered with `Route`.
+    Check {},
+    Route {
+        lan: bool,
+        /// Phones have files to browse.
+        #[serde(default)]
+        phone: bool,
+    },
     Refused { file: String, error: String },
     Roster { v: u64, devices: Vec<Device> },
     Join {

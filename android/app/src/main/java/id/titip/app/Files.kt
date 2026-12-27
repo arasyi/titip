@@ -52,7 +52,7 @@ data class Transfer(
     val uri: Uri? = null, // of a received file
     val folder: String = "Downloads", // where it was saved
     val bundle: Boolean = false, // one of many parts of a folder
-    val direct: Boolean = false, // over the local network
+    val direct: Boolean? = null, // over the local network, once that is known
 )
 
 /** The file is no longer on the relay: expired, or removed by its sender. */
@@ -93,6 +93,8 @@ class Files(
         stopped = true
         jobs.shutdownNow()
         parts.shutdownNow()
+        probes.shutdownNow()
+        messages.shutdownNow()
         Thread { http.dispatcher.cancelAll(); http.connectionPool.evictAll() }.start()
     }
 
@@ -107,20 +109,27 @@ class Files(
     }
 
     /** Where file requests go: the relay, or a computer on the same network, with the key shared with it. */
-    private class Route(val base: String, val key: ByteArray? = null)
+    private class Route(val base: String, val key: ByteArray? = null, val device: String? = null)
 
     private val relay = Route(group.relay)
     private val nearHttp = http.newBuilder().proxy(Proxy.NO_PROXY)
         .connectTimeout(800, TimeUnit.MILLISECONDS).readTimeout(6, TimeUnit.SECONDS)
         .writeTimeout(6, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
+    private val pingHttp = nearHttp.newBuilder().callTimeout(2, TimeUnit.SECONDS).build()
+    private val messages = Executors.newFixedThreadPool(4)
+    private val probes = Executors.newSingleThreadExecutor()
+    private class Used(val route: Route, val at: Long)
+    private val used = ConcurrentHashMap<String, Used>() // direct ways that just worked
     private val addresses = ConcurrentHashMap<String, List<String>>()
-    private class Known(val route: Route?, val until: Long)
-    private val routes = mutableMapOf<String, Known>()
+    private class Known(val route: Route?, val at: Long, val until: Long)
+    private val routes = ConcurrentHashMap<String, Known>()
+    private val probing = Any()
 
     /** Where a computer says it can be reached directly. */
     fun setAddresses(device: String, urls: List<String>) {
         addresses[device] = urls.filter { it.matches(Regex("http://[0-9.]+:[0-9]+")) }.take(4)
-        synchronized(routes) { routes.remove(device) }
+        forget(device)
+        if (urls.isNotEmpty()) checkNear(device) {} // so that the first answer can already go directly
     }
 
     private fun request(route: Route, method: String, path: String, body: ByteArray? = null): Request {
@@ -132,24 +141,58 @@ class Files(
     }
 
     /** The way to a computer on this network, if it answers and is the one it should be. */
-    private fun direct(device: String): Route? = synchronized(routes) {
+    private fun direct(device: String, maxAge: Long = Long.MAX_VALUE): Route? = synchronized(probing) {
         val now = SystemClock.elapsedRealtime()
-        routes[device]?.takeIf { now < it.until }?.let { return it.route }
+        // A busy connection may answer too late, but its use shows that it works.
+        used[device]?.takeIf { now - it.at < 3000 }?.let { return it.route }
+        routes[device]?.takeIf { now < it.until && now - it.at <= maxAge }?.let { return it.route }
         val peer = group.peers.find { it.id == device } ?: return null
         val key = Crypto.pairKey(group.private, peer.pub)
-        val found = addresses[device].orEmpty().map { Route(it, key) }.find { r ->
+        val found = addresses[device].orEmpty().map { Route(it, key, device) }.find { r ->
             val nonce = randomBytes(16).toHex()
             try {
-                nearHttp.newCall(request(r, "GET", "ping/$nonce")).execute().use {
+                pingHttp.newCall(request(r, "GET", "ping/$nonce")).execute().use {
                     it.isSuccessful && it.body.string() == lanToken(key, "PONG", nonce)
                 }
             } catch (e: IOException) { false }
         }
-        routes[device] = Known(found, now + if (found != null) 30_000 else 10_000)
+        if (found != null) used[device] = Used(found, now)
+        routes[device] = Known(found, now, now + if (found != null) 30_000 else 10_000)
         found
     }
 
-    private fun forget(device: String) = synchronized(routes) { routes.remove(device) }
+    private fun forget(device: String) {
+        used.remove(device)
+        routes.remove(device)
+    }
+
+    /**
+     * Sends a sealed message directly if the way there is known to work. Otherwise calls [other] at
+     * once, and tries the way for the next time.
+     */
+    fun sendNear(device: String, id: String, message: String, other: () -> Unit) {
+        val way = used[device]?.takeIf { SystemClock.elapsedRealtime() - it.at < 30_000 }?.route
+        if (way == null) {
+            other()
+            if (!addresses[device].isNullOrEmpty()) checkNear(device) {}
+            return
+        }
+        messages.execute {
+            try {
+                pingHttp.newCall(request(way, "POST", "message/$id", message.toByteArray())).execute()
+                    .use { if (!it.isSuccessful) throw IOException("${it.code}") }
+            } catch (e: IOException) {
+                forget(device)
+                main.post { if (!stopped) other() }
+            }
+        }
+    }
+
+    /** Finds out whether a device can be reached directly now. */
+    fun checkNear(device: String, done: (Boolean) -> Unit) = probes.execute {
+        val near = direct(device, 3000) != null
+        main.post { if (!stopped) done(near) }
+    }
 
     /** Repeats a request while the network or the relay has a problem. */
     private fun call(route: Route, method: String, path: String, body: ByteArray? = null): ByteArray {
@@ -160,7 +203,9 @@ class Files(
             val error = try {
                 client.newCall(req).execute().use { r ->
                     when {
-                        r.isSuccessful -> return r.body.bytes()
+                        r.isSuccessful -> return r.body.bytes().also {
+                            route.device?.let { d -> used[d] = Used(route, SystemClock.elapsedRealtime()) }
+                        }
                         r.code == 404 -> throw Gone()
                         r.code in 400..499 || r.code == 507 -> throw Refused(r.body.string())
                         else -> IOException("The relay answered ${r.code}")
@@ -298,9 +343,10 @@ class Files(
 
     private fun upload(route: Route, start: Transfer, to: List<String>,
                        announce: (JSONObject, List<String>) -> Unit, source: InputStream): Unit = source.use { input ->
-        var t = start
+        var t = start.copy(direct = route.key != null)
         val size = t.size
         val key = randomBytes(32)
+        report(t)
         call(route, "POST", t.id, JSONObject().put("to", JSONArray(to)).put("size", size).toString().toByteArray())
         try {
             for (group in (0 until chunkCount(size)).chunked(PARALLEL)) {
@@ -323,7 +369,7 @@ class Files(
         if (t.bundle) message.put("bundle", true)
         if (route.key != null) message.put("lan", true)
         main.post { if (!stopped) announce(message, to) }
-        report(t.copy(done = size, finished = true, direct = route.key != null))
+        report(t.copy(done = size, finished = true))
     }
 
     private fun copyLimited(from: InputStream, to: OutputStream): Long {
@@ -392,7 +438,7 @@ class Files(
     }
 
     private fun save(route: Route, message: JSONObject, start: Transfer, folder: File?) {
-        var t = start
+        var t = start.copy(direct = route.key != null)
         if (t.size !in 0..MAX_FILE) throw Refused("Larger than 200 MB")
         val key = key32(message.getString("key"))
         report(t)
@@ -406,7 +452,7 @@ class Files(
         }
         val uri = if (folder != null) saveIn(folder, t, ::download) else saveInDownloads(t, ::download)
         synchronized(received) { received.addLast(t.id); if (received.size > 1000) received.removeFirst() }
-        report(t.copy(finished = true, uri = uri, direct = route.key != null))
+        report(t.copy(finished = true, uri = uri))
     }
 
     private fun mimeType(name: String) = MimeTypeMap.getSingleton()

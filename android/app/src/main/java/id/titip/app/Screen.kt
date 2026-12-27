@@ -146,7 +146,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             }
             if (!status.failed && state.devices.isNotEmpty()) Section("Your devices") {
                 state.devices.forEach { d ->
-                    Item(R.drawable.ic_computer, d.name) {
+                    Item(R.drawable.ic_computer, d.name, state.ways[d.id]?.text) {
                         IconButton({ actions.sendFile(d) }) {
                             Icon(painterResource(R.drawable.ic_file), "Send a file to ${d.name}",
                                 Modifier.size(22.dp), MaterialTheme.colorScheme.primary)
@@ -191,10 +191,9 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                 state.transfers.forEach { t ->
                     val detail = when {
                         t.error != null -> "Failed: ${t.error}"
-                        t.finished -> (if (t.incoming) "In ${t.folder}, " else "Sent, ") +
-                            Formatter.formatShortFileSize(LocalContext.current, t.size) +
-                            (if (t.direct) ", directly" else "")
-                        else -> "${if (t.incoming) "Receiving" else "Sending"}, ${if (t.size > 0) t.done * 100 / t.size else 0}%"
+                        t.finished -> (if (t.incoming) "In ${t.folder}" else "Sent") + via(t) + ", " +
+                            Formatter.formatShortFileSize(LocalContext.current, t.size)
+                        else -> "${if (t.incoming) "Receiving" else "Sending"}${via(t)}, ${if (t.size > 0) t.done * 100 / t.size else 0}%"
                     }
                     Item(R.drawable.ic_file, t.name, detail) {
                         if (t.uri != null) TextButton({ actions.open(t) }) { Text("Open") }
@@ -215,6 +214,12 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
     }
     if (unpairing) Confirm("Unpair this phone?", "It stops syncing until you pair it again.",
         "Unpair", { unpairing = false }, actions::unpair)
+}
+
+private fun via(t: Transfer) = when (t.direct) {
+    null -> ""
+    true -> " over the local network"
+    false -> " through Cloudflare"
 }
 
 @Composable

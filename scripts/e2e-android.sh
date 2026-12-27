@@ -66,6 +66,27 @@ expect "reconnects after losing the network" 25 'has "Connected"'
 $adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "after-airplane" -n id.titip.app/.ShareActivity >/dev/null
 expect "still syncs after that" 15 'grep -qx after-airplane $TITIP_HOME/got'
 kill $l; wait $l 2>/dev/null
+# With two other devices, sharing a file asks for one, and only that one gets it.
+c=$TITIP_HOME/second; mkdir -p $c/in $TITIP_HOME/in1
+$bin pair > $TITIP_HOME/code2 2>/dev/null & p=$!; until [[ -s $TITIP_HOME/code2 ]]; do sleep .2; done
+TITIP_HOME=$c $bin join < $TITIP_HOME/code2 >/dev/null || fail=1; wait $p
+$bin listen $TITIP_HOME/in1 >/dev/null 2>&1 & l=$!
+TITIP_HOME=$c $bin listen $c/in >/dev/null 2>&1 & l2=$!; sleep 3
+share() { $adb shell am start -W -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM content://media/external/file/$media --grant-read-uri-permission -n id.titip.app/.ShareActivity >/dev/null; sleep 1; }
+share; expect "sharing asks which device" 8 'has "Send to" && has "All devices"'; shot 4-choose
+$adb shell input keyevent BACK; sleep 3
+[[ -z $(ls $TITIP_HOME/in1 $c/in | grep foto) ]] && echo "ok    going back sends nothing" || { echo "FAIL  sent after going back"; fail=1; }
+share
+# Both are named after this computer, so take the first entry and see who got the file.
+first=$(ui | tr '>' '\n' | grep 'android:id/text1' | head -1 | grep -oE ' text="[^"]*"' | cut -d'"' -f2)
+tap "$first"; shot 4-sending
+expect "one device gets it" 15 'cmp -s $f "$TITIP_HOME/in1/foto e2e.jpg" || cmp -s $f "$c/in/foto e2e.jpg"'; sleep 2
+[[ $(ls $TITIP_HOME/in1 $c/in | grep -c foto) -eq 1 ]] && echo "ok    and the other does not" || { echo "FAIL  both got it"; fail=1; }
+share; tap "All devices"
+expect "all devices get it" 15 '[[ $(ls $TITIP_HOME/in1 $c/in | grep -c foto) -eq 3 ]]'
+kill $l $l2; wait $l $l2 2>/dev/null
+$bin remove $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["device"])' $c/config.json) || fail=1
+sleep 1
 # A refused device must be able to start over without a crash.
 $bin remove $($bin devices | awk '!/this device/{print $1}')
 expect "removed phone says so" 10 'has "Not in a group"'; shot 3-removed

@@ -34,7 +34,7 @@ private fun ComponentActivity.choose(title: String, peers: List<Device>, all: St
                 val app = application as TitipApp
                 Section(null) {
                     for (d in peers) Line(Modifier.clickable { chosen(d.id) },
-                        { Badge(if (d.id in app.computers) R.drawable.ic_computer else R.drawable.ic_phone) }, d.name)
+                        { Badge(kind(d, app.computers, app.ways[d.id])) }, d.name)
                     if (all != null) Line(Modifier.clickable { chosen(null) }, { Badge(R.drawable.ic_devices) }, all)
                 }
             }

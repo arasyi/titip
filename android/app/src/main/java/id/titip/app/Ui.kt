@@ -53,6 +53,13 @@ fun Badge(@DrawableRes icon: Int, bad: Boolean = false) {
     }
 }
 
+/** The symbol of a device. What it is, is only known once it has answered. */
+fun kind(d: Device, computers: Set<String>, way: TitipApp.Way?) = when {
+    d.id in computers -> R.drawable.ic_computer
+    way == null || way == TitipApp.Way.OFFLINE -> R.drawable.ic_devices
+    else -> R.drawable.ic_phone
+}
+
 /** Rows that belong together, below their title. */
 @Composable
 fun Section(title: String?, content: @Composable ColumnScope.() -> Unit) {

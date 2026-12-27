@@ -2,6 +2,7 @@ package id.titip.app
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
@@ -51,16 +52,25 @@ class SendActivity : ComponentActivity() {
         if (!hasFocus || done) return
         done = true
         val clip = getSystemService(ClipboardManager::class.java).primaryClip
-        val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
+        val item = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+        val text = item?.text
+        val picture = item?.uri?.takeIf { text.isNullOrEmpty() && it.scheme == "content" &&
+            (contentResolver.getType(it) ?: clip.description.getMimeType(0)).startsWith("image/") }
+        val secret = clip?.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true
         val app = application as TitipApp
         val peers = app.group?.takeIf { it.invite == null }?.peers.orEmpty()
         // A phone that does not share its clipboard can still send it to one device.
         val ask = intent.getBooleanExtra("ask", false) || app.clipTargets.isEmpty()
-        if (ask && peers.isNotEmpty() && !text.isNullOrEmpty()) {
-            return choose("Send clipboard to", peers, if (app.clipTargets.size > 1) "Shared clipboard" else null) { app.send(text.toString(), it); finish() }
+        fun send(to: String?) {
+            // The permission to read the picture ends with this activity.
+            if (picture != null) return app.sendPicture(picture, to, secret) { finish() }
+            app.send(text?.toString(), to, secret)
+            finish()
         }
-        app.send(text?.toString())
-        finish()
+        if (ask && peers.isNotEmpty() && (picture != null || !text.isNullOrEmpty())) {
+            return choose("Send clipboard to", peers, if (app.clipTargets.size > 1) "Shared clipboard" else null, ::send)
+        }
+        send(null)
     }
 }
 

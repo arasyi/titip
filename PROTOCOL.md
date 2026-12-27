@@ -54,6 +54,8 @@ Receivers ignore senders that are not in their roster. The JSON is one of:
 
 - `{"kind":"clip","ts":<unix ms>,"text":...}`, slot `clip`, one hour. Receivers drop older clips. Text is limited to 256 KiB of UTF-8.
   With `"one":true`, slot `one-<first 13 characters of the sender>-<and of the receiver>`, it was sent to one device by hand. Receivers take it from any device that is not a guest, also without the shared clipboard.
+  With `"secret":true`, it was marked as private where it was copied: receivers keep it in no history, and mark it as private, too.
+- `{"kind":"image",...}`, a picture for the clipboard. See *Pictures on the clipboard*.
 - `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...,"guest":<bool>,"clip":<bool>,"rev":<n>}],"removed":[<device id>]}`, slot `roster-<sender>`, 90 days. See *Changing the roster*.
 
 - `{"kind":"file","file":<file id>,"name":...,"size":<bytes>,"key":<file key>}`, slot `file-<first 27 characters of the file id>`, 24 hours. With `"dir":<path>`, the receiver saves it in that folder if the sender may change its files, and otherwise where it saves other files.
@@ -102,6 +104,18 @@ Questions to a phone always go through the relay, because phones do not accept c
 `{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>,"control":<bool>}`, which says whether it can reach the asking device directly (a computer that gets a no then looks for itself), whether it can be browsed at all, and whether it has keys to press.
 Both have no slot. The apps ask every 15 seconds, but only while their window shows the answer.
 `progress` messages can have `"lan":{id:<bool>}` for the files whose way is known.
+
+## Pictures on the clipboard
+
+A PNG or JPEG file of up to 20 MiB travels like other files, with the same chunks, ways and confirmations, but with this message:
+`{"kind":"image","ts":<unix ms>,"file":...,"size":<bytes>,"key":<file key>,"format":"image/png" or "image/jpeg"}`, and `one` and `lan` as for texts and files.
+It uses the slots of texts, so the newest clip of either kind replaces the last one, and the same rules say who gets it and whose is taken.
+
+With `"offer":true` and without a slot, it can be fetched from the sender now, and is answered with `offered`.
+The sender waits 1.5 seconds for that to begin, uploads the picture for the devices that did not take it, and then sends the message with the slot to all of them.
+Receivers know by the file id that they have it already.
+When something else is copied, the sender deletes the last picture from the relay.
+A picture can take longer than what was copied after it, so receivers only put a clip on the clipboard if its `ts` is not older than that of the last one from the same device.
 
 ## Browsing
 

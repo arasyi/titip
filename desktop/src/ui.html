@@ -363,7 +363,7 @@ function drawClips() {
   $("#clear").replaceChildren(...(s.clips.length ? confirmed("clips", "Clear", "Clear History", () => send("clearClips")) : []));
   $("#clips").replaceChildren(...s.clips.map((c) => {
     const more = Object.assign(el("button", { className: "icon", title: "More", onclick: () => !$("#ctx").hidden && $("#ctx").of === c.id ? hideMenu() : ($("#ctx").of = c.id, menuBelow(more, [
-      ...(s.others.length ? [...receivers((o) => send("sendClip", { id: c.id, ...o }), "Send to "), el("hr")] : []), menuItem("Delete", () => send("deleteClip", { id: c.id }))])) }, pic("more")), { ariaLabel: "More", ariaHasPopup: "menu" });
+      ...(s.others.length ? [...receivers((o) => send("sendClip", { id: c.id, ...o }), "Send to ").slice(s.others.length === 1 ? 1 : 0), el("hr")] : []), menuItem("Delete", () => send("deleteClip", { id: c.id }))])) }, pic("more")), { ariaLabel: "More", ariaHasPopup: "menu" });
     const from = `${c.from ? "From " + c.from : "Copied here"}, ${ago(c.ts)}`;
     return el("div", { className: "row clip" }, c.picture ? shot(c) : el("span", { className: "badge" }, pic("clipboard")),
       el("div", { className: "grow" }, el("div", { className: "what", textContent: c.picture ? "Picture" : c.text.trim() }),

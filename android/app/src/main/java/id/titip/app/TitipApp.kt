@@ -3,16 +3,24 @@ package id.titip.app
 import android.app.Application
 import android.app.UiModeManager
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import org.json.JSONObject
+import java.io.File
 
 /** Holds the pairing and the one relay connection, shared by the service and the activities. */
 class TitipApp : Application() {
@@ -44,6 +52,17 @@ class TitipApp : Application() {
     private var remote: Remote? = null
 
     val updates by lazy { Updates(this, ::changed, ::toast) }
+
+    val history by lazy {
+        History(this, ui.getBoolean("history", true)).apply { current = ui.getString("on-clipboard", null); sweep(0) }
+    }
+
+    /** Whether the history is on the screen. */
+    var showHistory by mutableStateOf(false)
+
+    fun keepHistory(on: Boolean) { ui.edit().putBoolean("history", on).apply(); history.set(on); changed() }
+    fun forget(c: Clip) { history.remove(c.id); changed() }
+    fun clearHistory() { history.clear(); changed() }
 
     /** The open file screen. Kept here, so that it survives a rotation. */
     var explorer by mutableStateOf<Explorer?>(null)
@@ -218,7 +237,7 @@ class TitipApp : Application() {
                     f.askNear(to, id, sealed, quick, { a -> relay?.open(to, a)?.let { answered(to, it) } ?: other() }, other)
                 }
             }, { to, m -> relay?.tell(to, m) }, ::transferChanged).also { remote = it }
-            relay = Relay(g, prefs.getString("last-seen", null), save, ::connectionChanged, ::receive, { from, m, again ->
+            relay = Relay(g, prefs.getString("last-seen", null), save, ::connectionChanged, ::receive, ::receivePicture, { from, m, again ->
                 if (!accepts(from, m)) f.discard(m.getString("file"))
                 else f.receive(m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), again)
             }, { from, m ->
@@ -251,10 +270,68 @@ class TitipApp : Application() {
     fun forget(f: () -> Unit) { listeners -= f }
     private fun changed() = listeners.toList().forEach { it() }
 
-    private fun receive(id: String, text: String) {
-        getSystemService(ClipboardManager::class.java)
-            .setPrimaryClip(ClipData.newPlainText("Titip", text))
-        prefs.edit().putString("last-seen", id).apply()
+    /** When the newest clip of each device was copied. A picture can take longer than what came after it. */
+    private val latest = mutableMapOf<String, Long>()
+
+    private fun isNewest(from: String, at: Long) = (at >= (latest[from] ?: 0)).also { if (it) latest[from] = at }
+
+    private fun nameOf(device: String) = group?.peers?.find { it.id == device }?.name.orEmpty()
+
+    private fun lastSeen(id: String) = prefs.edit().putString("last-seen", id).apply()
+
+    private fun receive(id: String, from: String, m: JSONObject) {
+        lastSeen(id)
+        val (text, secret) = m.getString("text") to m.optBoolean("secret")
+        if (isNewest(from, m.getLong("ts"))) copy(text, secret)
+        if (!secret) history.add(nameOf(from), text, null)
+        changed()
+    }
+
+    private fun receivePicture(id: String, from: String, m: JSONObject, wanted: Boolean, again: () -> Unit) {
+        val offer = m.optBoolean("offer")
+        fun answer(ok: Boolean) {
+            if (offer) relay?.tell(from, JSONObject().put("kind", "offered").put("file", m.getString("file")).put("ok", ok))
+        }
+        val f = files
+        if (!wanted || f == null) return answer(false)
+        f.receivePicture(from, m, history.dir, { file ->
+            answer(true)
+            if (!offer) lastSeen(id) // the relay has another id for it than the offer had
+            val p = file?.let(Picture::read) ?: return@receivePicture
+            if (isNewest(from, m.getLong("ts"))) copy(p)
+            history.add(nameOf(from), null, p)
+            changed()
+        }) { retry ->
+            answer(false)
+            if (retry && !offer) again()
+        }
+    }
+
+    private fun copy(text: String, secret: Boolean = false) {
+        val c = ClipData.newPlainText("Titip", text)
+        // Keyboards and the preview of Android then do not show it.
+        if (secret) c.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+        onClipboard(null)
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(c)
+    }
+
+    private fun copy(p: Picture) {
+        val uri = FileProvider.getUriForFile(this, "$packageName.clips", File(history.dir, p.file))
+        onClipboard(p.file)
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newUri(contentResolver, "Titip", uri))
+    }
+
+    /** Remembers which picture other apps may still paste, also after a restart. */
+    private fun onClipboard(file: String?) {
+        history.current = file
+        ui.edit().putString("on-clipboard", file).apply()
+    }
+
+    /** Puts something from the history on the clipboard again. */
+    fun copyAgain(c: Clip) {
+        if (c.text != null) copy(c.text) else c.picture?.let(::copy)
+        history.add(c.from, c.text, c.picture)
+        changed()
     }
 
     private fun transferChanged(t: Transfer) {
@@ -292,20 +369,110 @@ class TitipApp : Application() {
     /** The devices that get a text by itself. */
     val clipTargets get() = group?.takeIf { it.invite == null }?.let { g -> g.peers.filter { g.perm(it.id).clipboard } }.orEmpty()
 
-    /** Sends a text to the devices that share the clipboard, or to one device. */
-    fun send(text: String?, to: String? = null) {
-        if (text.isNullOrEmpty()) return toast("No text to send")
+    /** Sends a text to the devices that share the clipboard, or to one device. Private ones are not kept anywhere. */
+    fun send(text: String?, to: String? = null, secret: Boolean = false) {
+        if (text.isNullOrEmpty()) return toast("Nothing to send")
         if (text.toByteArray().size > MAX_TEXT_BYTES) return toast("Too large to send")
-        start()
-        val r = relay ?: return toast("Pair Titip with your computer first")
-        if (to == null && clipTargets.isEmpty()) return toast("No device shares the clipboard with this phone")
-        val slow = Runnable { toast("Offline: will send when connected") }
-        main.postDelayed(slow, 4000)
-        val done = { ok: Boolean ->
-            main.removeCallbacks(slow)
-            toast(if (ok) "Sent" else "The relay refused it")
+        val r = sender(to) ?: return
+        if (!secret) { history.add("", text, null); changed() }
+        if (to == null) newClip()
+        val m = JSONObject().put("kind", "clip").put("ts", System.currentTimeMillis()).put("text", text)
+        if (secret) m.put("secret", true)
+        val done = sent("Offline: will send when connected")
+        if (to == null) r.send(m, done) else r.sendTo(to, m, done)
+    }
+
+    /** The same for a picture from the folder of the history. */
+    fun send(p: Picture, to: String? = null, secret: Boolean = false) {
+        val r = sender(to) ?: return
+        val f = files ?: return
+        if (!secret) { history.add("", null, p); changed() }
+        val id = randomBytes(16).toHex()
+        if (to == null) newClip()
+        val (turn, at) = clips to System.currentTimeMillis()
+        val done = sent("Still sending the picture…")
+        f.sendPicture(File(history.dir, p.file), id, if (to != null) listOf(to) else clipTargets.map { it.id }) { m ->
+            when {
+                m == null -> { done(null); toast("The picture was not sent") }
+                // Something else was sent in the meantime.
+                to == null && turn != clips -> { done(null); if (!m.optBoolean("lan")) f.discard(id) }
+                else -> {
+                    m.put("kind", "image").put("ts", at).put("format", p.format).remove("name")
+                    if (to != null) r.sendTo(to, m, done) else {
+                        if (!m.optBoolean("lan")) kept = id
+                        r.send(m, done)
+                    }
+                }
+            }
         }
-        if (to == null) r.send(text, done) else r.sendTo(to, text, done)
+    }
+
+    private fun sender(to: String?): Relay? {
+        start()
+        val r = relay ?: return null.also { toast("Pair Titip with your computer first") }
+        if (to == null && clipTargets.isEmpty()) return null.also { toast("No device shares the clipboard with this phone") }
+        return r
+    }
+
+    /** Tells the user how the sending goes, unless the result is null. */
+    private fun sent(late: String): (Boolean?) -> Unit {
+        val slow = Runnable { toast(late) }
+        main.postDelayed(slow, 4000)
+        return { ok ->
+            main.removeCallbacks(slow)
+            if (ok != null) toast(if (ok) "Sent" else "The relay refused it")
+        }
+    }
+
+    private var clips = 0
+    /** The last picture for the shared clipboard, if the relay has it. */
+    private var kept: String? = null
+
+    /** What was sent before is not wanted any more. */
+    private fun newClip() {
+        clips++
+        kept?.let { files?.discard(it) }
+        kept = null
+    }
+
+    /** Sends what an app has copied as a picture. Reads it first; [read] is called when that is done. */
+    fun sendPicture(uri: Uri, to: String?, secret: Boolean, read: () -> Unit) {
+        val dir = history.dir
+        Thread {
+            val got = try { takePicture(uri, dir) } catch (e: Exception) { Log.w("Titip", "cannot read a picture: $e"); null }
+            main.post {
+                if (got == null) toast("This picture cannot be sent") else send(got, to, secret)
+                read()
+            }
+        }.start()
+    }
+
+    /** Copies a picture to [dir], as PNG or JPEG and not too large. */
+    private fun takePicture(uri: Uri, dir: File): Picture? {
+        val id = randomBytes(16).toHex()
+        val part = File(dir, "$id.part")
+        try {
+            (contentResolver.openInputStream(uri) ?: return null).use { i -> part.outputStream().use { o ->
+                val b = ByteArray(64 * 1024)
+                var n = 0L
+                while (true) { val r = i.read(b); if (r < 0) break; n += r; if (n > MAX_FILE) return null; o.write(b, 0, r) }
+            } }
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(part.path, o)
+            if (o.outWidth <= 0) return null
+            val fits = part.length() <= MAX_IMAGE
+            val file: File
+            if (fits && o.outMimeType in listOf("image/png", "image/jpeg")) {
+                file = File(dir, id + if (o.outMimeType == "image/png") ".png" else ".jpg")
+                part.renameTo(file)
+            } else {
+                val b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(part)) { d, _, _ -> d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE }
+                val png = fits && b.hasAlpha()
+                file = File(dir, id + if (png) ".png" else ".jpg")
+                file.outputStream().use { b.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 92, it) }
+            }
+            return Picture.read(file)
+        } finally { part.delete() }
     }
 
     fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()

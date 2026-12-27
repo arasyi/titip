@@ -4,6 +4,7 @@ import android.text.format.Formatter
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +38,8 @@ interface Actions {
     fun unpair()
     fun send()
     fun sendToOne()
+    fun showHistory()
+    fun keepHistory(on: Boolean)
     fun setTheme(t: TitipApp.Theme)
     fun remove(d: Device)
     fun sendFile(d: Device)
@@ -122,6 +125,16 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
     }) { inner ->
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(inner).padding(horizontal = 16.dp, vertical = 8.dp)) {
             StatusCard(status, state, actions)
+            if (!status.failed && state.history && state.devices.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Section(null) {
+                    val last = state.clips.firstOrNull()
+                    Line(Modifier.clickable(onClick = actions::showHistory), { Badge(R.drawable.ic_clipboard) }, "Clipboard history", {
+                        Text(when { last == null -> "Nothing here yet"; last.text != null -> last.text.trim().take(200).replace(Regex("\\s+"), " "); else -> "Picture, ${last.picture?.width} × ${last.picture?.height}" },
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }) { Symbol(R.drawable.ic_right, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+            }
             state.update?.let { u ->
                 Section("New version") {
                     Item(R.drawable.ic_update, "Titip ${u.version}", u.notes) {
@@ -218,10 +231,12 @@ private fun Sheet(title: String, below: (@Composable () -> Unit)?, close: () -> 
 @Composable
 private fun SettingsSheet(state: UiState, status: Status, actions: Actions, unpair: () -> Unit, close: () -> Unit) =
     Sheet("Settings", { Text("For this phone") }, close) {
-        if (!status.failed && !state.isGuest) Section("Clipboard") {
-            Choice(R.drawable.ic_clipboard, "Part of the shared clipboard",
+        if (!status.failed) Section("Clipboard") {
+            if (!state.isGuest) Choice(R.drawable.ic_clipboard, "Part of the shared clipboard",
                 if (state.clip) "What you copy on your devices arrives here" else "Off: only what you send by hand",
                 state.clip, "This phone's clipboard") { actions.joinClipboard(it) }
+            Choice(R.drawable.ic_clock, "Keep a history", if (state.history) "The last 20 texts and pictures, only on this phone"
+                else "Off: nothing is kept", state.history, "Clipboard history") { actions.keepHistory(it) }
         }
         Section("Appearance") {
             Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainer)) {
@@ -258,7 +273,7 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
         Section("Shared with it") {
             Choice(R.drawable.ic_clipboard, if (state.isGuest) "Clipboard" else "Part of the shared clipboard", when {
                 !state.isGuest -> "When off, none of your devices share with it automatically"
-                state.clip -> "Texts you send go to it, and its texts arrive here"
+                state.clip -> "What you send goes to it, and what it copies arrives here"
                 else -> "The group does not share its clipboard with this phone"
             }, if (state.isGuest) perm.clipboard else d.clip, "Clipboard for ${d.name}", state.clip || !state.isGuest) { actions.shareClipboard(d, it) }
             Choice(R.drawable.ic_file, "Files", "You can send files to each other", perm.files, "Files for ${d.name}") { actions.allowFiles(d, it) }

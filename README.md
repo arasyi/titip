@@ -9,15 +9,15 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 | Part | Folder | State |
 |---|---|---|
 | Relay (Cloudflare Worker) | `relay/` | deployed |
-| Mac app and CLI (Rust) | `desktop/` | text clipboard, files, browsing, control |
-| Android app (Kotlin, Android 13+) | `android/` | text clipboard, files, browsing, control |
+| Mac app and CLI (Rust) | `desktop/` | clipboard with pictures and history, files, browsing, control |
+| Android app (Kotlin, Android 13+) | `android/` | clipboard with pictures and history, files, browsing, control |
 | Windows, Linux | | planned, in that order |
 
 Each device has its own keys. A pairing code works for one device and expires after five minutes.
 Any of your devices can remove another one, for example a lost phone.
 A device can also belong to *someone else*: it then does not get your clipboard, and cannot add or remove devices.
 What is shared with each device can be changed in its settings, on the Mac and on the phone.
-A device that is not part of the shared clipboard shares no copied text automatically with any of your devices. Any of them can change this, also for itself.
+A device that is not part of the shared clipboard shares nothing automatically with any of your devices. Any of them can change this, also for itself.
 You can still send your clipboard to a single device, or from one: tap the arrow next to *Send clipboard*. Files and browsing are decided by each device for itself.
 A server can hold several independent groups, but a device is in one group only.
 
@@ -57,9 +57,20 @@ Then allow running in the background, and add the Quick Settings tile.
 To send files from the phone, share them to Titip from any app, or tap *Send file* under a device.
 Received files are saved in Downloads.
 
-Files go directly between the phone and the Mac when both are on the same network, and through the relay otherwise.
-Both apps show this for each device and each transfer. *Not connected* means that the device does not answer now. Phones with Android 17 or later ask for a permission first, and *Settings* on the Mac can turn it off.
+Files and pictures go directly between two devices when both are on the same network, and through the relay otherwise.
+Both apps show this for each device and each transfer. *Not connected* means that the device does not answer now. Phones with Android 17 or later, and Macs that have found another computer, ask for a permission first, and *Settings* on the Mac can turn it off.
+Two phones always use the relay, because phones do not accept connections.
 The Mac listens on a random port, for paired devices only. A firewall must let Titip accept connections.
+
+## The clipboard
+
+What you copy on the Mac goes to the devices that share the clipboard: texts, and pictures of up to 20 MB, such as screenshots.
+On the phone, tap *Send clipboard* or the tile, because Android does not let apps read the clipboard in the background. What arrives there can be pasted at once.
+Something that a password manager has marked as private is never sent by itself. If you send it from the phone by hand, it stays marked and is not kept.
+
+Both apps keep the last 20 texts and pictures, under *Clipboard* on the Mac and *Clipboard history* on the phone, and the Mac also under *Recent Clips* in its menu.
+Each device keeps its own list, on the Mac in `~/Library/Application Support/Titip/clips`. It can be cleared, or turned off in the settings, which also deletes it.
+Copying something from the list on the Mac shares it again, like any other copy.
 
 ## Browse another device
 
@@ -121,11 +132,14 @@ The Mac app is signed with *Titip Signing* from the login keychain. If that is l
 (cd relay && npm run check && npm test)
 (cd desktop && cargo test && cargo build)
 scripts/e2e.sh                         # private pasteboard, not your clipboard
+scripts/e2e-clips.sh                   # pictures and the history; the same
+scripts/e2e-lan.sh                     # two computers on one network
 (cd android && ./gradlew testDebugUnitTest)
 scripts/e2e-android.sh <relay URL>     # emulator only, clears the app's data
 scripts/e2e-browse.sh <relay URL>      # the same
 scripts/e2e-folder.sh <relay URL>      # the same
                                        # TITIP_LAN=off tests without the local network
+scripts/e2e-image.sh <relay URL>       # pictures and the history on the phone
 scripts/e2e-routes.sh <relay URL>      # two emulators with different routes
 scripts/e2e-guests.sh                 # what somebody else's device gets, without a phone
 scripts/e2e-perms.sh <relay URL>      # the same on an emulator

@@ -33,6 +33,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -54,6 +55,7 @@ data class Transfer(
     val bundle: Boolean = false, // one of many parts of a folder
     val direct: Boolean? = null, // over the local network, once that is known
     val waiting: Boolean = false, // for the other device to send it
+    val clip: Boolean = false, // a picture for the clipboard, which is not shown as a file
 )
 
 /** The file is no longer on the relay: expired, or removed by its sender. */
@@ -85,6 +87,7 @@ class Files(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val jobs = Executors.newFixedThreadPool(2)
+    private val pictures = Executors.newFixedThreadPool(2) // they do not wait for files
     private val parts = Executors.newFixedThreadPool(PARALLEL * 2)
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS).callTimeout(2, TimeUnit.MINUTES).build()
@@ -94,16 +97,17 @@ class Files(
         stopped = true
         jobs.shutdownNow()
         parts.shutdownNow()
+        pictures.shutdownNow()
         probes.shutdownNow()
         messages.shutdownNow()
         questions.shutdownNow()
         Thread { http.dispatcher.cancelAll(); http.connectionPool.evictAll() }.start()
     }
 
-    private fun report(t: Transfer) { main.post { if (!stopped) onChange(t) } }
+    private fun report(t: Transfer) { if (!t.clip) main.post { if (!stopped) onChange(t) } }
 
     /** Keeps the processor on while a transfer runs with the screen off. */
-    private fun run(job: () -> Unit) = jobs.execute {
+    private fun run(on: Executor = jobs, job: () -> Unit) = on.execute {
         val lock = context.getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "titip:file")
         lock.acquire(30 * 60_000L)
@@ -324,6 +328,49 @@ class Files(
         }
     }
 
+    /** Sends a picture for the clipboard. [done] gets the message about it, or null if that did not work. */
+    fun sendPicture(f: File, id: String, to: List<String>, done: (JSONObject?) -> Unit) = run(pictures) {
+        try {
+            upload(Transfer(id, f.name, false, f.length(), clip = true), to, { m, _ -> done(m) }) { f.inputStream() }
+        } catch (e: Exception) {
+            Log.w("Titip", "a picture was not sent: $e")
+            main.post { if (!stopped) done(null) }
+        }
+    }
+
+    /**
+     * Fetches a picture for the clipboard into [dir]: from the computer that offers it, or from the relay.
+     * [done] gets null if it was here already. [failed] is told whether it is worth another try.
+     */
+    fun receivePicture(from: String, m: JSONObject, dir: File, done: (File?) -> Unit, failed: (Boolean) -> Unit) {
+        val offer = m.optBoolean("offer")
+        val t = Transfer(m.getString("file"), "picture", true, m.getLong("size"), clip = true)
+        if (!t.id.matches(Regex("[0-9a-f]{32}")) || t.size !in 0..MAX_IMAGE) return failed(false)
+        run(pictures) {
+            alone(t.id) {
+                try {
+                    if (isDone(t.id)) main.post { if (!stopped) done(null) }
+                    else {
+                        val route = if (offer) direct(from) ?: throw IOException("Not near") else relay
+                        val part = File(dir, "${t.id}.part")
+                        val file = File(dir, t.id + if (m.getString("format") == "image/jpeg") ".jpg" else ".png")
+                        try {
+                            save(route, m, t) { _, download -> download(part.outputStream()); part.renameTo(file); null }
+                        } finally { part.delete() }
+                        Log.i("Titip", if (offer) "picture over the local network" else "picture through the relay")
+                        main.post { if (!stopped) done(file) }
+                    }
+                } catch (e: Exception) {
+                    if (offer) forget(from)
+                    Log.i("Titip", "no picture: $e")
+                    main.post { if (!stopped) failed(e !is Gone) }
+                    return@alone
+                }
+                if (!offer) delete(relay, t.id)
+            }
+        }
+    }
+
     /** A part of a file, and its place in the question. */
     class Part(val item: Int, val file: File, val offset: Long, val length: Long)
 
@@ -442,7 +489,7 @@ class Files(
         run {
             alone(t.id) {
                 try {
-                    if (!isDone(t.id)) save(relay, message, t, folder)
+                    if (!isDone(t.id)) save(relay, message, t, keep(folder))
                 } catch (e: Exception) {
                     report(t.copy(error = e.message ?: e.javaClass.simpleName))
                     if (e !is Gone) main.post(failed)
@@ -460,7 +507,7 @@ class Files(
         run {
             val ok = alone(t.id) {
                 try {
-                    if (!isDone(t.id)) save(direct(from) ?: return@alone false, message, t, folder)
+                    if (!isDone(t.id)) save(direct(from) ?: return@alone false, message, t, keep(folder))
                     true
                 } catch (e: Exception) {
                     Log.i("Titip", "not possible directly: $e")
@@ -473,7 +520,10 @@ class Files(
         }
     }
 
-    private fun save(route: Route, message: JSONObject, start: Transfer, folder: File?) {
+    private fun keep(folder: File?): (Transfer, (OutputStream) -> Unit) -> Uri? =
+        { t, download -> if (folder != null) saveIn(folder, t, download) else saveInDownloads(t, download) }
+
+    private fun save(route: Route, message: JSONObject, start: Transfer, keep: (Transfer, (OutputStream) -> Unit) -> Uri?) {
         var t = start.copy(direct = route.key != null)
         if (t.size !in 0..MAX_FILE) throw Refused("Larger than 200 MB")
         val key = key32(message.getString("key"))
@@ -486,7 +536,7 @@ class Files(
             }
             if (t.done != t.size) throw Refused("The file is incomplete")
         }
-        val uri = if (folder != null) saveIn(folder, t, ::download) else saveInDownloads(t, ::download)
+        val uri = keep(t, ::download)
         synchronized(received) { received.addLast(t.id); if (received.size > 1000) received.removeFirst() }
         report(t.copy(finished = true, uri = uri))
     }

@@ -51,6 +51,11 @@ data class UiState(
     val updating: Boolean = false,
     val updatesDaily: Boolean = true,
     val theme: TitipApp.Theme = TitipApp.Theme.AUTO,
+    /** Whether what was sent and received is kept, and what that is. */
+    val history: Boolean = true,
+    val clips: List<Clip> = emptyList(),
+    /** Whether anything shares the clipboard with this phone. */
+    val sharing: Boolean = false,
 )
 
 class MainActivity : ComponentActivity() {
@@ -78,7 +83,8 @@ class MainActivity : ComponentActivity() {
                 pickFiles.launch("*/*")
             } else if (control != null && controlled != null) {
                 ControlScreen(control, controlled.name, state.ways[controlled.id]) { app.control(null) }
-            } else TitipScreen(state, object : Actions {
+            } else if (app.showHistory && state.status != null) HistoryScreen(app, state) { app.showHistory = false }
+            else TitipScreen(state, object : Actions {
                 override fun scan() = this@MainActivity.scan()
                 override fun pair(code: String) = this@MainActivity.pair(code)
                 override fun unpair() = app.unpair()
@@ -91,6 +97,8 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(this@MainActivity, SendActivity::class.java))
                 override fun sendToOne() =
                     startActivity(Intent(this@MainActivity, SendActivity::class.java).putExtra("ask", true))
+                override fun showHistory() { app.showHistory = true }
+                override fun keepHistory(on: Boolean) = app.keepHistory(on)
                 override fun setTheme(t: TitipApp.Theme) { app.theme = t }
                 override fun remove(d: Device) { app.relay?.remove(d.id) }
                 override fun allowBrowsing(d: Device, on: Boolean) = this@MainActivity.allowBrowsing(d, on)
@@ -146,7 +154,8 @@ class MainActivity : ComponentActivity() {
             app.allowedBrowsers, Environment.isExternalStorageManager(), lanBlocked(), group.isGuest, group.me.clip,
             group.peers.associate { it.id to group.perm(it.id) },
             if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap(), app.lookers, app.computers,
-            app.updates.version, app.updates.available, app.updates.busy, app.updates.daily, app.theme)
+            app.updates.version, app.updates.available, app.updates.busy, app.updates.daily, app.theme,
+            app.history.on, app.history.items, app.clipTargets.isNotEmpty())
         app.toOpen?.let { app.toOpen = null; open(it) }
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&

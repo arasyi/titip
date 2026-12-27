@@ -3,7 +3,7 @@
 set -u
 root=${0:A:h:h}; bin=$root/desktop/target/debug/titip; port=${1:-8796}
 tmp=$(mktemp -d); pb=titip-e2e-$$; pids=(); fail=0
-relay() { (cd $root/relay && exec npx wrangler dev --port $port --var RELAY_KEY:k --persist-to $tmp/state) >$tmp/relay.log 2>&1 & relay_pid=$!; }
+relay() { (cd $root/relay && exec npx wrangler dev --port $port --inspector-port $((port + 1000)) --var RELAY_KEY:k --persist-to $tmp/state) >$tmp/relay.log 2>&1 & relay_pid=$!; }
 # wrangler can exit with "address already in use" right after an earlier one stopped, so start it again.
 up() { for i in {1..60}; do curl -sf localhost:$port/health >/dev/null && return
     kill -0 $relay_pid 2>/dev/null || relay; sleep .5; done; echo "relay did not start"; exit 1; }

@@ -35,7 +35,9 @@ class Relay(
     lastSeen: String?,
     private val save: () -> Unit,
     private val onChange: () -> Unit,
-    private val onClip: (id: String, text: String) -> Unit,
+    private val onClip: (id: String, from: String, JSONObject) -> Unit,
+    /** A picture for the clipboard. [wanted] is false if it must not be put there. The last argument is as for files. */
+    private val onImage: (id: String, from: String, JSONObject, wanted: Boolean, () -> Unit) -> Unit,
     /** The last argument is called if the file could not be fetched, to have it announced again. */
     private val onFile: (from: String, JSONObject, () -> Unit) -> Unit,
     /** Another device asks for something, or offers it. */
@@ -128,14 +130,14 @@ class Relay(
         ws?.send("ping")
     }
 
-    /** The text that is being sent, and when. */
-    private class Clip(val at: Long, val text: String, val onSent: (Boolean) -> Unit)
-    private var clip: Clip? = null
+    /** What is being sent to the shared clipboard. */
+    private class Sending(val plain: JSONObject, val onSent: (Boolean) -> Unit)
+    private var clip: Sending? = null
 
-    private fun sendClip(c: Clip) {
+    private fun sendClip(c: Sending) {
         val to = group.peers.map { it.id }.filter { group.perm(it).clipboard }
         if (to.isEmpty()) return c.onSent(false)
-        sendMessage("clip", CLIP_TTL_S, JSONObject().put("kind", "clip").put("ts", c.at).put("text", c.text), {
+        sendMessage("clip", CLIP_TTL_S, c.plain, {
             clip = null
             c.onSent(it)
         }, to)
@@ -146,16 +148,15 @@ class Relay(
         if (outbox.remove("clip") != null) clip?.let(::sendClip)
     }
 
-    /** Only the newest unsent text is kept, as on the relay. */
-    fun send(text: String, onSent: (Boolean) -> Unit) {
-        clip = Clip(System.currentTimeMillis(), text, onSent).also(::sendClip)
+    /** Only the newest unsent clip is kept, as on the relay. */
+    fun send(clip: JSONObject, onSent: (Boolean) -> Unit) {
+        this.clip = Sending(clip, onSent).also(::sendClip)
         check() // reconnects if the connection is down or dead
     }
 
     /** To one device, whether or not it is part of the shared clipboard. */
-    fun sendTo(to: String, text: String, onSent: (Boolean) -> Unit) {
-        sendMessage("one-${group.device.take(13)}-${to.take(13)}", CLIP_TTL_S, JSONObject().put("kind", "clip")
-            .put("ts", System.currentTimeMillis()).put("text", text).put("one", true), onSent, listOf(to))
+    fun sendTo(to: String, clip: JSONObject, onSent: (Boolean) -> Unit) {
+        sendMessage("one-${group.device.take(13)}-${to.take(13)}", CLIP_TTL_S, clip.put("one", true), onSent, listOf(to))
         check()
     }
 
@@ -328,11 +329,14 @@ class Relay(
                     if (p.getString("kind") !in listOf("ask", "answer", "progress", "check", "route")) seen.addLast(id)
                     if (seen.size > 1000) seen.removeFirst()
                     when (p.getString("kind")) {
-                        "clip" -> {
+                        "clip", "image" -> {
                             val age = System.currentTimeMillis() - p.getLong("ts")
                             // Somebody else's device cannot put a text here by itself.
-                            val from = group.perm(m.getString("from"))
-                            if ((from.clipboard || (p.optBoolean("one") && !from.guest)) && age <= CLIP_TTL_S * 1000) onClip(id, p.getString("text"))
+                            val from = m.getString("from")
+                            val perm = group.perm(from)
+                            val wanted = (perm.clipboard || (p.optBoolean("one") && !perm.guest)) && age <= CLIP_TTL_S * 1000
+                            if (p.getString("kind") == "image") onImage(id, from, p, wanted) { seen.remove(id) }
+                            else if (wanted) onClip(id, from, p)
                         }
                         "ask", "answer", "progress", "refused", "fetch", "lan", "offer", "check", "route" -> onAsk(m.getString("from"), p)
                         "file" -> onFile(m.getString("from"), p) { seen.remove(id) }

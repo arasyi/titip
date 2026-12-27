@@ -9,8 +9,8 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 | Part | Folder | State |
 |---|---|---|
 | Relay (Cloudflare Worker) | `relay/` | deployed |
-| Mac menu bar app and CLI (Rust) | `desktop/` | text clipboard, files |
-| Android app (Kotlin, Android 13+) | `android/` | text clipboard |
+| Mac app and CLI (Rust) | `desktop/` | text clipboard, files |
+| Android app (Kotlin, Android 13+) | `android/` | text clipboard, files |
 | Presentation control, Windows, Linux | | planned, in that order |
 
 Each device has its own keys. A pairing code works for one device and expires after five minutes.

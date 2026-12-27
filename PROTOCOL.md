@@ -82,7 +82,7 @@ These messages go to one device and are not stored, so a device that is offline 
 |---|---|
 | `{"kind":"ask","req":<32 hex>,"ts":<unix ms>,"ask":{...}}` | A question, see below. |
 | `{"kind":"answer","req":...,"done":<bool>,"answer":{...}}` | `done` is false while the phone is still working, which it says every two seconds. An answer with `error`, a text for the user, has nothing else. |
-| `{"kind":"fetch","file":<new file id>,"path":...}` | Send a file. It is uploaded under this id and announced with a `file` message. |
+| `{"kind":"fetch","file":<new file id>,"path":...}` | Send a file. It is uploaded under this id and announced with a `file` message. With `"items":[[<path below path>,<size of the file>,<offset>,<length>]]`, these parts of files are sent as one bundle, and the message has `"bundle":true`. |
 | `{"kind":"progress","files":{<file id>:<bytes uploaded>}}` | Sent every two seconds until the files are uploaded, also while they wait. |
 | `{"kind":"refused","file":...,"error":...}` | The file will not come. |
 
@@ -90,9 +90,14 @@ Devices that do not share files answer with an error.
 
 What can be asked:
 
-- `{"what":"list","path":...,"sort":"name", "time" or "size","from":<n>,"find":<text>}` gives `{"total","entries":[{"name","dir","size","time"}],"places":[[<name>,<path>]],"trash":<bytes>}`, with at most 1000 entries from entry `n`, folders first. With `find`, it searches the names in the folder and below, and `name` is a path relative to the folder.
+- `{"what":"list","path":...,"sort":"name", "time" or "size","reverse":<bool>,"from":<n>,"find":<text>}` gives `{"total","entries":[{"name","dir","size","time"}],"places":[[<name>,<path>]],"trash":<bytes>}`, with at most 1000 entries from entry `n`, folders first. With `find`, it searches the names in the folder and below, and `name` is a path relative to the folder.
+- `{"what":"tree","path":...,"from":<n>}` gives `{"total","files":[[<path below path>,<size, or -1 for a folder>,<time>]]}`, everything in a folder, with as many entries as fit in one message.
 - `{"what":"pictures","size":<64 to 1600 px>,"paths":[...]}` gives `{"pictures":{<path>:<JPEG in base64, or "">}}` for up to 12 images, videos or audio files.
 - `{"what":"change","op":...}` gives `{"done":<items>,"name":<new name>}`, and `problem` if it stopped early. The operations are `folder` (`to`, `name`), `rename` (`paths`, `name`), `copy` and `move` (`paths`, `to`), `delete` (`paths`; also gives `undo`), `restore` (`paths`, and `undo` as `to`) and `empty`, for the trash.
+
+A bundle has each part after its index in `items`, as 4 bytes, big endian.
+Files that were changed or deleted since they were listed are left out.
+The computer asks for a folder in bundles of about 48 MiB, two at a time, and asks again for one that does not come.
 
 A change is made once per `req`, and refused if `ts` is more than two minutes off.
 Nothing is ever replaced: a taken name gets a number.

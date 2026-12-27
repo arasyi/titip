@@ -57,6 +57,7 @@ Received files are saved in Downloads.
 On the phone, turn on the computer under *File access*, and allow *All files access* in the settings page that opens.
 Then use *Browse Phone* in the Titip window. It shows icons or a list, previews photos and videos, and searches folders.
 Double-click opens, and a right-click or the strip at the bottom has the rest: download, rename, copy, move and delete.
+Folders can be downloaded too, and files of any size.
 Files dropped on the window are added to the open folder.
 What you delete stays in a trash folder on the phone for a week. *Undo* brings it back, and *Empty Trash*, shown at the top level of the phone, removes it at once.
 It works over any network and does not need adb.
@@ -74,4 +75,5 @@ scripts/e2e.sh                         # private pasteboard, not your clipboard
 (cd android && ./gradlew testDebugUnitTest)
 scripts/e2e-android.sh <relay URL>     # emulator only, clears the app's data
 scripts/e2e-browse.sh <relay URL>      # the same
+scripts/e2e-folder.sh <relay URL>      # the same
 ```

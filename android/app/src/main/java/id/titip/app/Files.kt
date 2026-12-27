@@ -22,6 +22,9 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.SequenceInputStream
+import java.nio.ByteBuffer
+import java.util.Enumeration
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
@@ -43,6 +46,7 @@ data class Transfer(
     val error: String? = null,
     val uri: Uri? = null, // of a received file
     val folder: String = "Downloads", // where it was saved
+    val bundle: Boolean = false, // one of many parts of a folder
 )
 
 /** The file is no longer on the relay: expired, or removed by its sender. */
@@ -180,6 +184,39 @@ class Files(
         }
     }
 
+    /** A part of a file, and its place in the question. */
+    class Part(val item: Int, val file: File, val offset: Long, val length: Long)
+
+    /** Sends parts of several files as one, each after its number. */
+    fun sendBundle(name: String, parts: List<Part>, id: String, to: List<String>,
+                   announce: (JSONObject, List<String>) -> Unit) = run {
+        val t = Transfer(id, name, false, parts.sumOf { 4 + it.length }, bundle = true)
+        try {
+            val streams = parts.asSequence().flatMap { p -> // opened one after the other
+                sequenceOf(ByteBuffer.allocate(4).putInt(p.item).array().inputStream(), PartStream(p))
+            }.iterator()
+            upload(t, SequenceInputStream(object : Enumeration<InputStream> {
+                override fun hasMoreElements() = streams.hasNext()
+                override fun nextElement() = streams.next()
+            }), to, announce)
+        } catch (e: Exception) {
+            report(t.copy(error = e.message ?: e.javaClass.simpleName))
+        }
+    }
+
+    private class PartStream(p: Part) : InputStream() {
+        private val file = p.file.inputStream().apply { channel.position(p.offset) }
+        private var left = p.length
+        override fun read(): Int = ByteArray(1).let { if (read(it, 0, 1) < 0) -1 else it[0].toInt() and 255 }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (left == 0L) return -1
+            val n = file.read(b, off, minOf(len.toLong(), left).toInt())
+            if (n > 0) left -= n
+            return n
+        }
+        override fun close() = file.close()
+    }
+
     private fun upload(start: Transfer, input: InputStream, to: List<String>,
                        announce: (JSONObject, List<String>) -> Unit) = input.use {
         var t = start
@@ -206,6 +243,7 @@ class Files(
         }
         val message = JSONObject().put("kind", "file").put("file", t.id).put("name", t.name)
             .put("size", size).put("key", key.toB64Url())
+        if (t.bundle) message.put("bundle", true)
         main.post { if (!stopped) announce(message, to) }
         report(t.copy(done = size, finished = true))
     }

@@ -220,7 +220,7 @@ class Browse(
         JSONObject().put("kind", "answer").put("req", req).put("done", done).put("answer", a)
 
     fun receive(from: String, m: JSONObject) {
-        if (m.getString("kind") == "fetch") return fetch(from, m.getString("file"), m.getString("path"))
+        if (m.getString("kind") == "fetch") return fetch(from, m)
         val req = m.getString("req")
         val ask = m.getJSONObject("ask")
         val what = ask.getString("what")
@@ -243,6 +243,7 @@ class Browse(
             val a = try {
                 when (what) {
                     "list" -> list(req, ask)
+                    "tree" -> tree(ask)
                     "pictures" -> pictures(ask)
                     "change" -> change(ask)
                     else -> throw IOException("Update Titip on the phone")
@@ -279,12 +280,13 @@ class Browse(
                 .mapNotNull { entry(it, it.relativeTo(dir).path) }.toList()
         }
         val byName = compareBy(String.CASE_INSENSITIVE_ORDER, Entry::name)
-        val order = when (m.optString("sort")) {
+        var order = when (m.optString("sort")) {
             "time" -> compareByDescending(Entry::time).then(byName)
             "size" -> compareByDescending(Entry::size).then(byName)
             else -> byName
         }
-        val sorted = shown.filter { it.dir }.sortedWith(byName) + shown.filter { !it.dir }.sortedWith(order)
+        if (m.optBoolean("reverse")) order = order.reversed()
+        val sorted = shown.sortedWith(compareByDescending(Entry::dir).then(order))
         val start = m.optInt("from").coerceIn(0, sorted.size)
         return JSONObject().put("total", sorted.size)
             .put("entries", JSONArray(sorted.drop(start).take(PAGE).map {
@@ -293,6 +295,31 @@ class Browse(
             .put("places", JSONArray(PLACES.filter { File(root, it.second).isDirectory }
                 .map { JSONArray(listOf(it.first, it.second)) }))
             .put("trash", storage.trashSize())
+    }
+
+    private var tree = "" to emptyList<JSONArray>()
+
+    /** Everything in a folder, for downloading it: path, size (-1 for a folder) and time. */
+    private fun tree(m: JSONObject): JSONObject {
+        val path = m.getString("path")
+        val start = m.optInt("from")
+        if (start == 0 || tree.first != path) {
+            val dir = inside(root, path)
+            if (!dir.isDirectory) throw IOException("This folder does not exist any more")
+            tree = path to dir.walkTopDown().onEnter { it == dir || !it.name.startsWith(".") }
+                .filter { it != dir && !it.name.startsWith(".") }
+                .mapNotNull { f -> entry(f, f.relativeTo(dir).path) }
+                .map { JSONArray(listOf(it.name, if (it.dir) -1 else it.size, maxOf(0, it.time))) }.toList()
+        }
+        val all = tree.second
+        val page = JSONArray()
+        var length = 0 // the answer must fit in one message
+        for (i in start until all.size) {
+            length += all[i].toString().toByteArray().size
+            if (length > 400_000) break
+            page.put(all[i])
+        }
+        return JSONObject().put("total", all.size).put("files", page)
     }
 
     private fun pictures(m: JSONObject): JSONObject {
@@ -364,10 +391,30 @@ class Browse(
         return out.put("done", done).put("name", made.firstOrNull()?.name)
     }
 
-    private fun fetch(from: String, id: String, path: String) {
+    /** The parts that can still be read as they were listed. */
+    private fun parts(dir: File, items: JSONArray): List<Files.Part> = (0 until items.length()).mapNotNull { i ->
+        val a = items.getJSONArray(i)
+        val f = inside(dir, a.getString(0))
+        val (size, offset, length) = listOf(a.getLong(1), a.getLong(2), a.getLong(3))
+        if (f.isFile && f.canRead() && f.length() == size && offset >= 0 && length in 0..size - offset) {
+            Files.Part(i, f, offset, length)
+        } else null
+    }
+
+    private fun fetch(from: String, m: JSONObject) {
+        val id = m.getString("file")
+        val path = m.getString("path")
         if (!id.matches(Regex("[0-9a-f]{32}")) || id in asked) return
         val error = refusal(from) ?: try {
             val f = inside(root, path)
+            val items = m.optJSONArray("items")
+            if (items != null) {
+                val name = if (items.length() > 0 && items.getJSONArray(0).getLong(3) < items.getJSONArray(0).getLong(1))
+                    items.getJSONArray(0).getString(0).substringAfterLast('/') else f.name
+                asked[id] = Asked(from)
+                files.sendBundle(name, parts(f, items), id, listOf(from), announce)
+                return follow()
+            }
             if (f.isFile) {
                 asked[id] = Asked(from)
                 files.send(f, id, listOf(from), announce)

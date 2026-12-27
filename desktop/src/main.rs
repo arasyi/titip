@@ -5,6 +5,7 @@ mod clipboard;
 mod config;
 mod crypto;
 mod files;
+mod folder;
 mod net;
 #[cfg(target_os = "macos")]
 mod settings;
@@ -36,6 +37,7 @@ Titip: clipboard sync between your own devices
   titip ask <device id> <json>   anything else about its files; see PROTOCOL.md
   titip get <device id> <path> [folder]
                                  get a file from a phone that allows it
+  titip get-folder <device id> <path> [folder]
   titip listen [folder]          print clipboard texts, and save files in the folder
   titip autostart on|off         start the app at login
 
@@ -133,9 +135,13 @@ fn main() -> Result<()> {
             println!("{}", ask(on, serde_json::from_str(question)?)?);
             Ok(())
         }
-        ["get", on, path, ref dir @ ..] if dir.len() <= 1 => {
+        [get @ ("get" | "get-folder"), on, path, ref dir @ ..] if dir.len() <= 1 => {
             let _lock = config::lock()?;
-            let c = Cmd::Fetch { on: on.into(), path: path.into(), size: 0 };
+            let c = if get == "get" {
+                Cmd::Fetch { on: on.into(), path: path.into(), size: 0, time: 0 }
+            } else {
+                Cmd::FetchFolder { on: on.into(), path: path.into() }
+            };
             let dir = dir.first().map(PathBuf::from);
             drive_in(dir, Config::load()?, Some(c), 1800, |e| match e {
                 Event::Transfer(t) => finished(t),
@@ -232,7 +238,12 @@ fn ask(on: &str, ask: Value) -> Result<Value> {
 fn finished(t: &net::Transfer) -> Option<Result<()>> {
     match &t.state {
         Progress::Waiting | Progress::Active => None,
-        Progress::Done => Some(Ok(())),
+        Progress::Done => {
+            if !t.note.is_empty() {
+                eprintln!("{}", t.note);
+            }
+            Some(Ok(()))
+        }
         Progress::Failed(why) => Some(Err(anyhow::anyhow!("{why}"))),
     }
 }

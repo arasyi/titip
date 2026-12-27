@@ -119,6 +119,13 @@ impl Http {
         Ok(())
     }
 
+    /// Tells the relay that a file is not needed any more.
+    pub async fn drop_file(&self, id: &str) {
+        if let Err(e) = self.call(Method::DELETE, id, vec![]).await {
+            eprintln!("cannot confirm a file: {e:#}");
+        }
+    }
+
     /// Returns where the file was saved.
     pub async fn download(&self, dir: &Path, name: &str, id: &str, key: &Key32, size: u64,
         progress: impl Fn(u64)) -> Result<PathBuf> {
@@ -131,13 +138,13 @@ impl Http {
             .and_then(|()| place(&part, dir, &safe_name(name)));
         if r.is_err() {
             let _ = fs::remove_file(&part);
-        } else if let Err(e) = self.call(Method::DELETE, id, vec![]).await {
-            eprintln!("cannot confirm a file: {e:#}");
+        } else {
+            self.drop_file(id).await;
         }
         r
     }
 
-    async fn download_to(&self, part: &Path, id: &str, key: &Key32, size: u64,
+    pub async fn download_to(&self, part: &Path, id: &str, key: &Key32, size: u64,
         progress: impl Fn(u64)) -> Result<()> {
         let mut out = File::create(part)?;
         let mut parts = stream::iter(0..chunks(size)).map(|n| async move {
@@ -160,7 +167,7 @@ impl Http {
 }
 
 /// The last part of the name, without anything that could leave the folder or hide the file.
-fn safe_name(name: &str) -> String {
+pub fn safe_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let clean: String = last.chars()
         .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
@@ -178,7 +185,7 @@ fn safe_name(name: &str) -> String {
 }
 
 /// Moves a finished file to a free name in the folder. Never replaces an existing file.
-fn place(part: &Path, dir: &Path, name: &str) -> Result<PathBuf> {
+pub fn place(part: &Path, dir: &Path, name: &str) -> Result<PathBuf> {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
         _ => (name, String::new()),

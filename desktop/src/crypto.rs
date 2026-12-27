@@ -1,5 +1,8 @@
 //! Message sealing. PROTOCOL.md describes the format.
-use crate::config::{Config, Device, Key32};
+use crate::{
+    config::{Config, Device, Key32},
+    folder::Wanted,
+};
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
@@ -25,13 +28,22 @@ pub enum Plain {
         /// The folder on the phone to save it in, instead of Downloads.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
+        /// Parts of files that were asked for together.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bundle: bool,
     },
     /// A question about the files of a phone. The page and the phone know what is in it.
     Ask { req: String, ts: u64, ask: Value },
     /// Without `done`, the phone is still working on it.
     Answer { req: String, done: bool, #[serde(default)] answer: Value },
     /// Asks for a file, to be sent under this file id.
-    Fetch { file: String, path: String },
+    /// With `items`, for a bundle of parts of files in the folder `path`.
+    Fetch {
+        file: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        items: Option<Wanted>,
+    },
     /// How much of the files that were asked for has been uploaded.
     Progress { files: BTreeMap<String, u64> },
     Refused { file: String, error: String },

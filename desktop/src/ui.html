@@ -66,11 +66,14 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
 .entry[aria-selected=true] { background:var(--soft); } .entry[aria-selected=true] .name { color:var(--accent); font-weight:600; } .entry.moving { opacity:.45; }
 .pic { display:grid; place-items:center; color:var(--dim); flex:none; overflow:hidden; } .folder .pic { color:var(--accent); } .pic img { display:block; }
 .list .entry { gap:12px; padding:4px 10px; content-visibility:auto; contain-intrinsic-size:auto 36px; } .list .pic { width:28px; height:28px; border-radius:5px; } .list .pic img { width:28px; height:28px; object-fit:cover; }
-.list .name { flex:1; min-width:0; white-space:nowrap; } .list .sub { color:var(--dim); font-size:12px; text-align:right; flex:none; width:74px; } .list .sub.when { width:92px; }
+.list .name { flex:1; min-width:0; white-space:nowrap; } .list .sub { color:var(--dim); font-size:12px; text-align:right; flex:none; width:84px; padding-right:14px; } .list .sub.when { width:142px; }
 .icons { display:grid; grid-template-columns:repeat(auto-fill,minmax(126px,1fr)); gap:6px; align-content:start; } .icons > .empty { grid-column:1/-1; }
 .icons .entry { flex-direction:column; padding:8px 2px 7px; gap:6px; } .icons .pic { width:96px; height:84px; } .icons .pic svg { width:46px; height:46px; stroke-width:1.1; } .icons .pic img { max-width:96px; max-height:84px; border-radius:6px; box-shadow:0 0 0 1px #0001,0 1px 3px #0003; }
 .icons .name { font-size:11.5px; line-height:1.3; text-align:center; max-width:100%; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; } .icons .sub { display:none; } .icons .entry[aria-selected=true] .name { font-weight:400; }
 .play::after { content:""; position:absolute; border:7px solid transparent; border-left:11px solid #fff; border-right:0; filter:drop-shadow(0 0 3px #000a); } .list .play::after { border-width:4px; border-left-width:7px; } .play { position:relative; }
+#cols { display:flex; gap:12px; padding:0 32px; border-bottom:1px solid var(--line); background:var(--card); } #cols button { border:0; border-radius:0; background:none; color:var(--dim); font-size:12px; padding:5px 0; text-align:right; white-space:nowrap; }
+#cols button:hover, #cols button[aria-sort] { color:var(--text); } #cols button[aria-sort] { font-weight:600; } #cols button::after { content:"\2303"; display:inline-block; width:14px; text-align:center; visibility:hidden; font-size:10px; } #cols button[aria-sort]::after { visibility:visible; } #cols button[aria-sort=descending]::after { rotate:180deg; }
+#cols [data-sort=name] { flex:1; text-align:left; padding-left:40px; } #cols [data-sort=size] { width:84px; } #cols [data-sort=time] { width:142px; }
 .foot { display:flex; align-items:center; gap:6px; min-height:46px; padding:7px 28px; border-top:1px solid var(--line); font-size:12px; } .foot > .grow { flex:1; min-width:0; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .foot > .grow.bad { color:var(--bad); white-space:normal; }
 .foot button { padding:4px 10px; } .foot input { width:220px; padding:4px 8px; font-size:13px; }
 #ctx { position:fixed; z-index:5; background:var(--bg); border:1px solid var(--line); border-radius:9px; box-shadow:0 8px 28px #0004; padding:5px; min-width:170px; } #ctx button { display:block; width:100%; text-align:left; border:0; padding:5px 10px; font-weight:400; border-radius:5px; background:none; } #ctx button:hover:not(:disabled), #ctx button:focus-visible { background:var(--accent); color:var(--accent-text); outline:none; } #ctx hr { border:0; border-top:1px solid var(--line); margin:4px 6px; }
@@ -165,6 +168,7 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
         <select id="sort" aria-label="Sort files"><option value="time">Newest</option><option value="name">Name</option><option value="size">Largest</option></select>
         <span class="toggle"><button class="icon" data-view="icons" aria-label="Icons" title="Icons"><svg class="i"><use href="#grid-i"/></svg></button><button class="icon" data-view="list" aria-label="List" title="List"><svg class="i"><use href="#list-i"/></svg></button></span>
         <button class="icon" id="reload" aria-label="Refresh" title="Refresh"><svg class="i"><use href="#reload-i"/></svg></button></div>
+      <div id="cols" hidden role="row"><button data-sort="name">Name</button><button data-sort="size">Size</button><button data-sort="time">Modified</button></div>
       <div id="entries" tabindex="0" role="listbox" aria-multiselectable="true" aria-label="Files"></div>
       <div class="foot" id="foot"></div>
     </section>
@@ -256,8 +260,8 @@ function draw() {
   $("#transfers").replaceChildren(...s.transfers.map((f) => row(f.incoming ? "down" : "up", f.name,
     f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the phone, ${size(f.done)} of ${size(f.size)}` : "Waiting for the phone"), el("progress", { max: f.size || 1, value: f.done }))
       : f.state === "active" ? el("div", {}, text(`${f.incoming ? "Receiving" : "Sending"}, ${size(f.done)} of ${size(f.size)}`), el("progress", { max: f.size || 1, value: f.done }))
-      : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}, ${size(f.size)}`) : text("Failed: " + f.why, "sub bad"),
-    f.path && f.state === "done" ? el("button", { textContent: "Show in Finder", onclick: () => send("show", { id: f.id }) }) : null)));
+      : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}, ${size(f.size)}${f.note ? ". " + f.note : ""}`) : f.why === "cancelled" ? text("Cancelled") : text("Failed: " + f.why, "sub bad"),
+    f.path && f.state === "done" ? el("button", { textContent: "Show in Finder", onclick: () => send("show", { id: f.id }) }) : f.canCancel ? el("button", { textContent: "Cancel", onclick: () => send("cancel", { id: f.id }) }) : null)));
   if (!s.transfers.length) $("#transfers").append(el("div", { className: "empty", textContent: "Files you send or receive appear here." }));
 
   drawBrowse();
@@ -291,7 +295,7 @@ function drawBrowse() {
   on.replaceChildren(...s.others.map((d) => el("option", { value: d.id, textContent: d.name })));
   if (b.on && !s.others.some((d) => d.id === b.on)) { b.on = ""; b.entries = []; b.places = []; }
   on.value = b.on; on.hidden = s.others.length < 2;
-  if (!b.view) { b.view = s.view; $("#sort").value = s.sort; }
+  if (!b.view) { b.view = s.view; $("#sort").value = s.sort; b.reverse = s.reverse; }
   if (tab === "browse" && !b.on) s.others.length ? go(s.others[0].id, "") : drawEntries();
   $("#places").hidden = tab !== "browse" || !b.places.length;
   // The phone needs a moment to fetch what was added; then show it.
@@ -302,33 +306,52 @@ function drawBrowse() {
   drawFoot();
 }
 
+const folders = new Map(), FRESH_MS = 10000;
+const folderKey = () => JSON.stringify([b.on, b.path, b.find, $("#sort").value, !!b.reverse]);
+function remember() {
+  const k = folderKey(); folders.delete(k);
+  folders.set(k, { at: Date.now(), entries: b.entries, total: b.total });
+  if (folders.size > 40) folders.delete(folders.keys().next().value);
+}
+
 function go(on, path, find = "") {
   Object.assign(b, { on, path, find, entries: [], total: 0, picked: new Set(), cursor: -1, error: null, busy: true });
   if ($("#find").value.trim() !== find) $("#find").value = find;
   foot = foot?.undo || foot?.bad ? foot : null; queue.length = 0;
-  load(0); drawEntries(); draw(); $("#entries").scrollTop = 0;
+  // Show a folder that was open before at once, and only ask the phone if that was a while ago.
+  const old = folders.get(folderKey());
+  if (old) Object.assign(b, { entries: old.entries, total: old.total, busy: false });
+  if (old && Date.now() - old.at < FRESH_MS) b.req = ""; else load(0, !!old);
+  drawEntries(); draw(); $("#entries").scrollTop = 0;
 }
 
 async function load(from, quiet) {
   b.busy = true;
-  const q = ask("list", { path: b.path, find: b.find, sort: $("#sort").value, from });
+  const q = ask("list", { path: b.path, find: b.find, sort: $("#sort").value, reverse: !!b.reverse, from });
   b.req = q.req;
   const a = await q;
   if (b.req !== q.req) return; // another folder was opened in the meantime
   const names = quiet && new Set([...b.picked].map((i) => b.entries[i].name)), top = $("#entries").scrollTop;
   b.busy = false; b.error = a.error ?? null;
+  // Nothing new: leave everything as it is.
+  const same = quiet && !a.error && a.total === b.total && JSON.stringify(a.entries) === JSON.stringify(b.entries.slice(0, a.entries.length));
+  if (same) { b.places = a.places; b.trash = a.trash ?? 0; remember(); return drawFoot(); }
   if (!a.error) {
     b.entries = from ? [...b.entries, ...a.entries] : a.entries;
     b.total = a.total; b.places = a.places; b.trash = a.trash ?? 0;
     if (names) b.picked = new Set(b.entries.flatMap((e, i) => names.has(e.name) ? [i] : []));
-  } else { b.entries = []; b.picked.clear(); }
+    remember();
+  } else { b.entries = []; b.picked.clear(); folders.clear(); }
   drawEntries(from); draw();
   if (quiet) $("#entries").scrollTop = top;
 }
-const refresh = () => { if (b.on) load(0, true); };
+/** Also forgets the other folders, because a change can affect several. */
+const refresh = () => { folders.clear(); if (b.on) load(0, true); };
 
 const when = (t) => { const d = new Date(t), y = d.getFullYear() === new Date().getFullYear();
   return d.toLocaleDateString(undefined, y ? { day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" }); };
+
+const whenExactly = (t) => t ? when(t) + ", " + new Date(t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "";
 
 function drawEntries(from = 0) {
   const parts = b.path ? b.path.split("/") : [], crumbs = [];
@@ -338,6 +361,11 @@ function drawEntries(from = 0) {
   $("#places").replaceChildren(...b.places.map(([n, p]) => el("button", { textContent: n, className: p === b.path ? "here" : "", onclick: () => go(b.on, p) })));
   for (const x of all("[data-view]")) x.setAttribute("aria-pressed", x.dataset.view === b.view);
   for (const x of ["#upload", "#mkdir", "#find", "#reload", "#sort"]) $(x).disabled = !b.on || (!!b.error && x !== "#reload");
+  $("#cols").hidden = b.view !== "list" || !b.on || !!b.error; $("#sort").hidden = b.view === "list";
+  for (const x of all("[data-sort]")) {
+    const now = x.dataset.sort === $("#sort").value, up = (x.dataset.sort === "name") !== !!b.reverse;
+    now ? x.setAttribute("aria-sort", up ? "ascending" : "descending") : x.removeAttribute("aria-sort");
+  }
   const list = $("#entries"), empty = (...k) => list.replaceChildren(el("div", { className: "empty" }, ...k));
   list.className = b.view ?? "icons";
   if (!b.on) empty("Add your phone on the Devices page first.");
@@ -348,6 +376,7 @@ function drawEntries(from = 0) {
     if (!from) list.replaceChildren();
     list.append(...b.entries.slice(from).map((e, k) => tile(e, from + k)));
   }
+  $("#cols").style.paddingRight = 32 + list.offsetWidth - list.clientWidth + "px";
   drawPicked(); pictures();
 }
 
@@ -355,7 +384,7 @@ function tile(e, i) {
   const t = type(e), p = pic(t), slash = e.name.lastIndexOf("/");
   const x = el("div", { className: e.dir ? "entry folder" : "entry", title: e.name, onclick: (ev) => pick(i, ev), ondblclick: () => open(i), oncontextmenu: (ev) => context(i, ev) },
     el("span", { className: "pic" }, p), el("span", { className: "name", textContent: e.name.slice(slash + 1) }),
-    el("span", { className: "sub", textContent: e.dir ? "" : size(e.size) }), el("span", { className: "sub when", textContent: e.dir ? "" : when(e.time) }));
+    el("span", { className: "sub", textContent: e.dir ? "–" : size(e.size) }), el("span", { className: "sub when", textContent: whenExactly(e.time) }));
   if (slash > 0 && b.view === "list") x.querySelector(".name").append(el("span", { className: "dim", style: "font-weight:400", textContent: "  in " + e.name.slice(0, slash) }));
   x.setAttribute("role", "option");
   if (held?.op === "move" && held.on === b.on && held.paths.includes(full(e))) x.classList.add("moving");
@@ -441,7 +470,7 @@ function drawFoot() {
   if (held && held.on === b.on && !n) return f.replaceChildren(say(`${held.op === "move" ? "Move" : "Copy"} ${held.paths.length === 1 ? `“${base(held.paths[0])}”` : count(held.paths.length)} to this folder?`), btn("Cancel", () => { held = null; drawEntries(); }),
     btn(held.op === "move" ? "Move Here" : "Copy Here", paste, "main", { disabled: !!b.find }));
   if (n) return f.replaceChildren(say(n === 1 ? (files[0] ? size(files[0].size) + ", " + when(files[0].time) : base(sel[0].name)) : `${count(n)} selected` + (files.length ? `, ${size(files.reduce((x, e) => x + e.size, 0))}` : "")),
-    btn("Download", download, "main", { disabled: files.length !== n, title: files.length !== n ? "Folders cannot be downloaded yet" : "" }), btn("Rename", rename, "", { disabled: n > 1 }), btn("Copy", () => hold("copy")), btn("Move", () => hold("move")), btn("Delete", askDelete, "bad"));
+    btn("Download", download, "main"), btn("Rename", rename, "", { disabled: n > 1 }), btn("Copy", () => hold("copy")), btn("Move", () => hold("move")), btn("Delete", askDelete, "bad"));
   const busy = s.transfers.filter((x) => x.state === "active" || x.state === "waiting").length;
   f.replaceChildren(say(b.busy ? "Loading…" : b.find ? `${count(b.total)} found` : count(b.total)));
   if (busy) f.append(btn(`${count(busy, "file")} on the way`, () => { tab = "files"; draw(); }, "quiet"));
@@ -457,9 +486,9 @@ async function change(op, args, working, done) {
   drawFoot(); refresh();
 }
 function download() {
-  const f = chosen().filter((e) => !e.dir); if (!f.length) return;
-  send("fetch", { on: b.on, files: f.map((e) => ({ path: full(e), size: e.size })) });
-  foot = { text: `Downloading ${f.length === 1 ? `“${base(f[0].name)}”` : count(f.length, "file")} to ${base(s.dir)}` }; drawFoot();
+  const f = chosen(); if (!f.length) return;
+  send("fetch", { on: b.on, files: f.map((e) => ({ path: full(e), dir: e.dir, size: e.size, time: e.time })) });
+  foot = { text: `Downloading ${f.length === 1 ? `“${base(f[0].name)}”` : count(f.length)} to ${base(s.dir)}` }; drawFoot();
 }
 function askDelete() { if (b.picked.size) { foot = { ask: "delete" }; drawFoot(); } }
 function remove() { const paths = chosen().map(full); b.picked.clear(); change("delete", { paths }, "Deleting…", (a) => ({ text: `${count(a.done)} deleted. The phone keeps ${a.done === 1 ? "it" : "them"} in its trash for a week.` })); }
@@ -484,7 +513,7 @@ function context(i, ev) {
   const n = b.picked.size, sel = chosen(), m = $("#ctx");
   const item = (t, act, off) => el("button", { textContent: t, disabled: !!off, role: "menuitem", onclick: () => { hideMenu(); act(); } });
   const pasteItem = item(held?.op === "move" ? "Move Here" : "Paste", paste, !held || held.on !== b.on || b.find);
-  m.replaceChildren(...(n ? [item("Open", () => open([...b.picked][0]), n > 1), item("Download", download, sel.some((e) => e.dir)), el("hr"), item("Rename…", rename, n > 1), item("Copy", () => hold("copy")), item("Move", () => hold("move")), pasteItem, el("hr"), item("Delete", askDelete)]
+  m.replaceChildren(...(n ? [item("Open", () => open([...b.picked][0]), n > 1), item("Download", download), el("hr"), item("Rename…", rename, n > 1), item("Copy", () => hold("copy")), item("Move", () => hold("move")), pasteItem, el("hr"), item("Delete", askDelete)]
     : [item("New Folder…", makeFolder, b.find), item("Add Files…", () => $("#upload").click(), b.find), pasteItem, item("Refresh", refresh)]));
   m.hidden = false; m.style.left = Math.min(ev.clientX, innerWidth - m.offsetWidth - 6) + "px"; m.style.top = Math.min(ev.clientY, innerHeight - m.offsetHeight - 6) + "px";
 }
@@ -533,11 +562,14 @@ addEventListener("keydown", (e) => {
 let typing;
 $("#find").oninput = () => { clearTimeout(typing); typing = setTimeout(() => { const q = $("#find").value.trim(); if (q !== b.find) go(b.on, b.path, q); }, 350); };
 $("#find").onkeydown = (e) => { if (e.key === "Escape") { $("#find").value = ""; $("#find").oninput(); } };
-const saveView = () => send("view", { view: b.view, sort: $("#sort").value });
+const saveView = () => send("view", { view: b.view, sort: $("#sort").value, reverse: !!b.reverse });
 for (const x of all("[data-view]")) x.onclick = () => { b.view = x.dataset.view; saveView(); drawEntries(); };
-$("#sort").onchange = () => { saveView(); go(b.on, b.path, b.find); };
+for (const x of all("[data-sort]")) x.onclick = () => {
+  b.reverse = $("#sort").value === x.dataset.sort && !b.reverse; $("#sort").value = x.dataset.sort; saveView(); go(b.on, b.path, b.find);
+};
+$("#sort").onchange = () => { b.reverse = false; saveView(); go(b.on, b.path, b.find); };
 $("#upload").onclick = () => send("upload", { to: b.on, dir: b.path });
-$("#mkdir").onclick = makeFolder; $("#reload").onclick = () => b.error ? go(b.on, b.path, b.find) : refresh();
+$("#mkdir").onclick = makeFolder; $("#reload").onclick = () => b.error ? (folders.clear(), go)(b.on, b.path, b.find) : refresh();
 $("#on").onchange = () => { b.places = []; held = null; go($("#on").value, ""); };
 
 function tick() {

@@ -90,6 +90,8 @@ class TitipApp : Application() {
     }
 
     private fun transferChanged(t: Transfer) {
+        // Of the many parts of a folder, only the newest is worth showing.
+        if (t.bundle) transfers = transfers.filter { it.id == t.id || !(it.bundle && it.name == t.name && it.finished) }
         transfers = if (transfers.any { it.id == t.id }) transfers.map { if (it.id == t.id) t else it }
             else (listOf(t) + transfers).take(30)
         browse?.transferChanged(t)

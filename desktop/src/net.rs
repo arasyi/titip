@@ -4,6 +4,7 @@ use crate::{
     config::{Config, Device, Key32, random_hex},
     crypto::{self, Plain},
     files::{Gone, Http, Outgoing},
+    folder::{self, Job},
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -50,7 +51,11 @@ pub enum Cmd {
     /// Ask a phone about its files. Answered with `Event::Answer`.
     Ask { on: String, req: String, ask: Value },
     /// Get a file from another device.
-    Fetch { on: String, path: String, size: u64 },
+    Fetch { on: String, path: String, size: u64, time: u64 },
+    /// Get a folder with everything in it.
+    FetchFolder { on: String, path: String },
+    /// Stop getting a folder or a large file.
+    Cancel(String),
     /// Where received files go.
     ReceiveIn(PathBuf),
     /// Rename this device.
@@ -60,6 +65,8 @@ pub enum Cmd {
     /// From the client's own transfer tasks.
     Uploaded { ok: Option<(Outgoing, Vec<String>, Option<String>)> },
     Downloaded { message: String, done: bool },
+    BundleProgress { file: String, bytes: u64 },
+    Unpacked { file: String, got: Result<Vec<usize>, String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +87,9 @@ pub struct Transfer {
     pub done: u64,
     pub state: Progress,
     pub path: Option<PathBuf>,
+    /// Something to know about a finished transfer.
+    pub note: String,
+    pub can_cancel: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -134,6 +144,7 @@ pub struct Client {
     asking: HashMap<String, (String, u64)>, // open questions: the device, and when to give up
     /// Files asked for: the device, the state, and when it last gave news.
     fetching: HashMap<String, (String, Transfer, u64)>,
+    jobs: Vec<Job>,
     dir: PathBuf,
     cmds: Option<UnboundedReceiver<Cmd>>,
     own: WeakUnboundedSender<Cmd>,
@@ -157,6 +168,7 @@ impl Client {
             active: 0,
             asking: HashMap::new(),
             fetching: HashMap::new(),
+            jobs: vec![],
             dir,
             cmds: Some(rx),
             own: tx.downgrade(),
@@ -253,14 +265,128 @@ impl Client {
             self.asking.remove(&req);
             // Must not be carried out much later, when nobody expects it any more.
             self.outbox.remove(&format!("ask-{req}"));
-            (self.emit)(Event::Answer { req, answer: json!({"error": SILENT}) });
+            self.answered(req, json!({"error": SILENT}));
         }
+        for i in 0..self.jobs.len() {
+            for file in self.jobs[i].silent(now, FETCH_MS) {
+                self.outbox.remove(&format!("fetch-{file}"));
+                self.batch_failed(&file, SILENT, 1);
+            }
+        }
+        self.continue_jobs();
         for (_, t, news) in self.fetching.values_mut() {
             if t.state == Progress::Waiting && now.saturating_sub(*news) > FETCH_MS {
                 t.state = Progress::Failed(SILENT.into());
                 (self.emit)(Event::Transfer(t.clone()));
             }
         }
+    }
+
+    fn ask(&mut self, on: &str, req: String, ask: Value) {
+        self.asking.insert(req.clone(), (on.to_owned(), now_ms() + ANSWER_MS));
+        self.queue_live(format!("ask-{req}"), on, &Plain::Ask { req, ts: now_ms(), ask });
+    }
+
+    fn answered(&mut self, req: String, answer: Value) {
+        let Some(i) = self.jobs.iter().position(|j| j.listing.as_ref() == Some(&req)) else {
+            return (self.emit)(Event::Answer { req, answer });
+        };
+        match self.jobs[i].list(&answer) {
+            Ok(Some(from)) => self.list_folder(i, from),
+            Ok(None) => self.continue_jobs(),
+            Err(e) => self.end_job(i, Err(format!("{e:#}"))),
+        }
+    }
+
+    fn list_folder(&mut self, i: usize, from: u64) {
+        let req = random_hex::<16>();
+        let j = &mut self.jobs[i];
+        j.listing = Some(req.clone());
+        let (on, ask) = (j.on.clone(), json!({"what": "tree", "path": j.base, "from": from}));
+        self.ask(&on, req, ask);
+    }
+
+    fn start_job(&mut self, job: Result<Job>, name: &str) -> bool {
+        match job {
+            Ok(j) => {
+                self.jobs.push(j);
+                self.show_job(self.jobs.len() - 1, Progress::Waiting, None, "");
+                true
+            }
+            Err(e) => {
+                (self.emit)(Event::Transfer(Transfer { id: random_hex::<16>(), name: name.into(), incoming: true,
+                    size: 0, done: 0, state: Progress::Failed(format!("{e:#}")), path: None,
+                    note: String::new(), can_cancel: false }));
+                false
+            }
+        }
+    }
+
+    fn show_job(&self, i: usize, state: Progress, path: Option<PathBuf>, note: &str) {
+        let j = &self.jobs[i];
+        let can_cancel = matches!(state, Progress::Waiting | Progress::Active);
+        let done = if state == Progress::Done { j.size() } else { j.done() };
+        (self.emit)(Event::Transfer(Transfer { id: j.id.clone(), name: j.name.clone(), incoming: true,
+            size: j.size(), done, state, path, note: note.into(), can_cancel }));
+    }
+
+    fn end_job(&mut self, i: usize, r: Result<(PathBuf, usize), String>) {
+        match r {
+            Ok((path, 0)) => self.show_job(i, Progress::Done, Some(path), ""),
+            Ok((path, n)) => {
+                let note = format!("{n} {} changed or gone meanwhile", if n == 1 { "file was" } else { "files were" });
+                self.show_job(i, Progress::Done, Some(path), &note);
+            }
+            Err(why) => self.show_job(i, Progress::Failed(why), None, ""),
+        }
+        self.jobs.remove(i); // also deletes what is unfinished
+    }
+
+    fn batch_failed(&mut self, file: &str, why: &str, weight: u32) {
+        let Some(i) = self.jobs.iter().position(|j| j.has(file)) else { return };
+        eprintln!("a batch will be tried again: {why}");
+        if let Err(e) = self.jobs[i].failed(file, why, weight, now_ms()) {
+            self.end_job(i, Err(format!("{e:#}")));
+        }
+    }
+
+    /// Asks for the next batches, and finishes what is complete.
+    fn continue_jobs(&mut self) {
+        let mut i = 0;
+        while i < self.jobs.len() {
+            while let Some((file, items)) = self.jobs[i].next(now_ms(), random_hex::<16>) {
+                let (on, path) = (self.jobs[i].on.clone(), self.jobs[i].base.clone());
+                self.queue_live(format!("fetch-{file}"), &on, &Plain::Fetch { file, path, items: Some(items) });
+            }
+            if self.jobs[i].is_complete() {
+                let r = self.jobs[i].finish().map_err(|e| format!("{e:#}"));
+                self.end_job(i, r);
+            } else {
+                if self.jobs[i].listing.is_none() {
+                    self.show_job(i, Progress::Active, None, "");
+                }
+                i += 1;
+            }
+        }
+    }
+
+    fn receive_bundle(&mut self, from: &str, file: String, size: u64, key: Key32) {
+        let (Some(own), Ok(http)) = (self.own.upgrade(), Http::new(&self.cfg)) else { return };
+        let job = self.jobs.iter_mut().find(|j| j.on == from && j.has(&file));
+        let Some((part, to)) = job.and_then(|j| j.arrived(&file)) else {
+            // Cancelled, or from before a restart.
+            tokio::spawn(async move { http.drop_file(&file).await });
+            return;
+        };
+        self.active += 1;
+        tokio::spawn(async move {
+            let progress = |bytes| drop(own.send(Cmd::BundleProgress { file: file.clone(), bytes }));
+            let got = http.download_to(&part, &file, &key, size, progress).await
+                .and_then(|()| folder::unpack(&part, &to)).map_err(|e| format!("{e:#}"));
+            let _ = std::fs::remove_file(part);
+            let _ = own.send(Cmd::Unpacked { file: file.clone(), got });
+            http.drop_file(&file).await;
+        });
     }
 
     fn queue_roster(&mut self) {
@@ -295,23 +421,57 @@ impl Client {
             }
             Cmd::SendFile { path, to, dir } => self.send_file(path, to, dir),
             Cmd::Ask { on, req, ask } => {
-                self.asking.insert(req.clone(), (on.clone(), now_ms() + ANSWER_MS));
-                self.queue_live(format!("ask-{req}"), &on, &Plain::Ask { req, ts: now_ms(), ask });
+                self.ask(&on, req, ask);
             }
-            Cmd::Fetch { on, path, size } => {
+            Cmd::FetchFolder { on, path } => {
+                let job = Job::folder(random_hex::<16>(), on, path.clone(), self.dir.clone());
+                if self.start_job(job, &path) {
+                    self.list_folder(self.jobs.len() - 1, 0);
+                }
+            }
+            Cmd::Cancel(id) => {
+                if let Some(i) = self.jobs.iter().position(|j| j.id == id) {
+                    self.end_job(i, Err("cancelled".into()));
+                }
+            }
+            Cmd::BundleProgress { file, bytes } => {
+                if let Some(i) = self.jobs.iter().position(|j| j.has(&file)) {
+                    self.jobs[i].downloaded(&file, bytes);
+                    self.show_job(i, Progress::Active, None, "");
+                }
+            }
+            Cmd::Unpacked { file, got } => {
+                self.active -= 1;
+                match got {
+                    Ok(got) => {
+                        if let Some(j) = self.jobs.iter_mut().find(|j| j.has(&file)) {
+                            j.unpacked(&file, &got);
+                        }
+                    }
+                    Err(why) => self.batch_failed(&file, &why, 1),
+                }
+                self.continue_jobs();
+            }
+            Cmd::Fetch { on, path, size, time } if size >= folder::batch_size() => {
+                let job = Job::large_file(random_hex::<16>(), on, path.clone(), size, time, self.dir.clone());
+                if self.start_job(job, &path) {
+                    self.continue_jobs();
+                }
+            }
+            Cmd::Fetch { on, path, size, time: _ } => {
                 let file = random_hex::<16>();
                 let name = path.rsplit('/').next().unwrap_or_default().to_owned();
                 let t = Transfer { id: file.clone(), name, incoming: true, size, done: 0,
-                    state: Progress::Waiting, path: None };
+                    state: Progress::Waiting, path: None, note: String::new(), can_cancel: false };
                 (self.emit)(Event::Transfer(t.clone()));
                 self.fetching.insert(file.clone(), (on.clone(), t, now_ms()));
-                self.queue_live(format!("fetch-{file}"), &on, &Plain::Fetch { file, path });
+                self.queue_live(format!("fetch-{file}"), &on, &Plain::Fetch { file, path, items: None });
             }
             Cmd::Uploaded { ok } => {
                 self.active -= 1;
                 if let Some((f, to, dir)) = ok {
                     let slot = format!("file-{}", &f.id[..27]);
-                    let p = Plain::File { file: f.id, name: f.name, size: f.size, key: f.key, dir };
+                    let p = Plain::File { file: f.id, name: f.name, size: f.size, key: f.key, dir, bundle: false };
                     self.queue_message(slot, FILE_TTL_S, &p, Some(&to));
                 }
             }
@@ -453,7 +613,8 @@ impl Client {
             .filter(|d| to.as_ref().is_none_or(|t| t == d)).collect();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let failed = |why: String| Transfer { id: random_hex::<16>(), name: name.clone(), incoming: false,
-            size: 0, done: 0, state: Progress::Failed(why), path: Some(path.clone()) };
+            size: 0, done: 0, state: Progress::Failed(why), path: Some(path.clone()),
+            note: String::new(), can_cancel: false };
         if to.is_empty() {
             return (self.emit)(Event::Transfer(failed("there is no other device".into())));
         }
@@ -463,7 +624,8 @@ impl Client {
         };
         let Some(own) = self.own.upgrade() else { return };
         let report = self.transfer(Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
-            size: f.size, done: 0, state: Progress::Active, path: Some(f.path.clone()) });
+            size: f.size, done: 0, state: Progress::Active, path: Some(f.path.clone()),
+            note: String::new(), can_cancel: false });
         self.active += 1;
         tokio::spawn(async move {
             let r = http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok(n))).await;
@@ -480,7 +642,7 @@ impl Client {
         let (Some(own), Ok(http)) = (self.own.upgrade(), Http::new(&self.cfg)) else { return };
         self.fetching.remove(&file);
         let report = self.transfer(Transfer { id: file.clone(), name: name.clone(), incoming: true,
-            size, done: 0, state: Progress::Active, path: None });
+            size, done: 0, state: Progress::Active, path: None, note: String::new(), can_cancel: false });
         let (dir, message) = (self.dir.clone(), message.to_owned());
         self.active += 1;
         tokio::spawn(async move {
@@ -553,7 +715,8 @@ impl Client {
                     (self.emit)(Event::Clip { id: id.into(), ts, text });
                 }
             }
-            Plain::File { file, name, size, key, dir: _ } => self.receive_file(id, file, name, size, key),
+            Plain::File { file, size, key, bundle: true, .. } => self.receive_bundle(from, file, size, key),
+            Plain::File { file, name, size, key, .. } => self.receive_file(id, file, name, size, key),
             Plain::Roster { v, devices } => {
                 // A roster without this device means it was removed; the relay reports that.
                 if v <= self.cfg.version || !devices.iter().any(|d| d.id == self.cfg.device) {
@@ -573,7 +736,7 @@ impl Client {
                 let Some(open) = self.asking.get_mut(&req).filter(|a| a.0 == from) else { return };
                 if done {
                     self.asking.remove(&req);
-                    (self.emit)(Event::Answer { req, answer });
+                    self.answered(req, answer);
                 } else {
                     open.1 = now_ms() + ANSWER_MS;
                 }
@@ -584,11 +747,16 @@ impl Client {
                         *news = now_ms();
                         (t.done, t.state) = (done.min(t.size), Progress::Waiting);
                         (self.emit)(Event::Transfer(t.clone()));
+                    } else if let Some(i) = self.jobs.iter().position(|j| j.on == from && j.has(&file)) {
+                        self.jobs[i].uploaded(&file, done, now_ms());
+                        self.show_job(i, Progress::Active, None, "");
                     }
                 }
             }
             Plain::Refused { file, error } => {
-                if self.fetching.get(&file).is_some_and(|f| f.0 == from) {
+                if self.jobs.iter().any(|j| j.on == from && j.has(&file)) {
+                    self.batch_failed(&file, &error, 5);
+                } else if self.fetching.get(&file).is_some_and(|f| f.0 == from) {
                     let (_, mut t, _) = self.fetching.remove(&file).unwrap();
                     t.state = Progress::Failed(error);
                     (self.emit)(Event::Transfer(t));

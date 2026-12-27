@@ -60,8 +60,9 @@ enum Do {
     PickFiles { to: Option<String> },
     Target { to: Option<String> },
     Ask { on: String, req: String, ask: Value },
-    View { view: String, sort: String },
+    View { view: String, sort: String, reverse: bool },
     Fetch { on: String, files: Vec<Wanted> },
+    Cancel { id: String },
     Upload { to: String, dir: String },
     /// Files dropped on the window go to this phone folder.
     DropInto { at: Option<(String, String)> },
@@ -76,7 +77,9 @@ enum Do {
 #[derive(Deserialize)]
 struct Wanted {
     path: String,
+    dir: bool,
     size: u64,
+    time: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -150,6 +153,7 @@ pub fn run() -> Result<()> {
         last_text: String::new(),
         copied: None,
     };
+    crate::folder::clean(&app.settings.receive_dir);
     let has_config = config::dir()?.join("config.json").exists();
     if has_config {
         app.ready = true;
@@ -390,15 +394,18 @@ impl App {
             }
             // The page shows these by itself, so there is nothing to update.
             Do::Ask { on, req, ask } => return self.command(Cmd::Ask { on, req, ask }),
-            Do::View { view, sort } => {
-                (self.settings.view, self.settings.sort) = (view, sort);
+            Do::View { view, sort, reverse } => {
+                (self.settings.view, self.settings.sort, self.settings.reverse) = (view, sort, reverse);
                 self.save_settings();
             }
             Do::Fetch { on, files } => {
                 for f in files {
-                    self.command(Cmd::Fetch { on: on.clone(), path: f.path, size: f.size });
+                    let on = on.clone();
+                    self.command(if f.dir { Cmd::FetchFolder { on, path: f.path } }
+                        else { Cmd::Fetch { on, path: f.path, size: f.size, time: f.time } });
                 }
             }
+            Do::Cancel { id } => self.command(Cmd::Cancel(id)),
             Do::DropInto { at } => {
                 self.drop_into = at;
                 return;
@@ -549,7 +556,7 @@ impl App {
             "id": t.id, "name": t.name, "incoming": t.incoming, "size": t.size, "done": t.done,
             "state": match &t.state { Progress::Waiting => "waiting", Progress::Active => "active", Progress::Done => "done", _ => "failed" },
             "why": if let Progress::Failed(w) = &t.state { w } else { "" },
-            "path": t.path.is_some(),
+            "path": t.path.is_some(), "note": t.note, "canCancel": t.can_cancel,
         })).collect();
         json!({
             "ready": self.ready,
@@ -566,6 +573,7 @@ impl App {
             "target": self.target,
             "view": self.settings.view,
             "sort": self.settings.sort,
+            "reverse": self.settings.reverse,
             "autoSend": self.settings.auto_send,
             "login": autostart::is_on(),
             "dir": self.settings.receive_dir,

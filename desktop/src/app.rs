@@ -1,8 +1,8 @@
 //! Menu bar app: watches the clipboard and shows the connection state.
 use crate::{
     clipboard::Clipboard,
-    config::{self, Config},
-    net::{Client, Event, MAX_TEXT, now_ms},
+    config::{self, Config, Device},
+    net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, now_ms},
 };
 use anyhow::{Context, Result};
 use softbuffer::{Context as SoftContext, Surface};
@@ -22,7 +22,7 @@ use tao::{
 };
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
-    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
 };
 
 const POLL: Duration = Duration::from_millis(400);
@@ -33,14 +33,7 @@ enum Ui {
 }
 
 pub fn run(cfg: Config) -> Result<()> {
-    fs::create_dir_all(config::dir()?)?;
-    // Two copies with one device id would keep disconnecting each other.
-    let lock = fs::File::create(config::dir()?.join("lock"))?;
-    if lock.try_lock().is_err() {
-        eprintln!("Titip is already running");
-        return Ok(());
-    }
-
+    let lock = config::lock()?;
     let mut events = EventLoopBuilder::<Ui>::with_user_event().build();
     events.set_activation_policy(ActivationPolicy::Accessory);
     let _awake = prevent_app_nap();
@@ -52,9 +45,9 @@ pub fn run(cfg: Config) -> Result<()> {
 
     let last_seen = fs::read_to_string(config::dir()?.join("last-seen")).ok();
     let proxy = events.create_proxy();
-    let client = Client::new(cfg.clone(), last_seen, move |e| {
+    let client = Client::new(cfg, last_seen, move |e| {
         let _ = proxy.send_event(Ui::Net(e));
-    })?;
+    });
     let (send, recv) = tokio::sync::mpsc::unbounded_channel();
     std::thread::Builder::new().name("net".into()).spawn(move || {
         tokio::runtime::Builder::new_current_thread()
@@ -67,7 +60,8 @@ pub fn run(cfg: Config) -> Result<()> {
     let status = MenuItem::new("Starting…", false, None);
     let send_now = MenuItem::new("Send Clipboard Now", true, None);
     let pause = CheckMenuItem::new("Pause Automatic Sync", true, false, None);
-    let pair = MenuItem::new("Show Pairing Code…", true, None);
+    let pair = MenuItem::new("Add Device…", true, None);
+    let devices = Submenu::new("Remove Device", false);
     let quit = MenuItem::new("Quit Titip", true, None);
     let menu = Menu::with_items(&[
         &status,
@@ -75,6 +69,7 @@ pub fn run(cfg: Config) -> Result<()> {
         &send_now,
         &pause,
         &pair,
+        &devices,
         &PredefinedMenuItem::separator(),
         &quit,
     ])?;
@@ -82,6 +77,7 @@ pub fn run(cfg: Config) -> Result<()> {
     let mut tray: Option<TrayIcon> = None;
     let mut menu = Some(menu);
     let mut qr: Option<QrWindow> = None;
+    let mut peers: Vec<(MenuItem, Device)> = Vec::new();
     let mut clip = Clipboard::new();
     let mut last_local = 0u64;
     let mut last_text = String::new();
@@ -100,6 +96,24 @@ pub fn run(cfg: Config) -> Result<()> {
                     .map_err(|e| eprintln!("no menu bar icon: {e}"))
                     .ok();
             }
+            TaoEvent::UserEvent(Ui::Net(Event::Peers(list))) => {
+                for (item, _) in peers.drain(..) {
+                    let _ = devices.remove(&item);
+                }
+                devices.set_enabled(!list.is_empty());
+                for d in list {
+                    let item = MenuItem::new(format!("{}…", d.name), true, None);
+                    let _ = devices.append(&item);
+                    peers.push((item, d));
+                }
+            }
+            TaoEvent::UserEvent(Ui::Net(Event::Invite(code))) => {
+                match QrWindow::open(target, &code) {
+                    Ok(w) => qr = Some(w),
+                    Err(e) => eprintln!("cannot show the pairing code: {e:#}"),
+                }
+            }
+            TaoEvent::UserEvent(Ui::Net(Event::Idle)) => {}
             TaoEvent::UserEvent(Ui::Net(e)) => {
                 let (text, on) = match e {
                     Event::Connecting => ("Connecting…".to_owned(), false),
@@ -108,7 +122,12 @@ pub fn run(cfg: Config) -> Result<()> {
                         eprintln!("offline: {why}");
                         ("Offline, retrying…".to_owned(), false)
                     }
-                    Event::Rejected => ("Refused by relay: pair again".to_owned(), false),
+                    Event::Rejected => ("Not in a group any more: pair again".to_owned(), false),
+                    Event::Joined(name) => {
+                        qr = None;
+                        (format!("Connected, added {name}"), true)
+                    }
+                    Event::Peers(_) | Event::Invite(_) | Event::Idle => unreachable!("handled above"),
                     Event::Sent => ("Connected, clipboard sent".to_owned(), true),
                     Event::Clip { id, ts, text } => {
                         if let Err(e) = config::write_private("last-seen", id.as_bytes()) {
@@ -136,16 +155,22 @@ pub fn run(cfg: Config) -> Result<()> {
                     if let Some(t) = clip.text().filter(|t| t.len() <= MAX_TEXT) {
                         last_local = now_ms();
                         last_text = t.clone();
-                        let _ = send.send(t);
+                        let _ = send.send(Cmd::Clip(t));
                     }
                 } else if e.id == *pair.id() {
-                    match QrWindow::open(target, &cfg.pairing()) {
-                        Ok(w) => qr = Some(w),
-                        Err(e) => eprintln!("cannot show the pairing code: {e:#}"),
-                    }
+                    let _ = send.send(Cmd::Invite);
+                } else if let Some((_, d)) = peers.iter().find(|(i, _)| *i.id() == e.id)
+                    && confirm_removal(&d.name)
+                {
+                    let _ = send.send(Cmd::Remove(d.id.clone()));
                 }
             }
-            TaoEvent::WindowEvent { event: WindowEvent::CloseRequested, .. } => qr = None,
+            TaoEvent::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                qr = None;
+                let _ = send.send(Cmd::CancelInvite);
+            }
+            // The invite has expired.
+            _ if qr.as_ref().is_some_and(|w| w.opened.elapsed().as_secs() >= INVITE_TTL_S) => qr = None,
             TaoEvent::RedrawRequested(_) => {
                 if let Some(Err(e)) = qr.as_mut().map(QrWindow::draw) {
                     eprintln!("cannot draw the pairing code: {e:#}");
@@ -164,7 +189,7 @@ pub fn run(cfg: Config) -> Result<()> {
                 {
                     if t.len() <= MAX_TEXT {
                         last_text = t.clone();
-                        let _ = send.send(t);
+                        let _ = send.send(Cmd::Clip(t));
                     } else {
                         status.set_text("Connected, last copy was too large");
                     }
@@ -173,6 +198,21 @@ pub fn run(cfg: Config) -> Result<()> {
         }
         *flow = ControlFlow::WaitUntil(next_poll);
     })
+}
+
+fn confirm_removal(name: &str) -> bool {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication};
+    use objc2_foundation::{MainThreadMarker, NSString};
+    let mtm = MainThreadMarker::new().expect("menu events arrive on the main thread");
+    #[allow(deprecated)] // the replacement does not bring a menu bar app forward
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(&format!("Remove “{name}” from your devices?")));
+    alert.setInformativeText(&NSString::from_str(
+        "It stops syncing at once. To use it again, add it again."));
+    alert.addButtonWithTitle(&NSString::from_str("Remove"));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.runModal() == NSAlertFirstButtonReturn
 }
 
 /// Without this, macOS slows down timers of apps that have no visible window.
@@ -211,6 +251,7 @@ struct QrWindow {
     window: Rc<Window>,
     surface: Surface<Rc<Window>, Rc<Window>>,
     code: qrcode::QrCode,
+    opened: Instant,
 }
 
 impl QrWindow {
@@ -229,7 +270,7 @@ impl QrWindow {
         let ctx = SoftContext::new(window.clone()).map_err(err)?;
         let surface = Surface::new(&ctx, window.clone()).map_err(err)?;
         window.request_redraw();
-        Ok(QrWindow { window, surface, code: qrcode::QrCode::new(data)? })
+        Ok(QrWindow { window, surface, code: qrcode::QrCode::new(data)?, opened: Instant::now() })
     }
 
     fn draw(&mut self) -> Result<()> {

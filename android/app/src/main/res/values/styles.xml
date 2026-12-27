@@ -1,0 +1,7 @@
+<resources>
+    <style name="App" parent="@android:style/Theme.DeviceDefault.DayNight" />
+    <style name="Invisible" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
+</resources>

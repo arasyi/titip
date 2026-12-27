@@ -1,10 +1,14 @@
 {
-  "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-  "room": "8e88eb8ebfafb2d9299c3d4d62530bde",
-  "token": "a25276a9fcd5c45d81439746c252c03cc67af4cd4f6c789c148884e1ea270706",
-  "id": "0123456789abcdef0123456789abcdef",
-  "from": "00112233aabbccdd",
+  "private_a": "2MRdmfZ7c0Neoh1zSU3WIIxUFFfrvHHJdeE8bbE5FE4",
+  "public_a": "kPln_wbLqxaf6Et8u5zs35eKnlF1Ha6pxZIGpEEGGT0",
+  "private_b": "QIJfLSK20zQsNqkYPajsarASM7AftruFveMdJ3Jl0Us",
+  "public_b": "HJlh_RsyBtPeuntWqtA70sRii9jzBxGmjTOl920NMXU",
+  "pair_key": "5SJtf-6xq11bMIj1YMzWTUO7GguhJzPkACwZfan5r9k",
+  "invite": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "invite_token": "97dd76c7c21475cf6470e12da009dfdddacee80a4f4c624e95f2a2114fd24b8b",
+  "invite_key": "0-Z5GGNlq2pknCY8rfv0mr-4JCSlMCT7XFvQXMpq9MU",
   "nonce": "0102030405060708090a0b0c",
+  "aad": "v2|0123456789abcdef0123456789abcdef|00112233aabbccdd|ffeeddcc44332211",
   "plain": "{\"kind\":\"clip\",\"ts\":1767000000000,\"text\":\"halo dunia 👋\\nbaris 2\"}",
-  "body": "AQIDBAUGBwgJCgsMzF5io4xWHhGbYQ5ABudWKfX+l9w5BIowkXQHC+uholVnl3b3TaG0N/qmK0OQU39rTu0EHA21pdXv+Ex/qErafai3jbdKxrxck6sxCnWeCWlazTBq"
+  "sealed": "AQIDBAUGBwgJCgsMDbvACr81v4F365GLB265fiMPivWqi1+W8J8orfrqe6Ksaz8z+8JroezZL9AYWncRbabpHovn2r0e+B58ct/Tg/v453M8IDEbfY1swj65c5IRe/2i"
 }

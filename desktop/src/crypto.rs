@@ -1,68 +1,84 @@
-//! Key derivation and message sealing. PROTOCOL.md describes the format.
+//! Message sealing. PROTOCOL.md describes the format.
+use crate::config::{Config, Device, Key32};
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
 };
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use std::collections::BTreeMap;
+use x25519_dalek::{PublicKey, StaticSecret};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Plain {
     Clip { ts: u64, text: String },
+    Roster { v: u64, devices: Vec<Device> },
+    Join {
+        name: String,
+        #[serde(rename = "pub")]
+        public: Key32,
+    },
 }
 
-pub struct Keys {
-    pub room: String,
-    pub token: String,
-    enc: Aes256Gcm,
+pub fn kdf(secret: &Key32, info: &str) -> Key32 {
+    let mut out = [0; 32];
+    Hkdf::<Sha256>::new(None, &secret.0).expand(info.as_bytes(), &mut out).unwrap();
+    Key32(out)
 }
 
-impl Keys {
-    pub fn derive(secret: &[u8; 32]) -> Self {
-        let hk = Hkdf::<Sha256>::new(None, secret);
-        let (mut room, mut auth, mut enc) = ([0u8; 16], [0u8; 32], [0u8; 32]);
-        hk.expand(b"titip/v1/room", &mut room).unwrap();
-        hk.expand(b"titip/v1/auth", &mut auth).unwrap();
-        hk.expand(b"titip/v1/enc", &mut enc).unwrap();
-        Keys {
-            room: hex::encode(room),
-            token: hex::encode(auth),
-            enc: Aes256Gcm::new_from_slice(&enc).unwrap(),
-        }
-    }
+pub fn pair_key(private: &Key32, public: &Key32) -> Key32 {
+    let dh = StaticSecret::from(private.0).diffie_hellman(&PublicKey::from(public.0));
+    kdf(&Key32(dh.to_bytes()), "titip/v2/pair")
+}
 
-    pub fn seal(&self, id: &str, from: &str, p: &Plain) -> String {
-        let mut nonce = [0u8; 12];
-        getrandom::fill(&mut nonce).expect("system random generator");
-        self.seal_with(nonce, id, from, &serde_json::to_vec(p).unwrap())
-    }
+fn seal_with(nonce: [u8; 12], key: &Key32, aad: &str, msg: &[u8]) -> String {
+    let ct = Aes256Gcm::new_from_slice(&key.0)
+        .unwrap()
+        .encrypt(&Nonce::from(nonce), Payload { msg, aad: aad.as_bytes() })
+        .expect("encryption cannot fail for short messages");
+    STANDARD.encode([&nonce[..], &ct].concat())
+}
 
-    fn seal_with(&self, nonce: [u8; 12], id: &str, from: &str, msg: &[u8]) -> String {
-        let aad = format!("v1|{id}|{from}");
-        let ct = self
-            .enc
-            .encrypt(&Nonce::from(nonce), Payload { msg, aad: aad.as_bytes() })
-            .expect("encryption cannot fail for short messages");
-        STANDARD.encode([&nonce[..], &ct].concat())
-    }
+pub fn seal(key: &Key32, aad: &str, msg: &[u8]) -> String {
+    let mut nonce = [0u8; 12];
+    getrandom::fill(&mut nonce).expect("system random generator");
+    seal_with(nonce, key, aad, msg)
+}
 
-    pub fn open(&self, id: &str, from: &str, body: &str) -> Result<Plain> {
-        let raw = STANDARD.decode(body)?;
-        if raw.len() < 28 {
-            bail!("message too short");
-        }
-        let nonce: [u8; 12] = raw[..12].try_into()?;
-        let aad = format!("v1|{id}|{from}");
-        let pt = self
-            .enc
-            .decrypt(&Nonce::from(nonce), Payload { msg: &raw[12..], aad: aad.as_bytes() })
-            .map_err(|_| anyhow!("message does not decrypt with this group's key"))?;
-        Ok(serde_json::from_slice(&pt)?)
+pub fn open(key: &Key32, aad: &str, sealed: &str) -> Result<Vec<u8>> {
+    let raw = STANDARD.decode(sealed)?;
+    if raw.len() < 28 {
+        bail!("message too short");
     }
+    let nonce: [u8; 12] = raw[..12].try_into()?;
+    Aes256Gcm::new_from_slice(&key.0)
+        .unwrap()
+        .decrypt(&Nonce::from(nonce), Payload { msg: &raw[12..], aad: aad.as_bytes() })
+        .map_err(|_| anyhow!("message does not decrypt"))
+}
+
+/// Returns the body and one wrapped key for each other member.
+pub fn seal_message(cfg: &Config, id: &str, p: &Plain) -> (String, BTreeMap<String, String>) {
+    let me = &cfg.device;
+    let content = Key32::random();
+    let body = seal(&content, &format!("v2|{id}|{me}"), &serde_json::to_vec(p).unwrap());
+    let wrap = |d: &Device| {
+        let key = pair_key(&cfg.private, &d.public);
+        seal(&key, &format!("v2|{id}|{me}|{}", d.id), &content.0)
+    };
+    (body, cfg.peers().map(|d| (d.id.clone(), wrap(d))).collect())
+}
+
+pub fn open_message(cfg: &Config, id: &str, from: &str, body: &str, key: &str) -> Result<Plain> {
+    let sender = cfg.peers().find(|d| d.id == from).context("the sender is not in this group")?;
+    let pair = pair_key(&cfg.private, &sender.public);
+    let content = open(&pair, &format!("v2|{id}|{from}|{}", cfg.device), key)?;
+    let content = Key32(content.try_into().ok().context("bad content key")?);
+    Ok(serde_json::from_slice(&open(&content, &format!("v2|{id}|{from}"), body)?)?)
 }
 
 #[cfg(test)]
@@ -70,14 +86,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trip_and_tamper() {
-        let k = Keys::derive(&[7; 32]);
+    fn only_members_can_read_and_write() {
+        let mut a = Config::new("https://x", "k", "A").unwrap();
+        let mut b = Config::from_pairing(&a.pairing(&Key32::random()), "B").unwrap();
+        a.devices.push(b.devices[0].clone());
         let p = Plain::Clip { ts: 5, text: "héllo 👋".into() };
-        let b = k.seal("id", "dev", &p);
-        assert_eq!(k.open("id", "dev", &b).unwrap(), p);
-        assert!(k.open("other", "dev", &b).is_err());
-        assert!(k.open("id", "other", &b).is_err());
-        assert!(Keys::derive(&[8; 32]).open("id", "dev", &b).is_err());
+        let (body, keys) = seal_message(&a, "id", &p);
+        assert_eq!(keys.len(), 1);
+        let k = &keys[&b.device];
+        assert_eq!(open_message(&b, "id", &a.device, &body, k).unwrap(), p);
+        assert!(open_message(&b, "other", &a.device, &body, k).is_err());
+        // After B drops A from its roster, A's messages are refused.
+        b.devices.retain(|d| d.id != a.device);
+        assert!(open_message(&b, "id", &a.device, &body, k).is_err());
     }
 
     /// The Android app checks the same file, so both sides must agree.
@@ -86,12 +107,15 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(include_str!("../../test-vectors.json")).unwrap();
         let s = |k: &str| v[k].as_str().unwrap().to_owned();
-        let secret: [u8; 32] = hex::decode(s("secret")).unwrap().try_into().unwrap();
-        let k = Keys::derive(&secret);
-        assert_eq!(k.room, s("room"));
-        assert_eq!(k.token, s("token"));
+        let k = |n: &str| Key32::parse(&s(n)).unwrap();
+        assert_eq!(k("private_a").public(), k("public_a"));
+        assert_eq!(pair_key(&k("private_a"), &k("public_b")), k("pair_key"));
+        assert_eq!(pair_key(&k("private_b"), &k("public_a")), k("pair_key"));
+        assert_eq!(hex::encode(kdf(&k("invite"), "titip/v2/invite-token").0), s("invite_token"));
+        assert_eq!(kdf(&k("invite"), "titip/v2/invite-key"), k("invite_key"));
         let nonce: [u8; 12] = hex::decode(s("nonce")).unwrap().try_into().unwrap();
-        assert_eq!(k.seal_with(nonce, &s("id"), &s("from"), s("plain").as_bytes()), s("body"));
-        assert!(k.open(&s("id"), &s("from"), &s("body")).is_ok());
+        let plain = s("plain");
+        assert_eq!(seal_with(nonce, &k("pair_key"), &s("aad"), plain.as_bytes()), s("sealed"));
+        assert_eq!(open(&k("pair_key"), &s("aad"), &s("sealed")).unwrap(), plain.as_bytes());
     }
 }

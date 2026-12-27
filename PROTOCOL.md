@@ -1,51 +1,68 @@
-# Titip protocol, version 1
+# Titip protocol, version 2
 
-A *group* is a set of devices that share one random 32-byte secret.
-The relay forwards encrypted messages between the devices of a group and cannot read them.
+A *group* is a set of devices that sync with each other, listed in a *roster* that every member keeps.
+Each device has its own X25519 key pair and its own relay token.
+The relay forwards encrypted messages between members and cannot read them.
 
-## Keys
+## Cryptography
 
-HKDF-SHA256 with the group secret as input key, an empty salt, and these `info` strings:
-
-| info | length | use |
-|---|---|---|
-| `titip/v1/room` | 16 | room id, lowercase hex |
-| `titip/v1/auth` | 32 | room token, lowercase hex |
-| `titip/v1/enc` | 32 | AES-256-GCM key |
-
-Pairing string (shown as a QR code): `titip://pair?relay=<url-encoded https URL>&key=<relay key>&secret=<base64url, no padding>`.
-Anyone who has it can read the group's messages.
+- Keys, tokens and invites are 32 random bytes. Public keys, private keys and invites are written as base64url without padding, tokens as lowercase hex.
+- Device ids are 16 and room ids 32 random lowercase hex characters.
+- `KDF(secret, info)` is HKDF-SHA256 with an empty salt and 32 bytes of output.
+- `SEAL(key, aad, text)` is base64 of `nonce (12) || AES-256-GCM ciphertext and tag`, with a random nonce.
+- The pair key of two devices is `KDF(X25519(own private, other public), "titip/v2/pair")`.
 
 ## Connecting
 
-`GET /v1/rooms/<room>/ws?device=<device id>` as a WebSocket upgrade, with headers:
+`GET /v1/rooms/<room>/ws?device=<device id>` as a WebSocket upgrade, with `Authorization: Bearer <device token>`, and:
 
-- `X-Relay-Key`: admission key for the whole relay (the `RELAY_KEY` Worker secret).
-- `Authorization: Bearer <room token>`: the first connection to a room fixes its token.
+- `X-Relay-Key: <RELAY_KEY Worker secret>` to create the room. The connecting device becomes its first member.
+- `X-Invite: <invite token>` to register as a new device. An invite works for one device.
 
-A device id is 16 lowercase hex characters, random per installation.
+Unknown devices get status 401.
 A new connection replaces an older one from the same device.
 Clients keep the connection alive with WebSocket protocol pings.
+The text frame `ping` is answered with `pong`, for clients that need to check the connection at once.
+A close frame means the connection is over: do not wait for TCP to end.
+Close code 4001 means the device was removed.
 
 ## Frames (JSON text)
 
-Client to relay:
+Client to relay. Each has a random `id` (32 hex) and is answered with `{"t":"ack","id":...}` or `{"t":"err","id":...,"code":...}`:
 
-`{"t":"msg","id":"<32 hex>","slot":"clip","ttl":3600,"body":"<base64>"}`
+| Frame | Meaning |
+|---|---|
+| `{"t":"msg","body":...,"keys":{<device>:<key>},"slot":...,"ttl":<s>}` | Deliver `body` to the devices in `keys`. With `slot`, also store it for `ttl` seconds, replacing the stored message in that slot. Without `slot`, only devices connected now get it. |
+| `{"t":"invite","hash":<SHA-256 of the invite token, hex>,"ttl":<s>}` | Allow one new device. Replaces the previous invite and forgets devices that were never approved. |
+| `{"t":"approve","device":...}` | Make a registered device a member. |
+| `{"t":"remove","device":...}` | Disconnect and forget a device, and delete what it stored. |
 
-- `slot` (optional): the relay stores the message until `ttl` seconds pass. A newer message replaces the stored one in the same slot.
-- Without `slot` the message is only forwarded to devices that are connected now.
+A device that is not approved yet can only send messages without a slot.
 
-Relay to client:
+Relay to client: `{"t":"msg","id":...,"from":<device>,"body":...,"key":<this device's entry in keys>}`, live and again on connect for stored messages.
+Clients drop ids they have already seen.
 
-- `{"t":"ack","id":"..."}`: accepted. Clients resend a slot message until it is acknowledged.
-- `{"t":"msg","id":"...","from":"<device id>","body":"..."}`: sent live, and again on connect for stored messages the device has not sent itself. Clients drop ids they have already seen.
-- `{"t":"err","id":"...","code":"..."}`: rejected, do not resend.
+## Messages
 
-## Body
+The sender picks a random content key for each message:
 
-base64 (standard, padded) of `nonce (12) || AES-256-GCM ciphertext and tag`.
-Additional data is the ASCII string `v1|<id>|<sender device id>`.
-The plaintext is JSON: `{"kind":"clip","ts":<unix ms>,"text":"..."}`.
-Receivers drop clips older than one hour, and unknown kinds.
-Clipboard text is limited to 256 KiB of UTF-8.
+- `body = SEAL(content key, "v2|<id>|<from>", JSON)`
+- `keys[<to>] = SEAL(pair key, "v2|<id>|<from>|<to>", content key)`
+
+Receivers ignore senders that are not in their roster. The JSON is one of:
+
+- `{"kind":"clip","ts":<unix ms>,"text":...}`, slot `clip`, one hour. Receivers drop older clips. Text is limited to 256 KiB of UTF-8.
+- `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...}]}`, slot `roster-<sender>`, 90 days. Receivers adopt it if `v` is higher than their own.
+
+## Pairing
+
+1. A member makes an invite and registers `hex(KDF(invite, "titip/v2/invite-token"))` with the relay.
+2. It shows `titip://pair?relay=<URL>&room=...&device=<own id>&pub=<own public key>&invite=...` as a QR code, valid for five minutes.
+3. The new device connects with the invite token. Until it gets a roster it repeats this message to the member: `keys = {<member>: "join"}`, `body = SEAL(KDF(invite, "titip/v2/invite-key"), "v2|<id>|<from>", {"kind":"join","name":...,"pub":...})`.
+4. The member approves it and sends everyone a roster that includes it.
+
+## Removing a device
+
+A member sends `remove` to the relay, and everyone else a roster without the device.
+The relay stops serving the device at once, and members stop encrypting for it when they get the roster.
+Any member can do this, so remove a lost device before someone else can use it.

@@ -2,7 +2,7 @@
 import { describe, test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ const PORT = 8791, KEY = "test-key";
 const hex = (n) => randomBytes(n).toString("hex");
 const state = mkdtempSync(join(tmpdir(), "titip-relay-"));
 let proc;
+const open = [];
 
 before(async () => {
   proc = spawn("npx", ["wrangler", "dev", "--port", PORT, "--var", `RELAY_KEY:${KEY}`,
@@ -22,14 +23,20 @@ before(async () => {
   }
   throw new Error("relay did not start");
 });
-after(() => { process.kill(-proc.pid); rmSync(state, { recursive: true, force: true }); });
+after(() => { for (const w of open) w.terminate(); process.kill(-proc.pid); rmSync(state, { recursive: true, force: true }); });
 
-function connect(room, token, device = hex(8), key = KEY) {
+const sha = (t) => createHash("sha256").update(t).digest("hex");
+
+function connect(room, { device = hex(8), token = hex(32), key, invite } = {}) {
+  const headers = { Authorization: `Bearer ${token}` };
+  if (key) headers["X-Relay-Key"] = key;
+  if (invite) headers["X-Invite"] = invite;
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/v1/rooms/${room}/ws?device=${device}`,
-    { closeTimeout: 200, headers: { "X-Relay-Key": key, Authorization: `Bearer ${token}` } });
+    { closeTimeout: 200, headers });
+  open.push(ws);
   const inbox = [], waiters = [];
   ws.on("message", (d) => {
-    const m = JSON.parse(d); const w = waiters.shift(); w ? w(m) : inbox.push(m);
+    const m = d == "pong" ? "pong" : JSON.parse(d); const w = waiters.shift(); w ? w(m) : inbox.push(m);
   });
   const next = (ms = 3000) => inbox.length ? Promise.resolve(inbox.shift())
     : new Promise((res, rej) => {
@@ -38,61 +45,113 @@ function connect(room, token, device = hex(8), key = KEY) {
         waiters.push(w);
       });
   return new Promise((res, rej) => {
-    ws.on("open", () => res({ ws, next, device, send: (o) => ws.send(JSON.stringify(o)) }));
+    ws.on("open", () => res({ ws, next, device, token,
+      closed: new Promise((r) => ws.on("close", r)),
+      // Sends a frame and waits for the answer to it.
+      ask: async (o) => { const id = o.id ?? hex(16); ws.send(JSON.stringify({ id, ...o }));
+        const a = await next(); assert.equal(a.id, id); return a.code ?? a.t; } }));
     ws.on("unexpected-response", (_, r) => rej(new Error(String(r.statusCode))));
     ws.on("error", rej);
   });
 }
 
+/** A room with its creator and one approved member. */
+async function pair() {
+  const room = hex(16), a = await connect(room, { key: KEY });
+  const b = await add(room, a);
+  return { room, a, b };
+}
+async function add(room, a) {
+  const invite = hex(32);
+  assert.equal(await a.ask({ t: "invite", hash: sha(invite), ttl: 60 }), "ack");
+  const b = await connect(room, { invite });
+  assert.equal(await a.ask({ t: "approve", device: b.device }), "ack");
+  return b;
+}
+const quiet = (c) => assert.rejects(c.next(300), /timeout/);
+
 // Every test uses its own room, so they can run side by side.
 describe("relay", { concurrency: true }, () => {
-test("rejects a wrong relay key and a wrong room token", async () => {
-  const room = hex(16), token = hex(32);
-  await assert.rejects(connect(room, token, undefined, "nope"), /401/);
-  const a = await connect(room, token);
-  await assert.rejects(connect(room, hex(32)), /401/);
-  a.ws.close();
+test("only the relay key creates rooms; only known devices connect", async () => {
+  const room = hex(16);
+  await assert.rejects(connect(room), /401/);
+  await assert.rejects(connect(room, { key: "nope" }), /401/);
+  const a = await connect(room, { key: KEY });
+  await assert.rejects(connect(room), /401/);
+  await assert.rejects(connect(room, { key: KEY }), /401/);
+  await assert.rejects(connect(room, { device: a.device }), /401/);
+  await connect(room, { device: a.device, token: a.token });
 });
 
-test("forwards to peers, acks the sender, does not echo", async () => {
-  const room = hex(16), token = hex(32), id = hex(16);
-  const a = await connect(room, token), b = await connect(room, token);
-  a.send({ t: "msg", id, body: "x" });
-  assert.deepEqual(await b.next(), { t: "msg", id, from: a.device, body: "x" });
-  assert.deepEqual(await a.next(), { t: "ack", id });
-  await assert.rejects(a.next(300), /timeout/);
-  a.ws.close(); b.ws.close();
+test("an invite works once, and expires", async () => {
+  const room = hex(16), a = await connect(room, { key: KEY }), invite = hex(32);
+  await a.ask({ t: "invite", hash: sha(invite), ttl: 60 });
+  await assert.rejects(connect(room, { invite: hex(32) }), /401/);
+  const b = await connect(room, { invite });
+  await assert.rejects(connect(room, { invite }), /401/);
+  // The same device may retry if it missed the first answer.
+  await connect(room, { invite, device: b.device, token: b.token });
+  await a.ask({ t: "invite", hash: sha(invite), ttl: 1 });
+  await new Promise((r) => setTimeout(r, 1200));
+  await assert.rejects(connect(room, { invite }), /401/);
 });
 
-test("replays only the newest stored message to a device that was offline", async () => {
-  const room = hex(16), token = hex(32), id = hex(16);
-  const a = await connect(room, token);
-  a.send({ t: "msg", id: hex(16), slot: "clip", ttl: 60, body: "old" }); await a.next();
-  a.send({ t: "msg", id, slot: "clip", ttl: 60, body: "new" }); await a.next();
-  a.send({ t: "msg", id: hex(16), body: "not stored" }); await a.next();
-  const b = await connect(room, token);
-  assert.equal((await b.next()).body, "new");
-  await assert.rejects(b.next(300), /timeout/);
-  a.ws.close(); b.ws.close();
+test("an unapproved device cannot store, invite, approve or remove", async () => {
+  const room = hex(16), a = await connect(room, { key: KEY }), invite = hex(32);
+  await a.ask({ t: "invite", hash: sha(invite), ttl: 60 });
+  const b = await connect(room, { invite });
+  for (const f of [{ t: "msg", slot: "clip", ttl: 9, body: "x", keys: {} }, { t: "approve", device: b.device },
+    { t: "invite", hash: sha("x"), ttl: 9 }, { t: "remove", device: a.device }])
+    assert.equal(await b.ask(f), "not_approved");
+  assert.equal(await b.ask({ t: "msg", body: "hi", keys: { [a.device]: "join" } }), "ack");
+  assert.equal((await a.next()).key, "join");
+  // A new invite forgets it.
+  await a.ask({ t: "invite", hash: sha(hex(32)), ttl: 60 });
+  assert.equal(await b.closed, 4001);
+});
+
+test("delivers only to the addressed devices, each with its own key", async () => {
+  const { room, a, b } = await pair(), c = await add(room, a);
+  const id = hex(16);
+  assert.equal(await a.ask({ t: "msg", id, body: "x", keys: { [b.device]: "kb" } }), "ack");
+  assert.deepEqual(await b.next(), { t: "msg", id, from: a.device, body: "x", key: "kb" });
+  await Promise.all([quiet(a), quiet(b), quiet(c)]);
+});
+
+test("replays the newest stored message, only to addressed devices", async () => {
+  const { room, a, b } = await pair(), c = await add(room, a);
+  b.ws.close(); c.ws.close();
+  for (const body of ["old", "new"])
+    await a.ask({ t: "msg", slot: "clip", ttl: 60, body, keys: { [b.device]: "k" } });
+  await a.ask({ t: "msg", body: "not stored", keys: { [b.device]: "k" } });
+  const b2 = await connect(room, b), c2 = await connect(room, c);
+  assert.equal((await b2.next()).body, "new");
+  await Promise.all([quiet(b2), quiet(c2)]);
 });
 
 test("expired messages are not replayed", async () => {
-  const room = hex(16), token = hex(32);
-  const a = await connect(room, token);
-  a.send({ t: "msg", id: hex(16), slot: "clip", ttl: 1, body: "x" }); await a.next();
+  const { room, a, b } = await pair();
+  b.ws.close();
+  await a.ask({ t: "msg", slot: "clip", ttl: 1, body: "x", keys: { [b.device]: "k" } });
   await new Promise((r) => setTimeout(r, 1300));
-  const b = await connect(room, token);
-  await assert.rejects(b.next(300), /timeout/);
-  a.ws.close(); b.ws.close();
+  await quiet(await connect(room, b));
 });
 
-test("a reconnect replaces the old connection; protocol pings are answered", async () => {
-  const room = hex(16), token = hex(32), device = hex(8);
-  const a = await connect(room, token, device);
-  const closed = new Promise((r) => a.ws.on("close", r));
-  const a2 = await connect(room, token, device);
-  assert.equal(await closed, 4000);
+test("a removed device is cut off and its stored messages are gone", async () => {
+  const { room, a, b } = await pair(), c = await add(room, a);
+  c.ws.close();
+  await b.ask({ t: "msg", slot: "clip", ttl: 60, body: "x", keys: { [c.device]: "k" } });
+  assert.equal(await a.ask({ t: "remove", device: b.device }), "ack");
+  assert.equal(await b.closed, 4001);
+  await assert.rejects(connect(room, b), /401/);
+  await quiet(await connect(room, c));
+});
+
+test("a reconnect replaces the old connection; both kinds of ping are answered", async () => {
+  const room = hex(16), a = await connect(room, { key: KEY }), a2 = await connect(room, a);
+  assert.equal(await a.closed, 4000);
   await new Promise((r) => { a2.ws.on("pong", r); a2.ws.ping(); });
-  a2.ws.close();
+  a2.ws.send("ping");
+  assert.equal(await a2.next(), "pong");
 });
 });

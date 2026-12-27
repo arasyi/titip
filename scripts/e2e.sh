@@ -16,17 +16,23 @@ expect() { # name, seconds, command
 got() { grep -qx -- "$1" $tmp/b.out; }
 
 relay; up
-export A=$tmp/a B=$tmp/b
+export A=$tmp/a B=$tmp/b C=$tmp/c
+pair() { # inviting home, new home
+  TITIP_HOME=$1 $bin pair >$tmp/code 2>/dev/null & local p=$!
+  for i in {1..50}; do [[ -s $tmp/code ]] && break; sleep .1; done
+  TITIP_HOME=$2 $bin join <$tmp/code >/dev/null && wait $p && echo "ok    paired" || { echo "FAIL  pairing"; fail=1; }; }
 echo -n k | TITIP_HOME=$A $bin init http://127.0.0.1:$port >/dev/null
-TITIP_HOME=$A $bin pair | tail -1 | TITIP_HOME=$B $bin join >/dev/null
+pair $A $B; pair $B $C   # A learns about C from B
+TITIP_HOME=$B $bin join <$tmp/code 2>/dev/null && { echo "FAIL  second join"; fail=1; }
 TITIP_HOME=$A TITIP_PASTEBOARD=$pb $bin 2>$tmp/a.log & app=$!; pids+=$app
-TITIP_HOME=$B $bin listen >$tmp/b.out 2>$tmp/b.log & pids+=$!
+listen_b() { TITIP_HOME=$B $bin listen >>$tmp/b.out 2>>$tmp/b.log & b_pid=$!; pids+=$b_pid; }
+listen_b
 expect "other device connects" 10 'grep -q connected $tmp/b.log'
 sleep 2
 copy "from mac"
 expect "copy on the Mac reaches the other device" 5 'got "from mac"'
-echo -n "from phone" | TITIP_HOME=$B $bin send
-expect "text from the other device lands on the Mac clipboard" 5 '[[ $(paste) == "from phone" ]]'
+echo -n "from phone" | TITIP_HOME=$C $bin send
+expect "text from a device that joined through another lands on the Mac clipboard" 5 '[[ $(paste) == "from phone" ]]'
 sleep 1
 [[ $(grep -c "from phone" $tmp/b.out) == 1 ]] && echo "ok    received text is not sent back" || { echo "FAIL  echo loop"; fail=1; }
 copy "secret" "p.setStringForType('','org.nspasteboard.ConcealedType');"
@@ -38,6 +44,16 @@ killtree $relay_pid; sleep 2
 copy "copied offline"; sleep 1
 relay; up
 expect "copy made while the relay was down arrives later" 40 'got "copied offline"'
+b_id=$(TITIP_HOME=$B $bin devices | awk '/this device/{print $1}')
+TITIP_HOME=$C $bin remove $b_id
+expect "a removed device is told so and stops" 5 '! kill -0 $b_pid 2>/dev/null'
+TITIP_HOME=$C $bin listen >$tmp/c.out 2>$tmp/c.log & pids+=$!
+expect "remaining device connects" 10 'grep -q connected $tmp/c.log'
+copy "after removal"
+expect "remaining devices still sync" 5 'grep -qx "after removal" $tmp/c.out'
+sleep 1
+got "after removal" && { echo "FAIL  removed device got text"; fail=1; } || echo "ok    removed device gets nothing"
+grep -q $b_id $A/config.json && { echo "FAIL  roster still lists it"; fail=1; } || echo "ok    the other roster dropped it"
 kill -0 $app 2>/dev/null && echo "ok    app is still running" || { echo "FAIL  app died"; fail=1; }
 [[ $(stat -f %Lp $A/config.json) == 600 ]] && echo "ok    config is private" || { echo "FAIL  config mode"; fail=1; }
 (( fail )) && { echo "--- app log"; cat $tmp/a.log; echo "--- device log"; cat $tmp/b.log; }

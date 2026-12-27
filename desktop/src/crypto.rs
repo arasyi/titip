@@ -25,6 +25,25 @@ pub enum Plain {
         /// Sent to this device alone, by hand. It need not be part of the shared clipboard.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         one: bool,
+        /// Marked as private where it was copied, such as a password. Not to be kept.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        secret: bool,
+    },
+    /// A picture for the clipboard. It travels like a file.
+    Image {
+        ts: u64,
+        file: String,
+        size: u64,
+        key: Key32,
+        /// "image/png" or "image/jpeg"
+        format: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        one: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lan: bool,
+        /// It can be fetched from the sender's server now, as with `Offer`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        offer: bool,
     },
     File {
         file: String,
@@ -174,7 +193,7 @@ mod tests {
         let mut a = Config::new("https://x", "k", "A").unwrap();
         let mut b = Config::from_pairing(&a.pairing(&Key32::random()), "B").unwrap();
         a.devices.push(b.devices[0].clone());
-        let p = Plain::Clip { ts: 5, text: "héllo 👋".into(), one: false };
+        let p = Plain::Clip { ts: 5, text: "héllo 👋".into(), one: false, secret: false };
         let (body, keys) = seal_message(&a, "id", &p, None);
         assert_eq!(keys.len(), 1);
         let k = &keys[&b.device];

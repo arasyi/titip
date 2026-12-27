@@ -15,6 +15,7 @@ use std::{
 
 pub const CHUNK: u64 = 1024 * 1024;
 pub const MAX_FILE: u64 = 200 * CHUNK;
+pub const MAX_IMAGE: u64 = 20 * CHUNK;
 const PARALLEL: usize = 3;
 const TRIES: u32 = 9;
 
@@ -278,6 +279,16 @@ pub struct Outgoing {
     pub key: Key32,
     /// A temporary file with parts of others.
     pub bundle: bool,
+    /// It goes to the clipboard, not to a folder.
+    pub image: Option<Picture>,
+}
+
+pub struct Picture {
+    pub ts: u64,
+    pub format: String,
+    pub to: Vec<String>,
+    /// Sent to one device by hand.
+    pub one: bool,
 }
 
 impl Outgoing {
@@ -290,7 +301,7 @@ impl Outgoing {
         if meta.len() > MAX_FILE {
             bail!("{name} is larger than 200 MB");
         }
-        Ok(Outgoing { path, name, size: meta.len(), id: random_hex::<16>(), key: Key32::random(), bundle: false })
+        Ok(Outgoing { path, name, size: meta.len(), id: random_hex::<16>(), key: Key32::random(), bundle: false, image: None })
     }
 }
 

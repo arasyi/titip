@@ -4,7 +4,7 @@ use crate::{
     keys, browse::{self, Shares},
     config::{Config, Device, Key32, Perm, random_hex},
     crypto::{self, Plain},
-    files::{Gone, Http, Outgoing},
+    files::{MAX_IMAGE, Picture, Gone, Http, Outgoing},
     folder::{self, Job},
     lan::{self, Lan},
     near::Near,
@@ -40,6 +40,7 @@ const ANSWER_MS: u64 = 12_000;
 const FETCH_MS: u64 = 45_000;
 /// How long to wait for a device to take a file directly, before it starts and between two parts.
 const OFFER_START: Duration = Duration::from_secs(4);
+const OFFER_START_IMAGE: Duration = Duration::from_millis(1500);
 const OFFER_STALL: Duration = Duration::from_secs(12);
 /// How long a device may take to say how it is connected.
 const CHECK_MS: u64 = 8000;
@@ -89,6 +90,8 @@ pub enum Cmd {
     Clip(String),
     /// To one device, whether or not it is part of the shared clipboard.
     ClipTo { to: String, text: String },
+    /// The same for a picture, to one device or to the shared clipboard.
+    Image { path: PathBuf, format: String, to: Option<String> },
     /// Answered with `Event::Invite`.
     /// `true` for a device of somebody else, which `InviteAs` can still change.
     Invite(bool),
@@ -129,7 +132,8 @@ pub enum Cmd {
     Lan(bool),
     /// From the client's own transfer tasks.
     Offer { file: Arc<Outgoing>, to: Vec<String>, dir: Option<String> },
-    Uploaded { ok: Option<(Arc<Outgoing>, Vec<String>, Option<String>)>, near: bool },
+    /// `to` are the devices that did not take it directly, and `near` whether it was put on the one that is left.
+    Uploaded { file: Arc<Outgoing>, to: Vec<String>, dir: Option<String>, near: bool, ok: bool },
     /// Whether a file that was offered has been fetched.
     Taken { from: String, file: String, ok: bool, bundle: bool },
     /// Whether a device can be reached directly.
@@ -176,7 +180,11 @@ pub enum Event {
     Offline(String),
     /// The relay does not know this device. Retrying soon will not help.
     Rejected,
-    Clip { id: String, ts: u64, text: String },
+    Clip { id: String, ts: u64, from: String, text: String, secret: bool },
+    /// Without `id`, the relay has not told about it yet.
+    Image { id: String, ts: u64, from: String, path: PathBuf, format: String },
+    /// A clip that was already here has this id on the relay.
+    Seen(String),
     Sent,
     /// The relay has accepted everything.
     Idle,
@@ -270,8 +278,13 @@ pub struct Client {
     saving: HashMap<String, Turn>,
     /// The addresses the others know, and since when.
     published: Option<(Vec<String>, u64)>,
-    /// The text that is being sent, and when it was copied.
-    clip: Option<(u64, String)>,
+    /// What is being sent to the shared clipboard.
+    clip: Option<Plain>,
+    /// The picture that was copied last, unless a text came after it, and the one that the relay keeps.
+    newest: Option<String>,
+    kept: Option<String>,
+    /// Pictures that wait for a connection.
+    unsent: Vec<Arc<Outgoing>>,
     /// The roster that was sent last.
     telling: String,
     /// How each device is connected, and since when it has not answered a check.
@@ -322,6 +335,9 @@ impl Client {
             published: None,
             routes: HashMap::new(),
             clip: None,
+            newest: None,
+            kept: None,
+            unsent: vec![],
             telling: String::new(),
             near_answer: false,
             offers: Arc::new(Semaphore::new(2)),
@@ -828,19 +844,124 @@ impl Client {
         self.emit_devices();
     }
 
-    fn queue_clip(&mut self, ts: u64, text: String) {
-        let to: Vec<_> = self.cfg.peers().map(|d| d.id.clone())
-            .filter(|d| self.cfg.perm(d).clipboard).collect();
+    fn sharing(&self) -> Vec<String> {
+        self.cfg.peers().map(|d| d.id.clone()).filter(|d| self.cfg.perm(d).clipboard).collect()
+    }
+
+    fn queue_clip(&mut self, p: Plain) {
+        let to = self.sharing();
         if !to.is_empty() {
-            self.queue_message("clip".into(), CLIP_TTL_S, &Plain::Clip { ts, text: text.clone(), one: false }, Some(&to));
-            self.clip = Some((ts, text));
+            self.queue_message("clip".into(), CLIP_TTL_S, &p, Some(&to));
+            self.clip = Some(p);
         }
+    }
+
+    /// Something else was copied, so what came before is not wanted any more.
+    fn new_clip(&mut self, picture: Option<String>) {
+        self.outbox.remove("clip");
+        self.clip = None;
+        self.newest = picture;
+        self.unsent.retain(|f| f.image.as_ref().is_some_and(|p| p.one));
+        if let Some(old) = self.kept.take() { self.forget_file(old) }
+    }
+
+    /// Takes a file off the relay.
+    fn forget_file(&self, file: String) {
+        if let Ok(http) = Http::new(&self.cfg) {
+            tokio::spawn(async move { http.drop_file(&file).await });
+        }
+    }
+
+    fn send_image(&mut self, path: PathBuf, format: String, to: Option<String>) {
+        let one = to.is_some();
+        let to = match to {
+            Some(d) => self.cfg.peers().filter(|p| p.id == d).map(|p| p.id.clone()).collect(),
+            None => self.sharing(),
+        };
+        let f = match Outgoing::new(path) {
+            Ok(f) if !to.is_empty() && f.size <= MAX_IMAGE => f,
+            Ok(_) => return,
+            Err(e) => return eprintln!("cannot send a picture: {e:#}"),
+        };
+        if !one { self.new_clip(Some(f.id.clone())) }
+        let image = Some(Picture { ts: now_ms(), format, to: to.clone(), one });
+        self.deliver(Arc::new(Outgoing { image, ..f }), to, None, false);
+    }
+
+    /// A picture has arrived where the others can get it, so they are told.
+    fn image_sent(&mut self, f: &Outgoing, i: &Picture, near: bool, on_relay: bool) {
+        if !i.one && self.newest.as_ref() != Some(&f.id) {
+            if on_relay { self.forget_file(f.id.clone()) }
+            return;
+        }
+        let p = Plain::Image { ts: i.ts, file: f.id.clone(), size: f.size, key: f.key, format: i.format.clone(),
+            one: i.one, lan: near, offer: false };
+        if i.one {
+            let to = &i.to[0];
+            self.queue_message(format!("one-{}-{}", &self.cfg.device[..13], &to[..13]), CLIP_TTL_S, &p, Some(&i.to));
+        } else {
+            // Also to those that have it, because it replaces the last clip on the relay.
+            if on_relay { self.kept = Some(f.id.clone()) }
+            self.queue_clip(p);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn receive_image(&mut self, id: &str, from: &str, ts: u64, file: String, size: u64, key: Key32, format: String, at: At) {
+        let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(at)) else { return };
+        let ext = if format == "image/jpeg" { "jpg" } else { "png" };
+        let (turn, near, emit, relay) = (self.turn(&file), self.near.clone(), self.emit.clone(), self.announced(at));
+        let (id, from) = (id.to_owned(), from.to_owned());
+        self.active += 1;
+        tokio::spawn(async move {
+            let mut saved = turn.lock().await;
+            let get = async {
+                let http = if at == At::There { near.find(&from).await.context("no way there")? } else { http.clone() };
+                let dir = crate::history::dir()?;
+                let (part, path) = (dir.join(format!("{file}.part")), dir.join(format!("{file}.{ext}")));
+                let got = http.download_to(&part, &file, &key, size, |_| {}).await;
+                if got.is_err() { let _ = std::fs::remove_file(&part); }
+                got?;
+                std::fs::rename(part, &path)?;
+                anyhow::Ok(path)
+            };
+            // The relay has another id for the same picture than the offer had.
+            let seen = if at == At::There { String::new() } else { id.clone() };
+            let mut done = true;
+            if *saved {
+                if !seen.is_empty() { emit(Event::Seen(seen)) }
+            } else {
+                match get.await {
+                    Ok(path) => {
+                        *saved = true;
+                        if cfg!(debug_assertions) {
+                            eprintln!("picture {}", if at == At::Relay { "through the relay" } else { "over the local network" });
+                        }
+                        emit(Event::Image { id: seen, ts, from: from.clone(), path, format });
+                    }
+                    Err(e) => {
+                        // Gone means that there is something newer.
+                        done = e.is::<Gone>();
+                        if !done { eprintln!("cannot get a picture: {e:#}") }
+                    }
+                }
+            }
+            if at == At::There {
+                if !*saved { near.failed(&from) }
+                let _ = own.send(Cmd::Taken { from: from.clone(), file: file.clone(), ok: *saved, bundle: false });
+                done = true;
+            } else if *saved {
+                http.drop_file(&file).await;
+                if let Some(relay) = relay { relay.drop_file(&file).await }
+            }
+            let _ = own.send(Cmd::Downloaded { message: id, done });
+        });
     }
 
     /// A text that has not been sent yet was encrypted for the devices that shared the clipboard before.
     fn renew_clip(&mut self) {
-        if let (Some(_), Some((ts, text))) = (self.outbox.remove("clip"), self.clip.take()) {
-            self.queue_clip(ts, text);
+        if let (Some(_), Some(p)) = (self.outbox.remove("clip"), self.clip.take()) {
+            self.queue_clip(p);
         }
     }
 
@@ -939,8 +1060,12 @@ impl Client {
             }
             Cmd::Offer { file: f, to, dir } => {
                 for d in to {
-                    let p = Plain::Offer { file: f.id.clone(), name: f.name.clone(), size: f.size, key: f.key,
-                        dir: dir.clone() };
+                    let p = match &f.image {
+                        Some(i) => Plain::Image { ts: i.ts, file: f.id.clone(), size: f.size, key: f.key,
+                            format: i.format.clone(), one: i.one, lan: false, offer: true },
+                        None => Plain::Offer { file: f.id.clone(), name: f.name.clone(), size: f.size, key: f.key,
+                            dir: dir.clone() },
+                    };
                     self.queue_live(format!("offer-{}-{d}", f.id), &d, &p);
                 }
             }
@@ -1012,9 +1137,15 @@ impl Client {
                 self.fetching.insert(file.clone(), (on.clone(), t, now_ms()));
                 self.queue_live(format!("fetch-{file}"), &on, &Plain::Fetch { file, path, items: None });
             }
-            Cmd::Uploaded { ok, near } => {
+            Cmd::Uploaded { file: f, to, dir, near, ok } => {
                 self.active -= 1;
-                if let Some((f, to, dir)) = ok.filter(|x| !x.1.is_empty()) {
+                if let Some(i) = &f.image {
+                    if ok {
+                        self.image_sent(&f, i, near, !near && !to.is_empty());
+                    } else if (i.one || self.newest.as_ref() == Some(&f.id)) && now_ms() < i.ts + CLIP_TTL_S * 1000 {
+                        self.unsent.push(f);
+                    }
+                } else if ok && !to.is_empty() {
                     let slot = format!("file-{}", &f.id[..27]);
                     let p = Plain::File { file: f.id.clone(), name: f.name.clone(), size: f.size, key: f.key, dir,
                         bundle: f.bundle, lan: near };
@@ -1029,13 +1160,14 @@ impl Client {
                 }
             }
             Cmd::Clip(text) => {
-                self.outbox.remove("clip");
-                self.queue_clip(now_ms(), text);
+                self.new_clip(None);
+                self.queue_clip(Plain::Clip { ts: now_ms(), text, one: false, secret: false });
             }
+            Cmd::Image { path, format, to } => self.send_image(path, format, to),
             Cmd::ClipTo { to, text } => {
                 if self.cfg.peers().any(|d| d.id == to) {
                     let slot = format!("one-{}-{}", &self.cfg.device[..13], &to[..13]);
-                    self.queue_message(slot, CLIP_TTL_S, &Plain::Clip { ts: now_ms(), text, one: true }, Some(&[to]));
+                    self.queue_message(slot, CLIP_TTL_S, &Plain::Clip { ts: now_ms(), text, one: true, secret: false }, Some(&[to]));
                 }
             }
             Cmd::InviteAs(guest) => {
@@ -1103,6 +1235,10 @@ impl Client {
         (self.emit)(Event::Connected);
         for r in self.routes.values_mut() {
             r.1 = None; // the time without a connection does not count
+        }
+        for f in std::mem::take(&mut self.unsent) {
+            let to = f.image.as_ref().map(|i| i.to.clone()).unwrap_or_default();
+            self.deliver(f, to, None, false);
         }
 
         // The answer comes after all stored messages. A text must wait for that, because one of them
@@ -1187,8 +1323,11 @@ impl Client {
         let near = self.near.clone();
         let offer = self.lan.as_ref()
             .map(|l| (l.offer(f.clone(), &to), self.offers.clone()));
+        // A picture is wanted at once, so it does not wait for files, or long for a device that may be off.
+        let quick = f.image.is_some();
+        let patience = if quick { OFFER_START_IMAGE } else { OFFER_START };
         let nearby = offer.is_some();
-        let show = (!f.bundle).then(|| transfer(self.emit.clone(), Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
+        let show = (!f.bundle && f.image.is_none()).then(|| transfer(self.emit.clone(), Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
             size: f.size, done: 0, state: Progress::Active, path: Some(f.path.clone()),
             note: String::new(), can_cancel: false, direct: None }));
         let (serving, id) = (self.serving.clone(), f.id.clone());
@@ -1205,7 +1344,7 @@ impl Client {
             // First directly, then through the relay for those that did not take it.
             let mut to = to;
             if let Some((offer, turn)) = offer {
-                let _turn = turn.acquire_owned().await;
+                let _turn = if quick { None } else { turn.acquire_owned().await.ok() };
                 let _ = own.send(Cmd::Offer { file: f.clone(), to: to.clone(), dir: dir.clone() });
                 let start = tokio::time::Instant::now().into_std();
                 loop {
@@ -1213,7 +1352,7 @@ impl Client {
                     let taken = offer.taken();
                     let waits = |t: &lan::Taken| t.result.is_none() && match t.last {
                         Some(last) => last.elapsed() < OFFER_STALL,
-                        None => start.elapsed() < OFFER_START,
+                        None => start.elapsed() < patience,
                     };
                     if !taken.values().any(waits) {
                         to.retain(|d| taken.get(d).is_none_or(|t| t.result != Some(true)));
@@ -1243,7 +1382,7 @@ impl Client {
                 let _ = own.send(Cmd::Serve { to: d.clone(), file: f.id.clone(), got: Err(format!("{e:#}")) });
             }
             serving.lock().unwrap().remove(&f.id);
-            let _ = own.send(Cmd::Uploaded { ok: r.is_ok().then_some((f, to, dir)), near: put });
+            let _ = own.send(Cmd::Uploaded { ok: r.is_ok(), file: f, to, dir, near: put });
         });
     }
 
@@ -1373,11 +1512,22 @@ impl Client {
 
     fn on_message(&mut self, id: &str, from: &str, p: Plain) {
         match p {
-            Plain::Clip { ts, text, one } => {
+            Plain::Clip { ts, text, one, secret } => {
                 // Somebody else's device cannot put a text here by itself.
                 let p = self.cfg.perm(from);
                 if (p.clipboard || (one && !p.guest)) && now_ms().saturating_sub(ts) <= CLIP_TTL_S * 1000 {
-                    (self.emit)(Event::Clip { id: id.into(), ts, text });
+                    (self.emit)(Event::Clip { id: id.into(), ts, from: from.into(), text, secret });
+                }
+            }
+            Plain::Image { ts, file, size, key, format, one, lan, offer } => {
+                let p = self.cfg.perm(from);
+                let wanted = (p.clipboard || (one && !p.guest)) && now_ms().saturating_sub(ts) <= CLIP_TTL_S * 1000
+                    && is_file_id(&file) && size <= MAX_IMAGE && ["image/png", "image/jpeg"].contains(&format.as_str());
+                if offer && !(wanted && self.lan.is_some() && self.near.knows(from)) {
+                    self.queue_live(format!("offered-{file}"), from, &Plain::Offered { file, ok: false });
+                } else if wanted {
+                    let at = if offer { At::There } else if lan { At::Here } else { At::Relay };
+                    self.receive_image(id, from, ts, file, size, key, format, at);
                 }
             }
             // What was asked for is always welcome.

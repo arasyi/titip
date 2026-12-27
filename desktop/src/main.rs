@@ -9,6 +9,7 @@ mod files;
 mod folder;
 mod keys;
 mod lan;
+mod history;
 mod near;
 mod net;
 #[cfg(target_os = "macos")]
@@ -36,6 +37,8 @@ Titip: clipboard sync between your own devices
   titip devices                  list the devices in the group
   titip remove <device id>       remove a device from the group
   titip send [<device id>]       send stdin as a clipboard text, to all or to one device
+  titip send-image <path> [<device id>]
+                                 send a PNG or JPEG file to the clipboard
   titip send-file <path> [<device id> [<its folder>]]
                                  send a file
   titip ls <device id> [folder]  list a folder of a device that allows it
@@ -192,6 +195,12 @@ fn main() -> Result<()> {
             }
             drive(c, Some(Cmd::Clip(text)), 30, |e| matches!(e, Event::Sent).then_some(()))
         }
+        ["send-image", path, ref to @ ..] if to.len() <= 1 => {
+            let _lock = config::lock()?;
+            let format = if path.ends_with(".png") { "image/png" } else { "image/jpeg" };
+            let c = Cmd::Image { path: path.into(), format: format.into(), to: to.first().map(|d| d.to_string()) };
+            drive(Config::load()?, Some(c), 60, |e| matches!(e, Event::Sent).then_some(()))
+        }
         ["send-file", path, ref rest @ ..] if rest.len() <= 2 => {
             let _lock = config::lock()?;
             let c = Cmd::SendFile {
@@ -257,6 +266,10 @@ fn main() -> Result<()> {
                 match e {
                     Event::Clip { text, .. } => {
                         println!("{text}");
+                        let _ = std::io::stdout().flush();
+                    }
+                    Event::Image { path, .. } => {
+                        println!("image: {}", path.display());
                         let _ = std::io::stdout().flush();
                     }
                     Event::Transfer(t) if t.state == Progress::Done => {

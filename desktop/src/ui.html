@@ -72,6 +72,10 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
 .drop { display:flex; align-items:center; gap:14px; border:1.5px dashed color-mix(in srgb,var(--dim) 45%,transparent); border-radius:12px; padding:22px 18px; } .drop.over { border-color:var(--accent); background:var(--soft); }
 .drop > div:nth-child(2) { flex:1; min-width:120px; } .drop b { font-weight:600; } .drop select { flex:0 1 210px; min-width:90px; }
 
+/* What was copied */
+.clip { align-items:center; } .clip .what { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.4; } .clip .sub { margin-top:2px; }
+.clip .shot { width:120px; height:76px; border-radius:8px; flex:none; display:grid; place-items:center; color:var(--dim); background:var(--hover); overflow:hidden; box-shadow:inset 0 0 0 1px var(--line); } .clip .shot img { width:100%; height:100%; object-fit:cover; display:block; }
+
 /* Browsing */
 .crumbs { display:flex; align-items:center; min-width:0; flex:1; overflow:hidden; white-space:nowrap; } .crumbs svg { width:12px; height:12px; color:var(--dim); }
 .crumbs button { border:0; background-color:transparent; height:26px; padding:0 6px; border-radius:6px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; flex:0 1 auto; min-width:26px; } .crumbs button:hover { color:var(--text); }
@@ -116,6 +120,8 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
   <symbol id="sync" viewBox="0 0 24 24"><path d="M5.5 8.4h13m-3-3 3 3-3 3M18.5 15.6h-13m3-3-3 3 3 3"/></symbol>
   <symbol id="gear" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/></symbol>
   <symbol id="devices" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="10" rx="1.5"/><path d="M2 19h11"/><rect x="16" y="9" width="6" height="11" rx="1.5" fill="var(--bg)"/></symbol>
+  <symbol id="clipboard" viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1.2"/><path d="M9 12h6M9 16h4"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.6"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5"/></symbol>
   <symbol id="reload-i" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-4.9M19 4v4h-4"/></symbol>
   <symbol id="find-i" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
@@ -165,6 +171,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
 <div id="app" hidden>
   <aside><div class="brand"><div class="logo"><svg class="i"><use href="#sync"/></svg></div>Titip</div>
     <nav><button data-tab="devices"><svg class="i"><use href="#devices"/></svg>Devices</button>
+      <button data-tab="clips"><svg class="i"><use href="#clipboard"/></svg>Clipboard</button>
       <button data-tab="browse"><svg class="i"><use href="#folder"/></svg>Browse</button>
       <div class="places" id="places" hidden></div>
       <button data-tab="files"><svg class="i"><use href="#transfer"/></svg>Files<span class="n" id="moving" hidden></span></button>
@@ -187,6 +194,10 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
         </div>
       </div>
       <div class="page" id="device" hidden></div>
+    </section>
+    <section id="clips-tab" hidden>
+      <div class="head"><div><h1>Clipboard</h1><p>What you copied last, here and on your other devices. Kept only on this computer.</p></div><span class="tools" id="clear"></span></div>
+      <div class="scroll"><div class="card" id="clips"></div></div>
     </section>
     <section id="browse-tab" hidden>
       <div class="head"><div><h1>Browse</h1><p id="route"></p></div>
@@ -219,10 +230,12 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
           <div class="row"><div class="grow"><div class="name">Use the local network</div><div class="sub">Faster with devices that are on the same network</div></div><input type="checkbox" class="switch" data-set="lan" aria-label="Use the local network"></div>
           <div class="row"><div class="grow"><div class="name">Save received files in</div><div class="sub one" id="dir"></div></div><button data-do="pickDir">Change…</button></div></div>
         <h2>Clipboard</h2>
-        <div class="card"><div class="row" id="partRow"><div class="grow"><div class="name">Part of the shared clipboard</div><div class="sub">When off, your devices share no copied text with this computer automatically</div></div>
+        <div class="card"><div class="row" id="partRow"><div class="grow"><div class="name">Part of the shared clipboard</div><div class="sub">When off, your devices do not share what they copy with this computer automatically</div></div>
             <input type="checkbox" class="switch" id="part" aria-label="Part of the shared clipboard"></div>
           <div class="row"><div class="grow"><div class="name">Send what I copy automatically</div><div class="sub">Passwords marked as private are never sent</div></div>
-            <input type="checkbox" class="switch" data-set="autoSend" aria-label="Send what I copy automatically"></div></div>
+            <input type="checkbox" class="switch" data-set="autoSend" aria-label="Send what I copy automatically"></div>
+          <div class="row"><div class="grow"><div class="name">Keep a history</div><div class="sub">The last 20 texts and pictures, only on this computer and without passwords. Turning it off deletes them.</div></div>
+            <input type="checkbox" class="switch" data-set="history" aria-label="Keep a history"></div></div>
         <h2>Shared folders</h2>
         <div class="card" id="shares"></div>
         <h2>Server</h2>
@@ -288,7 +301,7 @@ function devicePage(d) {
   const page = el("div", { className: "scroll", onscroll: scrolled },
     ...card("Shared with it",
       s.me?.guest ? option("Clipboard", s.me.clip ? "What you copy on this computer goes to it, and the other way around" : "This computer is a guest, and the group does not share its clipboard with it", Object.assign(toggle("clipboard", "Clipboard"), { disabled: !s.me.clip }))
-        : option("Part of the shared clipboard", "When off, none of your devices share copied text with it automatically", toggle("clipboard", "Part of the shared clipboard")),
+        : option("Part of the shared clipboard", "When off, none of your devices share what they copy with it automatically", toggle("clipboard", "Part of the shared clipboard")),
       option("Files", "You can send files to each other", toggle("files", "Files"))),
     ...card("What it may do on this computer",
       option("Browse files", !d.browse ? "It cannot see any files here" : s.shares.length ? "It can see the folders you share, which are listed in Settings" : "No folder is shared yet. Add one in Settings.", toggle("browse", "Browse files")),
@@ -322,10 +335,43 @@ function confirmed(key, label, question, act) {
 const clipShared = () => s.me?.clip && s.others.some((d) => d.clipboard);
 /** Asks who gets the clipboard. */
 function clipMenu() {
-  const m = $("#ctx"), at = $("#clip").parentElement.getBoundingClientRect(), to = (t, id, off) => el("button", { textContent: t, disabled: !!off, role: "menuitem", onclick: () => { hideMenu(); send("sendClipboard", id ? { to: id } : {}); } });
-  m.replaceChildren(to("Shared clipboard", null, !clipShared()), el("hr"), ...s.others.map((d) => to("Only " + d.name, d.id)));
-  m.hidden = false; m.style.left = Math.max(6, Math.min(at.left, innerWidth - m.offsetWidth - 6)) + "px"; m.style.top = at.bottom + 5 + "px";
+  menuBelow($("#clip").parentElement, receivers((o) => send("sendClipboard", o)));
+}
+const menuItem = (t, act, off, c = "") => el("button", { textContent: t, className: c, disabled: !!off, role: "menuitem", onclick: () => { hideMenu(); act(); } });
+/** The choices for who gets something. */
+const receivers = (act, before = "") => [menuItem(before ? before + "shared clipboard" : "Shared clipboard", () => act({}), !clipShared()), before ? null : el("hr"), ...s.others.map((d) => menuItem((before || "Only ") + d.name, () => act({ to: d.id })))].filter(Boolean);
+function menuBelow(e, items) {
+  const m = $("#ctx"), at = e.getBoundingClientRect(); m.replaceChildren(...items); m.hidden = false;
+  m.style.left = Math.max(6, Math.min(at.left, innerWidth - m.offsetWidth - 6)) + "px";
+  m.style.top = (at.bottom + 5 + m.offsetHeight > innerHeight ? at.top - 5 - m.offsetHeight : at.bottom + 5) + "px";
   m.querySelector("button:not(:disabled)")?.focus();
+}
+
+// ---- The history of the clipboard
+const shots = new Map(); // small pictures by id, or "" while they are being made
+function small(id, data) { shots.set(id, data); if (tab === "clips") drawClips(); }
+function ago(t) {
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? "just now" : m < 60 ? count(m, "minute") + " ago" : m < 1440 ? count(Math.floor(m / 60), "hour") + " ago" : new Date(t).toLocaleString("en", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+function shot(c) {
+  if (!shots.has(c.id)) { shots.set(c.id, ""); send("small", { id: c.id }); }
+  const data = shots.get(c.id); return el("span", { className: "shot" }, data ? el("img", { src: "data:image/jpeg;base64," + data, alt: "" }) : pic("image"));
+}
+function drawClips() {
+  for (const id of shots.keys()) if (!s.clips.some((c) => c.id === id)) shots.delete(id);
+  $("#clear").replaceChildren(...(s.clips.length ? confirmed("clips", "Clear", "Clear History", () => send("clearClips")) : []));
+  $("#clips").replaceChildren(...s.clips.map((c) => {
+    const more = Object.assign(el("button", { className: "icon", title: "More", onclick: () => !$("#ctx").hidden && $("#ctx").of === c.id ? hideMenu() : ($("#ctx").of = c.id, menuBelow(more, [
+      ...(s.others.length ? [...receivers((o) => send("sendClip", { id: c.id, ...o }), "Send to "), el("hr")] : []), menuItem("Delete", () => send("deleteClip", { id: c.id }))])) }, pic("more")), { ariaLabel: "More", ariaHasPopup: "menu" });
+    const from = `${c.from ? "From " + c.from : "Copied here"}, ${ago(c.ts)}`;
+    return el("div", { className: "row clip" }, c.picture ? shot(c) : el("span", { className: "badge" }, pic("clipboard")),
+      el("div", { className: "grow" }, el("div", { className: "what", textContent: c.picture ? "Picture" : c.text.trim() }),
+        text(c.picture ? `${c.picture[0]} × ${c.picture[1]}, ${size(c.picture[2])}. ${from}` : c.length > 400 ? `${c.length.toLocaleString()} characters. ${from}` : from)),
+      el("span", { className: "end" }, el("button", { textContent: "Copy", title: "Puts it on the clipboard again", onclick: () => send("copyClip", { id: c.id }) }), more));
+  }));
+  if (!s.clips.length) $("#clips").append(s.history ? blank("clipboard", "Nothing copied yet", "Texts and pictures you copy or receive appear here. Passwords marked as private are left out.")
+    : blank("clipboard", "The history is off", "Turn it on to find what you copied before.", el("button", { textContent: "Turn On", onclick: () => send("history", { on: true }) })));
 }
 
 function render(next) { s = next; if (s.invite) deadline = Date.now() + s.invite.left * 1000; draw(); }
@@ -380,7 +426,7 @@ function draw() {
   if (!s.transfers.length) $("#transfers").append(blank("transfer", "No files yet", "Files you send or receive appear here."));
   const going = s.transfers.filter((f) => f.state === "active" || f.state === "waiting").length; $("#moving").hidden = !going; $("#moving").textContent = going;
 
-  drawBrowse();
+  drawClips(); drawBrowse();
 
   for (const c of all("[data-set]")) c.checked = s[c.dataset.set];
   $("#theme").value = s.theme;
@@ -643,7 +689,7 @@ function context(i, ev) {
 }
 const hideMenu = () => { $("#ctx").hidden = true; };
 $("#entries").oncontextmenu = (e) => context(-1, e);
-addEventListener("mousedown", (e) => { if (!$("#ctx").contains(e.target) && !$("#clipTo").contains(e.target)) hideMenu(); });
+addEventListener("mousedown", (e) => { if (!$("#ctx").contains(e.target) && !e.target.closest("[aria-haspopup]")) hideMenu(); });
 $("#ctx").onkeydown = (e) => { const k = [...$("#ctx").querySelectorAll("button:not(:disabled)")], i = k.indexOf(document.activeElement);
   if (e.key === "Escape") hideMenu(); else if (e.key === "ArrowDown") k[(i + 1) % k.length].focus(); else if (e.key === "ArrowUp") k[(i - 1 + k.length) % k.length].focus(); else return; e.preventDefault(); e.stopPropagation(); };
 

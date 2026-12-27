@@ -5,7 +5,7 @@ $adb shell pm clear id.titip.app >/dev/null
 [[ $TITIP_LAN == on ]] && $adb shell pm grant id.titip.app android.permission.ACCESS_LOCAL_NETWORK
 $adb shell pm grant id.titip.app android.permission.POST_NOTIFICATIONS
 $adb shell "rm -f /sdcard/Download/exp-* /sdcard/Download/pic-*"
-shared=$(mktemp -d); s=$shared/Shared; trap 'kill $(jobs -p) 2>/dev/null; rm -rf $TITIP_HOME $shared' EXIT; mkdir -p $s/Lectures/old $s/Photos $TITIP_HOME/in
+shared=$(mktemp -d); s=$shared/Shared; trap 'kill ${${(v)jobstates##*:*:}%%=*} 2>/dev/null; rm -rf $TITIP_HOME $shared' EXIT; mkdir -p $s/Lectures/old $s/Photos $TITIP_HOME/in
 echo hello > $s/Lectures/exp-notes.txt; echo x > $s/Lectures/exp-b.txt; head -c 3000000 /dev/urandom > $s/exp-data.bin; for i in {1..30}; do echo $i > $s/Lectures/old/f$i.txt; done
 src=/System/Library/CoreServices/DefaultDesktop.heic
 for i in 1 2 3; do sips -s format jpeg --resampleHeightWidthMax $((1000 + i * 300)) $src --out $s/Photos/pic-$i.jpg >/dev/null 2>&1; done

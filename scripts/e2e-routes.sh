@@ -11,7 +11,7 @@ $bin init $relay < $root/.relay-key >/dev/null || exit 1
 # Private addresses only: the relay stays reachable.
 rule() { for n in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10; do $adb shell iptables -w $1 OUTPUT -p tcp -d $n --syn -j DROP; done 2>/dev/null; }
 use 2; $adb root >/dev/null; $adb wait-for-device; sleep 2; rule -D
-trap 'use 2; rule -D; kill $(jobs -p) 2>/dev/null; rm -rf $TITIP_HOME' EXIT
+trap 'use 2; rule -D; kill ${${(v)jobstates##*:*:}%%=*} 2>/dev/null; rm -rf $TITIP_HOME' EXIT
 ids=()
 for k in 1 2; do
   use $k; $adb shell pm clear id.titip.app >/dev/null

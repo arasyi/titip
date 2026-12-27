@@ -498,7 +498,7 @@ const OTHERS: [&str; 9] = ["mp4", "mov", "m4v", "pdf", "mp3", "m4a", "flac", "ti
 
 /// A small JPEG of an image, a video or a document, made by the tools that come with macOS.
 #[cfg(target_os = "macos")]
-fn preview(f: &Path, size: u32) -> Result<Vec<u8>> {
+pub fn preview(f: &Path, size: u32) -> Result<Vec<u8>> {
     use std::process::{Command, Stdio};
     let ext = f.extension().unwrap_or_default().to_string_lossy().to_lowercase();
     let work = std::env::temp_dir().join(format!("titip-{}", config::random_hex::<8>()));
@@ -550,7 +550,7 @@ fn longest(f: &Path) -> Result<u32> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn preview(_: &Path, _: u32) -> Result<Vec<u8>> {
+pub fn preview(_: &Path, _: u32) -> Result<Vec<u8>> {
     bail!("no previews on this system yet")
 }
 

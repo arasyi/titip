@@ -1,6 +1,6 @@
 //! The Mac app: menu bar item, window, and clipboard watcher.
 use crate::{
-    clipboard::Clipboard, keys, updates::{self, Update},
+    clipboard::{Clipboard, Content}, history::{self, History, Image, What}, keys, updates::{self, Update},
     config::{self, Config, Device, Perm},
     net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, Progress, Route, Transfer, now_ms},
     settings::{Settings, autostart},
@@ -37,6 +37,8 @@ const SETTLE: Duration = Duration::from_millis(200);
 const GIVE_UP: Duration = Duration::from_secs(3);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const MAX_TRANSFERS: usize = 50;
+/// How many of the last clips are in the menu.
+const IN_MENU: usize = 10;
 
 enum Ui {
     /// The number tells events of an earlier connection apart.
@@ -47,6 +49,21 @@ enum Ui {
     /// The result of looking for a new version, and whether the user asked for it.
     Checked(Result<Option<Update>, String>, bool),
     Installed(Result<(), String>),
+    /// A picture that was copied here. The number says which copy it was.
+    Copied { got: Result<Image, String>, copy: u64, to: SendTo },
+    /// A picture from another device, also as PNG.
+    Arrived { id: String, ts: u64, from: String, got: Result<(Image, Vec<u8>), String> },
+    /// A small version of a picture for the page, in base64.
+    Small { id: String, data: String },
+}
+
+/// Where a copied picture goes.
+#[derive(Clone)]
+enum SendTo {
+    /// To the shared clipboard, if that happens by itself.
+    Auto,
+    Shared,
+    One(String),
 }
 
 /// What the page can ask for.
@@ -67,6 +84,12 @@ enum Do {
     CopyCode,
     Remove { id: String },
     SendClipboard { to: Option<String> },
+    CopyClip { id: String },
+    SendClip { id: String, to: Option<String> },
+    DeleteClip { id: String },
+    ClearClips,
+    History { on: bool },
+    Small { id: String },
     KeySettings,
     CheckUpdate,
     InstallUpdate,
@@ -111,12 +134,14 @@ struct Tray {
     status: MenuItem,
     pause: CheckMenuItem,
     update: MenuItem,
+    recent: Submenu,
 }
 
 struct App {
     proxy: EventLoopProxy<Ui>,
     settings: Settings,
     clip: Clipboard,
+    history: History,
     tray: Option<Tray>,
     page: Option<(Window, WebView)>,
     session: u32,
@@ -142,7 +167,12 @@ struct App {
     /// One message for the user, such as why setting up failed.
     notice: String,
     last_local: u64,
-    last_text: String,
+    /// What was sent or received last: a text, or the hash of a picture.
+    last: Option<Result<String, String>>,
+    /// When the newest clip of each device was copied. A picture can take longer than what came after it.
+    latest: HashMap<String, u64>,
+    /// Counts what is copied here.
+    copies: u64,
     copied: Option<Instant>, // a change that has not been read yet
     update: Option<Update>,
     /// What is happening with updates, for the settings page.
@@ -161,9 +191,11 @@ pub fn run() -> Result<()> {
         let _ = proxy.send_event(Ui::Menu(e));
     })));
 
+    let settings = Settings::load();
     let mut app = App {
         proxy: events.create_proxy(),
-        settings: Settings::load(),
+        history: History::load(settings.history),
+        settings,
         clip: Clipboard::new(),
         tray: None,
         page: None,
@@ -185,7 +217,9 @@ pub fn run() -> Result<()> {
         status: (Status::Wait, "Not set up".into()),
         notice: String::new(),
         last_local: 0,
-        last_text: String::new(),
+        last: None,
+        latest: HashMap::new(),
+        copies: 0,
         copied: None,
         update: None,
         updating: String::new(),
@@ -209,6 +243,7 @@ pub fn run() -> Result<()> {
             TaoEvent::NewEvents(StartCause::Init) => {
                 app_menu().unwrap_or_else(|e| eprintln!("no menu: {e}"));
                 app.tray = tray().map_err(|e| eprintln!("no menu bar icon: {e}")).ok();
+                app.show_recent();
                 app.show_status();
                 if !has_config || (cfg!(debug_assertions) && std::env::var_os("TITIP_TEST_JS").is_some()) {
                     app.open(target);
@@ -232,10 +267,15 @@ pub fn run() -> Result<()> {
                     app.invite_guest = false;
                     app.command(Cmd::Invite(false));
                 }
-                _ => {}
+                id => if let Some(id) = id.strip_prefix("clip-") { app.copy_clip(&id.to_owned()) }
             },
             TaoEvent::UserEvent(Ui::Page(d)) => app.on_page(d),
             TaoEvent::UserEvent(Ui::Checked(r, asked)) => app.on_checked(r, asked),
+            TaoEvent::UserEvent(Ui::Copied { got, copy, to }) => app.on_copied(got, copy, to),
+            TaoEvent::UserEvent(Ui::Arrived { id, ts, from, got }) => app.on_arrived(id, ts, from, got),
+            TaoEvent::UserEvent(Ui::Small { id, data }) => if let Some((_, view)) = &app.page {
+                let _ = view.evaluate_script(&format!("small({}, {})", json!(id), json!(data)));
+            },
             TaoEvent::UserEvent(Ui::Installed(r)) => match r.and_then(|_| updates::restart_after_exit().map_err(|e| format!("{e:#}"))) {
                 Ok(()) => *flow = ControlFlow::Exit,
                 Err(e) => {
@@ -394,17 +434,23 @@ impl App {
             }
             Event::Invite(code) => self.invite = Some((code, Instant::now())),
             Event::Sent => self.status = (Status::On, "Clipboard sent".into()),
-            Event::Clip { id, ts, text } => {
-                if let Err(e) = config::write_private("last-seen", id.as_bytes()) {
-                    eprintln!("cannot save state: {e:#}");
+            Event::Seen(id) => return seen(&id),
+            Event::Image { id, ts, from, path, .. } => {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let got = Image::read(&path).and_then(|p| Ok((history::png(&p)?, p))).map(|(data, p)| (p, data));
+                    if got.is_err() { let _ = fs::remove_file(&path); }
+                    let _ = proxy.send_event(Ui::Arrived { id, ts, from, got: got.map_err(|e| format!("{e:#}")) });
+                });
+                return;
+            }
+            Event::Clip { id, ts, from, text, secret } => {
+                seen(&id);
+                if self.is_newest(ts, &from) {
+                    self.clip.set(&text, secret);
+                    self.last = Some(Ok(text.clone()));
                 }
-                // Keep something copied here after the other device sent its clip.
-                // Five seconds allow for clocks that differ a little.
-                if ts + 5000 >= self.last_local {
-                    self.clip.set(&text);
-                    self.copied = None; // a clipboard that was replaced needs no reading
-                    self.last_text = text;
-                }
+                if !secret { self.remember(What::Text(text), &from) }
                 self.status = (Status::On, "Clipboard received".into());
             }
             Event::Transfer(t) => {
@@ -469,7 +515,7 @@ impl App {
             }
             Do::CopyCode => {
                 if let Some((code, _)) = &self.invite {
-                    self.clip.set(code); // not sent on, because this app set it
+                    self.clip.set(code, true); // not sent on, because this app set it
                     self.notice = "Code copied. It works once.".into();
                 }
             }
@@ -513,6 +559,38 @@ impl App {
             Do::CancelInvite => self.cancel_invite(),
             Do::Remove { id } => self.command(Cmd::Remove(id)),
             Do::SendClipboard { to } => self.send_clipboard(to),
+            Do::CopyClip { id } => self.copy_clip(&id),
+            Do::SendClip { id, to } => if let Some(i) = self.history.get(&id) {
+                self.command(match (i.what.clone(), to) {
+                    (What::Text(text), Some(to)) => Cmd::ClipTo { to, text },
+                    (What::Text(t), None) => Cmd::Clip(t),
+                    (What::Image(p), to) => return self.send_picture(&p, to),
+                });
+            },
+            Do::DeleteClip { id } => {
+                self.history.remove(&id);
+                self.show_recent();
+            }
+            Do::ClearClips => {
+                self.history.clear();
+                self.show_recent();
+            }
+            Do::History { on } => {
+                self.settings.history = on;
+                self.history.set(on);
+                self.show_recent();
+                self.save_settings();
+            }
+            Do::Small { id } => {
+                let Some(What::Image(p)) = self.history.get(&id).map(|i| i.what.clone()) else { return };
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    use base64::{Engine, engine::general_purpose::STANDARD};
+                    let made = p.path().and_then(|f| crate::browse::preview(&f, 480));
+                    let _ = proxy.send_event(Ui::Small { id, data: made.map(|b| STANDARD.encode(b)).unwrap_or_default() });
+                });
+                return;
+            }
             Do::PickFiles { to } => {
                 if let Some(files) = rfd::FileDialog::new().set_title("Send Files").pick_files() {
                     self.send_files(files, to, None);
@@ -629,16 +707,135 @@ impl App {
     }
 
     fn send_clipboard(&mut self, to: Option<String>) {
-        match self.clip.text() {
-            None => self.notice = "The clipboard has no text to send.".into(),
-            Some(t) if t.len() > MAX_TEXT => self.notice = "The text is too large to send.".into(),
-            Some(t) => {
+        match self.clip.read() {
+            Content::Nothing => self.notice = "There is no text or picture on the clipboard.".into(),
+            Content::Private => self.notice = "This is marked as private, so it is not sent.".into(),
+            Content::Text(t) if t.len() > MAX_TEXT => self.notice = "The text is too large to send.".into(),
+            Content::Text(t) => {
                 self.last_local = now_ms();
-                self.last_text = t.clone();
+                self.last = Some(Ok(t.clone()));
                 self.command(match to { Some(to) => Cmd::ClipTo { to, text: t }, None => Cmd::Clip(t) });
             }
+            Content::Picture(data, ext) => self.take_picture(data, ext, to.map_or(SendTo::Shared, SendTo::One)),
         }
         self.show_status();
+    }
+
+    /// Whether what another device has copied belongs on the clipboard now.
+    fn is_newest(&mut self, ts: u64, from: &str) -> bool {
+        let last = self.latest.entry(from.into()).or_default();
+        // Keep something copied here after the other device sent its clip.
+        // Five seconds allow for clocks that differ a little.
+        if ts < *last || ts + 5000 < self.last_local {
+            return false;
+        }
+        *last = ts;
+        self.copied = None; // a clipboard that is replaced needs no reading
+        true
+    }
+
+    /// Puts something on the list, from a device or, without one, from here.
+    fn remember(&mut self, what: What, from: &str) {
+        let name = self.others.iter().find(|d| d.id == from).map(|d| d.name.clone()).unwrap_or_default();
+        self.history.add(what, &name, now_ms());
+        self.show_recent();
+    }
+
+    /// Makes a file of a copied picture, which can take a moment.
+    fn take_picture(&self, data: Vec<u8>, ext: &'static str, to: SendTo) {
+        let (proxy, copy) = (self.proxy.clone(), self.copies);
+        std::thread::spawn(move || {
+            let got = history::keep(&data, ext).map_err(|e| format!("{e:#}"));
+            let _ = proxy.send_event(Ui::Copied { got, copy, to });
+        });
+    }
+
+    fn on_copied(&mut self, got: Result<Image, String>, copy: u64, to: SendTo) {
+        let auto = matches!(to, SendTo::Auto);
+        match got {
+            Ok(p) => {
+                let known = self.last == Some(Err(p.hash.clone()));
+                self.remember(What::Image(p.clone()), "");
+                match to {
+                    SendTo::Auto if known || copy != self.copies || !self.settings.auto_send || !self.ready => {}
+                    SendTo::One(to) => self.send_picture(&p, Some(to)),
+                    _ => self.send_picture(&p, None),
+                }
+            }
+            Err(e) if auto && !e.contains("larger") => eprintln!("a copied picture is left out: {e}"),
+            Err(e) => self.notice = format!("The picture was not sent: {e}"),
+        }
+        self.show_status();
+    }
+
+    fn send_picture(&mut self, p: &Image, to: Option<String>) {
+        if to.is_none() { self.last = Some(Err(p.hash.clone())) }
+        if let Ok(path) = p.path() {
+            self.command(Cmd::Image { path, format: p.format().into(), to });
+        }
+    }
+
+    fn on_arrived(&mut self, id: String, ts: u64, from: String, got: Result<(Image, Vec<u8>), String>) {
+        if !id.is_empty() { seen(&id) }
+        match got {
+            Ok((p, data)) => {
+                if self.is_newest(ts, &from) {
+                    self.clip.set_png(&data);
+                    self.last = Some(Err(p.hash.clone()));
+                }
+                self.remember(What::Image(p), &from);
+                self.status = (Status::On, "Clipboard received".into());
+            }
+            Err(e) => eprintln!("a received picture is left out: {e}"),
+        }
+        self.show_status();
+    }
+
+    /// Puts something from the list on the clipboard again, as if it had been copied now.
+    fn copy_clip(&mut self, id: &str) {
+        let Some(i) = self.history.get(id).cloned() else { return };
+        let share = self.settings.auto_send && self.ready;
+        match &i.what {
+            What::Text(t) => {
+                self.clip.set(t, false);
+                self.last = Some(Ok(t.clone()));
+                if share { self.command(Cmd::Clip(t.clone())) }
+            }
+            What::Image(p) => match history::png(p) {
+                Ok(data) => {
+                    self.clip.set_png(&data);
+                    if share { self.send_picture(p, None) }
+                }
+                Err(e) => {
+                    self.notice = format!("This picture cannot be copied: {e:#}");
+                    return self.show_status();
+                }
+            },
+        }
+        (self.copied, self.last_local) = (None, now_ms());
+        self.copies += 1;
+        self.history.add(i.what, &i.from, now_ms());
+        self.show_recent();
+        self.show_status();
+    }
+
+    /// Brings the list in the menu up to date.
+    fn show_recent(&self) {
+        let Some(t) = &self.tray else { return };
+        while t.recent.remove_at(0).is_some() {}
+        for i in self.history.items.iter().take(IN_MENU) {
+            let label = match &i.what {
+                What::Text(t) => {
+                    let line = t.split_whitespace().take(20).collect::<Vec<_>>().join(" ");
+                    let short: String = line.chars().take(48).collect();
+                    // A single & would mark a key.
+                    format!("{short}{}", if short.len() < line.len() { "…" } else { "" }).replace('&', "&&")
+                }
+                What::Image(p) => format!("Picture, {} × {}", p.width, p.height),
+            };
+            let _ = t.recent.append(&MenuItem::with_id(format!("clip-{}", i.id), label, true, None));
+        }
+        t.recent.set_enabled(!self.history.items.is_empty());
     }
 
     fn poll(&mut self) {
@@ -651,22 +848,30 @@ impl App {
         }
         if self.clip.changed() {
             self.last_local = now_ms();
+            self.copies += 1;
             self.copied = Some(Instant::now());
         }
         let Some(since) = self.copied.map(|t| t.elapsed()).filter(|&d| d >= SETTLE) else { return };
-        let text = self.clip.text();
-        if text.is_some() || since > GIVE_UP {
-            self.copied = None;
-        }
-        if let Some(t) = text.filter(|t| self.settings.auto_send && self.ready && *t != self.last_text) {
-            if t.len() <= MAX_TEXT {
-                self.last_text = t.clone();
-                self.command(Cmd::Clip(t));
-            } else {
+        let share = self.settings.auto_send && self.ready;
+        match self.clip.read() {
+            Content::Nothing if since <= GIVE_UP => return,
+            Content::Nothing | Content::Private => {}
+            Content::Text(t) if t.len() > MAX_TEXT => if share {
                 self.notice = "The last copy was too large to send.".into();
-                self.show_status();
+            },
+            Content::Text(t) => {
+                if share && self.last.as_ref() != Some(&Ok(t.clone())) {
+                    self.last = Some(Ok(t.clone()));
+                    self.command(Cmd::Clip(t.clone()));
+                }
+                self.remember(What::Text(t), "");
             }
+            Content::Picture(data, ext) => if share || self.history.is_on() {
+                self.take_picture(data, ext, SendTo::Auto);
+            },
         }
+        self.copied = None;
+        self.show_status();
     }
 
     fn open(&mut self, target: &EventLoopWindowTarget<Ui>) {
@@ -762,6 +967,18 @@ impl App {
             "autoSend": self.settings.auto_send,
             "lan": self.settings.lan,
             "theme": self.settings.theme,
+            "history": self.settings.history,
+            "clips": self.history.items.iter().map(|i| {
+                let mut c = json!({ "id": i.id, "ts": i.ts, "from": i.from });
+                match &i.what {
+                    What::Text(t) => {
+                        c["text"] = t.chars().take(400).collect::<String>().into();
+                        c["length"] = t.chars().count().into();
+                    }
+                    What::Image(p) => c["picture"] = json!([p.width, p.height, p.size]),
+                }
+                c
+            }).collect::<Vec<_>>(),
             "login": autostart::is_on(),
             "dir": self.settings.receive_dir,
             "version": env!("CARGO_PKG_VERSION"),
@@ -789,6 +1006,13 @@ impl App {
     }
 }
 
+/// Remembers the newest clip, so that it is not taken again after a restart.
+fn seen(id: &str) {
+    if let Err(e) = config::write_private("last-seen", id.as_bytes()) {
+        eprintln!("cannot save state: {e:#}");
+    }
+}
+
 fn in_background(f: impl Future<Output = ()> + Send + 'static) {
     std::thread::spawn(move || tokio::runtime::Builder::new_current_thread().enable_all().build()
         .expect("tokio runtime").block_on(f));
@@ -797,12 +1021,14 @@ fn in_background(f: impl Future<Output = ()> + Send + 'static) {
 fn tray() -> Result<Tray> {
     let status = MenuItem::new("Starting…", false, None);
     let pause = CheckMenuItem::with_id("pause", "Pause Automatic Sync", true, false, None);
+    let recent = Submenu::new("Recent Clips", false);
     let update = MenuItem::with_id("update", "Check for Updates…", true, None);
     let menu = Menu::with_items(&[
         &status,
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id("open", "Open Titip", true, None),
         &MenuItem::with_id("send", "Send Clipboard Now", true, None),
+        &recent,
         &MenuItem::with_id("add", "Add Device…", true, None),
         &pause,
         &PredefinedMenuItem::separator(),
@@ -816,7 +1042,7 @@ fn tray() -> Result<Tray> {
         // Lets macOS and menu bar managers remember where the user put it.
         .with_autosave_name("Titip")
         .build()?;
-    Ok(Tray { icon, status, pause, update })
+    Ok(Tray { icon, status, pause, update, recent })
 }
 
 /// Without an Edit menu, copy and paste shortcuts do nothing in the window.

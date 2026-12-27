@@ -10,7 +10,7 @@ adb+=(-s $serial)
 relay=${1:?relay URL}; out=${2:-$(mktemp -d)}; mkdir -p $out
 export TITIP_LAN=${TITIP_LAN:-on}
 export TITIP_HOME=$(mktemp -d); fail=0
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf $TITIP_HOME' EXIT
+trap 'kill ${${(v)jobstates##*:*:}%%=*} 2>/dev/null; rm -rf $TITIP_HOME' EXIT
 ui() { $adb exec-out uiautomator dump /dev/tty 2>/dev/null; }
 has() { ui | grep -qF -- "$1"; }
 tap() { # text of the element

@@ -18,6 +18,8 @@ pub struct Settings {
     pub lan: bool,
     /// Look for a new version every day.
     pub updates: bool,
+    /// Keep a list of what was copied last.
+    pub history: bool,
     /// "light", "dark", or "auto" to do as the system does.
     pub theme: String,
 }
@@ -25,7 +27,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
-        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true, theme: "auto".into() }
+        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true, history: true, theme: "auto".into() }
     }
 }
 

@@ -6,7 +6,7 @@ $adb root >/dev/null; $adb wait-for-device; sleep 2
 # Private addresses only: the relay stays reachable.
 nets=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10)
 rule() { for n in $nets; do $adb shell iptables -w $1 OUTPUT -p tcp -d $n --syn -j DROP; $adb shell iptables -w $1 OUTPUT -p tcp -d $n -m length --length 100: -j DROP; done 2>/dev/null; }
-rule -D; trap 'rule -D; kill $(jobs -p) 2>/dev/null; rm -rf $TITIP_HOME' EXIT
+rule -D; trap 'rule -D; kill ${${(v)jobstates##*:*:}%%=*} 2>/dev/null; rm -rf $TITIP_HOME' EXIT
 
 $adb shell pm clear id.titip.app >/dev/null
 $adb shell pm grant id.titip.app android.permission.ACCESS_LOCAL_NETWORK

@@ -5,7 +5,7 @@ root=${0:A:h:h}; bin=$root/desktop/target/debug/titip; port=${1:-8797}
 tmp=$(mktemp -d); fail=0; export TITIP_LAN=on
 relay() { (cd $root/relay && exec npx wrangler dev --port $port --inspector-port $((port + 1000)) --var RELAY_KEY:k --persist-to $tmp/state) >$tmp/relay.log 2>&1 & relay_pid=$!; }
 killtree() { for c in $(pgrep -P $1); do killtree $c; done; kill $1 2>/dev/null; }
-trap 'for p in $(jobs -p) $relay_pid; do killtree $p; done; rm -rf $tmp' EXIT
+trap 'for p in ${${(v)jobstates##*:*:}%%=*} $relay_pid; do killtree $p; done; rm -rf $tmp' EXIT
 # wrangler sometimes exits with "address already in use", so start it again.
 relay; for i in {1..60}; do curl -sf localhost:$port/health >/dev/null && break; kill -0 $relay_pid 2>/dev/null || relay; sleep .5; done
 ok() { echo "ok    $1"; }; no() { echo "FAIL  $1"; fail=1; }

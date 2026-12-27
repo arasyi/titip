@@ -264,6 +264,11 @@ impl Client {
         }
     }
 
+    /// The relay also keeps the announcement of a file that came directly, until it is told.
+    fn announced(&self, direct: bool) -> Option<Http> {
+        if direct { Http::new(&self.cfg).ok() } else { None }
+    }
+
     fn emit_devices(&mut self) {
         if let Some(l) = &self.lan {
             l.set_group(&self.cfg);
@@ -417,10 +422,16 @@ impl Client {
 
     fn receive_bundle(&mut self, from: &str, file: String, size: u64, key: Key32, direct: bool) {
         let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(direct)) else { return };
+        let relay = self.announced(direct);
         let job = self.jobs.iter_mut().find(|j| j.on == from && j.has(&file));
         let Some((part, to)) = job.and_then(|j| { j.direct = direct; j.arrived(&file) }) else {
             // Cancelled, or from before a restart.
-            tokio::spawn(async move { http.drop_file(&file).await });
+            tokio::spawn(async move {
+                http.drop_file(&file).await;
+                if let Some(relay) = relay {
+                    relay.drop_file(&file).await;
+                }
+            });
             return;
         };
         self.active += 1;
@@ -431,6 +442,9 @@ impl Client {
             let _ = std::fs::remove_file(part);
             let _ = own.send(Cmd::Unpacked { file: file.clone(), got });
             http.drop_file(&file).await;
+            if let Some(relay) = relay {
+                relay.drop_file(&file).await;
+            }
         });
     }
 
@@ -734,9 +748,13 @@ impl Client {
         let report = self.transfer(Transfer { id: file.clone(), name: name.clone(), incoming: true,
             size, done: 0, state: Progress::Active, path: None, note: String::new(), can_cancel: false, direct: false });
         let (dir, message) = (self.dir.clone(), message.to_owned());
+        let relay = self.announced(direct);
         self.active += 1;
         tokio::spawn(async move {
             let r = http.download(&dir, &name, &file, &key, size, |n| report(Ok(n))).await;
+            if let Some(relay) = relay.filter(|_| r.is_ok()) {
+                relay.drop_file(&file).await;
+            }
             let done = r.as_ref().map_or_else(|e| e.is::<Gone>(), |_| true);
             report(Err(r.map(|p| (Some(p), direct)).map_err(|e| format!("{e:#}"))));
             let _ = own.send(Cmd::Downloaded { message, done });

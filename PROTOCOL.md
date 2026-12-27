@@ -70,6 +70,24 @@ An empty file has one empty chunk.
 
 The relay deletes the file once every recipient has confirmed, when the sender deletes it, or after 24 hours.
 Status 404 means it is gone.
+`DELETE` also stops the relay from announcing the file to that device again.
+
+## Files on the local network
+
+A computer can serve the same requests itself, over plain HTTP, so that files do not have to pass the relay.
+The chunks are encrypted in the same way.
+
+- `{"kind":"lan","urls":["http://<address>:<port>"]}`, slot `lan-<sender>`, 24 hours, says where. No URLs means nowhere.
+- Requests have `Authorization: Bearer hex(KDF(pair key, "titip/v2/lan|<method>|<path after /files/>"))`.
+- `GET .../files/ping/<nonce>` is answered with `hex(KDF(pair key, "titip/v2/lan|PONG|<nonce>"))`, which shows that it is the right computer.
+
+A phone that sends to one computer first tries to reach it.
+If that works it uploads there, and the `file` message has `"lan":true`. The computer then confirms to the relay, too.
+
+A computer that sends a file first offers it with `{"kind":"offer",...}`, which has the fields of a `file` message but no slot.
+The phone fetches it and answers `{"kind":"offered","file":...,"ok":<bool>}`.
+Without that, or when nothing happens for 4 seconds before or 12 seconds during the transfer, the file goes through the relay under the same id.
+Receivers therefore remember the ids of files they have saved.
 
 ## Browsing
 

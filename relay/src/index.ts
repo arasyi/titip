@@ -152,6 +152,11 @@ export class Room extends DurableObject<RelayEnv> {
     }
 
     const f = find();
+    if (!f && req.method === "DELETE" && !chunk) {
+      // The file went directly from device to device, and only its announcement is here.
+      this.forgetSlot(id, me);
+      return new Response(null, { status: 204 });
+    }
     const waiting: string[] = f ? JSON.parse(f.waiting) : [];
     if (!f || (f.sender !== me && !waiting.includes(me))) return fail(404, "no such file");
 
@@ -184,9 +189,14 @@ export class Room extends DurableObject<RelayEnv> {
     const left = waiting.filter((d) => d !== device);
     if (!left.length) return this.dropFile(id);
     this.sql.exec("UPDATE files SET waiting = ? WHERE id = ?", JSON.stringify(left), id);
-    // Do not announce the file to this device again.
-    this.sql.exec("UPDATE slots SET keys = json_remove(keys, ?) WHERE slot = ?",
-      `$."${device}"`, Room.fileSlot(id));
+    this.forgetSlot(id, device);
+  }
+
+  /** Does not announce a file to this device again. */
+  private forgetSlot(id: string, device: string): void {
+    const slot = Room.fileSlot(id);
+    this.sql.exec("UPDATE slots SET keys = json_remove(keys, ?) WHERE slot = ?", `$."${device}"`, slot);
+    this.sql.exec("DELETE FROM slots WHERE slot = ? AND keys = '{}'", slot);
   }
 
   private dropFile(id: string): void {

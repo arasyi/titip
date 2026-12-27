@@ -52,6 +52,10 @@ Then allow running in the background, and add the Quick Settings tile.
 To send files from the phone, share them to Titip from any app, or tap the file button next to a device.
 Received files are saved in Downloads.
 
+Files go directly between the phone and the Mac when both are on the same network, and through the relay otherwise.
+Such transfers are marked "directly". Phones with Android 17 or later ask for a permission first, and *Settings* on the Mac can turn it off.
+The Mac listens on a random port, for paired devices only. A firewall must let Titip accept connections.
+
 ## Browse the phone from the Mac
 
 On the phone, turn on the computer under *File access*, and allow *All files access* in the settings page that opens.
@@ -76,4 +80,5 @@ scripts/e2e.sh                         # private pasteboard, not your clipboard
 scripts/e2e-android.sh <relay URL>     # emulator only, clears the app's data
 scripts/e2e-browse.sh <relay URL>      # the same
 scripts/e2e-folder.sh <relay URL>      # the same
+                                       # TITIP_LAN=off tests without the local network
 ```

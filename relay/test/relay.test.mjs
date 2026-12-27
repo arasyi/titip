@@ -181,6 +181,15 @@ test("a file reaches each recipient once and is then deleted", async () => {
   assert.equal(await st(a, "PUT", `${f}/1`, "x"), 404);
 });
 
+test("a file that went directly is not announced again once it is confirmed", async () => {
+  const { room, a, b } = await pair(), c = await add(room, a), f = hex(16), slot = "file-" + f.slice(0, 27);
+  await a.ask({ t: "msg", slot, ttl: 60, body: "x", keys: { [b.device]: "k", [c.device]: "k" } });
+  assert.equal((await b.next()).key, "k");
+  assert.equal((await http(room, b, "DELETE", f)).status, 204);
+  await quiet(await connect(room, b));
+  assert.equal((await (await connect(room, c)).next()).key, "k"); // still waiting for the other one
+});
+
 test("file limits and access", async () => {
   const { room, a, b } = await pair(), f = () => hex(16);
   const post = async (c, body) => (await http(room, c, "POST", f(), JSON.stringify(body))).status;

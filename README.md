@@ -9,7 +9,7 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 | Part | Folder | State |
 |---|---|---|
 | Relay (Cloudflare Worker) | `relay/` | deployed |
-| Mac app and CLI (Rust) | `desktop/` | text clipboard, files |
+| Mac app and CLI (Rust) | `desktop/` | text clipboard, files, browsing |
 | Android app (Kotlin, Android 13+) | `android/` | text clipboard, files, browsing |
 | Presentation control, Windows, Linux | | planned, in that order |
 
@@ -61,19 +61,23 @@ Files go directly between the phone and the Mac when both are on the same networ
 Both apps show this for each device and each transfer. *Not connected* means that the device does not answer now. Phones with Android 17 or later ask for a permission first, and *Settings* on the Mac can turn it off.
 The Mac listens on a random port, for paired devices only. A firewall must let Titip accept connections.
 
-## Browse the phone from the Mac
+## Browse another device
 
-On the phone, turn on the computer under *File access*, and allow *All files access* in the settings page that opens.
-Then use *Browse Phone* in the Titip window. It shows icons or a list, previews photos and videos, and searches folders.
+Each device decides who may browse it, in the settings of the other device:
+
+- On a phone, turn on *File access*, and allow *All files access* in the settings page that opens. This shows the whole shared storage.
+- On a Mac, turn on *Browse this computer*, and choose folders to share. Only these can be seen, without hidden files. A folder that holds the settings of your apps, such as your home folder, cannot be shared.
+
+*Read-only* lets the other device look and download, but not add, change or delete anything.
+
+On the Mac, use *Browse* in the Titip window. It shows icons or a list, previews photos and videos, and searches folders.
 Double-click opens, and a right-click or the strip at the bottom has the rest: download, rename, copy, move and delete.
-Folders can be downloaded too, and files of any size.
-Files dropped on the window are added to the open folder.
-What you delete stays in a trash folder on the phone for a week. *Undo* brings it back, and *Empty Trash*, shown at the top level of the phone, removes it at once.
-It works over any network and does not need adb.
-Every computer is allowed separately, and can then read and change everything in the phone's shared storage.
+Folders can be downloaded too, and files of any size. Files dropped on the window are added to the open folder.
 
-The APK is signed with this computer's `~/.android/debug.keystore`.
-Without that file, updates need the app to be uninstalled and paired again.
+On the phone, tap the folder button next to a device. A tap opens a folder, a preview, or a file, which is first downloaded. Hold an entry to select it.
+Files up to 200 MB can be downloaded to a phone, but not whole folders yet.
+
+What you delete stays in a trash folder on that device for a week. *Undo* brings it back, and *Empty Trash*, shown at the top level, removes it at once.
 
 ## Test
 

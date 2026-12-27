@@ -32,7 +32,7 @@ $bin listen > $TITIP_HOME/clips 2>$TITIP_HOME/listen.log & l=$!
 expect "the computer listens" 10 'grep -q connected $TITIP_HOME/listen.log'
 share() { $adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT $1 -n id.titip.app/.$2 >/dev/null; sleep 2; }
 send=$($adb shell cmd package query-activities --brief -a android.intent.action.SEND -t text/plain | tr -d '\r ' | grep '^id.titip.app/' | head -1); send=${send#*/.}
-share secret $send; sleep 2; [[ -s $TITIP_HOME/clips ]] && { echo "FAIL  text was sent"; fail=1; } || echo "ok    no text is sent while the clipboard is off"
+share secret $send; sleep 2; [[ -s $TITIP_HOME/clips ]] && { echo "FAIL  text was sent"; fail=1; } || echo "ok    no text is sent while the clipboard is off"; back
 $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; device_settings; tap "Clipboard for .*"; back
 share open $send; expect "and it is sent when it is on" 10 'grep -qx open $TITIP_HOME/clips'
 $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; tap "This phone's clipboard"; shot 6-self

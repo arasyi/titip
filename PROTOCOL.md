@@ -56,7 +56,7 @@ Receivers ignore senders that are not in their roster. The JSON is one of:
   With `"one":true`, slot `one-<first 13 characters of the sender>-<and of the receiver>`, it was sent to one device by hand. Receivers take it from any device that is not a guest, also without the shared clipboard.
 - `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...,"guest":<bool>,"clip":<bool>,"rev":<n>}],"removed":[<device id>]}`, slot `roster-<sender>`, 90 days. See *Changing the roster*.
 
-- `{"kind":"file","file":<file id>,"name":...,"size":<bytes>,"key":<file key>}`, slot `file-<first 27 characters of the file id>`, 24 hours. With `"dir":<path>`, a phone saves it in that folder if the sender may browse it, and otherwise in Downloads.
+- `{"kind":"file","file":<file id>,"name":...,"size":<bytes>,"key":<file key>}`, slot `file-<first 27 characters of the file id>`, 24 hours. With `"dir":<path>`, the receiver saves it in that folder if the sender may change its files, and otherwise where it saves other files.
 - The messages under "Browsing", without a slot.
 
 ## Files
@@ -93,32 +93,35 @@ Receivers therefore remember the ids of files they have saved.
 
 A phone also sends its finished `answer` messages there, if it has reached the computer within the last 30 seconds:
 `POST .../files/message/<id>` with `{"body":...,"key":...}` as the relay would deliver them. If that fails, it sends the same message through the relay.
-Questions always go through the relay, because phones do not accept connections.
+A phone that asks a computer does so with `POST .../files/ask/<id>`, with the same body, and gets the sealed answer as `{"id":...,"body":...,"key":...}`.
+If that fails, or takes more than 12 seconds, it asks the same question through the relay.
+Questions to a phone always go through the relay, because phones do not accept connections.
 
-`{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>}`, which says whether it can reach the asking device directly, and whether it has files to browse.
+`{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>}`, which says whether it can reach the asking device directly, and whether it can be browsed at all.
 Both have no slot. The apps ask every 15 seconds, but only while their window shows the answer.
 `progress` messages can have `"lan":{id:<bool>}` for the files whose way is known.
 
 ## Browsing
 
-A phone can let chosen devices see its shared storage.
-Paths are relative to it, with `/` between the parts, and `""` is the storage itself.
+A device can let chosen others see its files, with or without the right to change them.
+Paths have `/` between the parts. On a phone they are relative to its shared storage, and `""` is the storage itself.
+On a computer `""` lists the folders that the user has chosen to share, and every other path starts with the name of one of them.
 Anything that resolves to a place outside is refused, and names that start with a dot are left out.
 These messages go to one device and are not stored, so a device that is offline never sees them.
 
 | Message | Meaning |
 |---|---|
 | `{"kind":"ask","req":<32 hex>,"ts":<unix ms>,"ask":{...}}` | A question, see below. |
-| `{"kind":"answer","req":...,"done":<bool>,"answer":{...}}` | `done` is false while the phone is still working, which it says every two seconds. An answer with `error`, a text for the user, has nothing else. |
+| `{"kind":"answer","req":...,"done":<bool>,"answer":{...}}` | `done` is false while the device is still working, which it says every few seconds. An answer with `error`, a text for the user, has nothing else. |
 | `{"kind":"fetch","file":<new file id>,"path":...}` | Send a file. It is uploaded under this id and announced with a `file` message. With `"items":[[<path below path>,<size of the file>,<offset>,<length>]]`, these parts of files are sent as one bundle, and the message has `"bundle":true`. |
-| `{"kind":"progress","files":{<file id>:<bytes uploaded>}}` | Sent every two seconds until the files are uploaded, also while they wait. |
+| `{"kind":"progress","files":{<file id>:<bytes uploaded>}}` | Sent every few seconds until the files are uploaded, also while they wait. |
 | `{"kind":"refused","file":...,"error":...}` | The file will not come. |
 
 Devices that do not share files answer with an error.
 
 What can be asked:
 
-- `{"what":"list","path":...,"sort":"name", "time" or "size","reverse":<bool>,"from":<n>,"find":<text>}` gives `{"total","entries":[{"name","dir","size","time"}],"places":[[<name>,<path>]],"trash":<bytes>}`, with at most 1000 entries from entry `n`, folders first. With `find`, it searches the names in the folder and below, and `name` is a path relative to the folder.
+- `{"what":"list","path":...,"sort":"name", "time" or "size","reverse":<bool>,"from":<n>,"find":<text>}` gives `{"total","entries":[{"name","dir","size","time"}],"places":[[<name>,<path>]],"trash":<bytes>,"readonly":<bool>}`, where `readonly` means that nothing can be changed in this folder, with at most 1000 entries from entry `n`, folders first. With `find`, it searches the names in the folder and below, and `name` is a path relative to the folder.
 - `{"what":"tree","path":...,"from":<n>}` gives `{"total","files":[[<path below path>,<size, or -1 for a folder>,<time>]]}`, everything in a folder, with as many entries as fit in one message.
 - `{"what":"pictures","size":<64 to 1600 px>,"paths":[...]}` gives `{"pictures":{<path>:<JPEG in base64, or "">}}` for up to 12 images, videos or audio files.
 - `{"what":"change","op":...}` gives `{"done":<items>,"name":<new name>}`, and `problem` if it stopped early. The operations are `folder` (`to`, `name`), `rename` (`paths`, `name`), `copy` and `move` (`paths`, `to`), `delete` (`paths`; also gives `undo`), `restore` (`paths`, and `undo` as `to`) and `empty`, for the trash.
@@ -129,7 +132,7 @@ The computer asks for a folder in bundles of about 48 MiB, two at a time, and as
 
 A change is made once per `req`, and refused if `ts` is more than two minutes off.
 Nothing is ever replaced: a taken name gets a number.
-Deleted files are kept in `.Titip Trash/<unix ms>/` for a week.
+Deleted files are kept in `.Titip Trash/<unix ms>/` for a week, on a computer in each shared folder.
 
 ## Pairing
 

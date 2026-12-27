@@ -62,7 +62,7 @@ enum Do {
     CancelInvite,
     CopyCode,
     Remove { id: String },
-    SendClipboard,
+    SendClipboard { to: Option<String> },
     PickFiles { to: Option<String> },
     Target { to: Option<String> },
     Ask { on: String, req: String, ask: Value },
@@ -201,7 +201,7 @@ pub fn run() -> Result<()> {
             TaoEvent::UserEvent(Ui::Menu(e)) => match e.id.0.as_str() {
                 "quit" => *flow = ControlFlow::Exit,
                 "open" => app.open(target),
-                "send" => app.send_clipboard(),
+                "send" => app.send_clipboard(None),
                 "pause" => app.set_auto_send(!app.settings.auto_send),
                 "add" => {
                     app.open(target);
@@ -431,7 +431,7 @@ impl App {
             Do::Unshare { path } => self.command(Cmd::Unshare(path)),
             Do::CancelInvite => self.cancel_invite(),
             Do::Remove { id } => self.command(Cmd::Remove(id)),
-            Do::SendClipboard => self.send_clipboard(),
+            Do::SendClipboard { to } => self.send_clipboard(to),
             Do::PickFiles { to } => {
                 if let Some(files) = rfd::FileDialog::new().set_title("Send Files").pick_files() {
                     self.send_files(files, to, None);
@@ -536,14 +536,14 @@ impl App {
         }
     }
 
-    fn send_clipboard(&mut self) {
+    fn send_clipboard(&mut self, to: Option<String>) {
         match self.clip.text() {
             None => self.notice = "The clipboard has no text to send.".into(),
             Some(t) if t.len() > MAX_TEXT => self.notice = "The text is too large to send.".into(),
             Some(t) => {
                 self.last_local = now_ms();
                 self.last_text = t.clone();
-                self.command(Cmd::Clip(t));
+                self.command(match to { Some(to) => Cmd::ClipTo { to, text: t }, None => Cmd::Clip(t) });
             }
         }
         self.show_status();

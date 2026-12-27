@@ -12,6 +12,16 @@ import android.os.Bundle
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
+/** Asks which device gets something. The last choice, if there is one, is for no device in particular. */
+private fun Activity.choose(title: String, peers: List<Device>, all: String?, chosen: (String?) -> Unit) {
+    val night = resources.configuration.isNightModeActive
+    AlertDialog.Builder(this, if (night) android.R.style.Theme_DeviceDefault_Dialog_Alert
+            else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+        .setTitle(title)
+        .setItems((peers.map { it.name } + listOfNotNull(all)).toTypedArray()) { _, i -> chosen(peers.getOrNull(i)?.id) }
+        .setOnCancelListener { finish() }.show()
+}
+
 /** Invisible. Reads the clipboard once it has focus, sends it, and closes. */
 class SendActivity : Activity() {
     private var done = false
@@ -22,7 +32,14 @@ class SendActivity : Activity() {
         done = true
         val clip = getSystemService(ClipboardManager::class.java).primaryClip
         val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
-        (application as TitipApp).send(text?.toString())
+        val app = application as TitipApp
+        val to = intent.getStringExtra("to")
+        val peers = app.group?.takeIf { it.invite == null }?.peers.orEmpty()
+        // A phone that does not share its clipboard can still send it to one device.
+        if (to == null && app.clipTargets.isEmpty() && peers.isNotEmpty() && !text.isNullOrEmpty()) {
+            return choose("Send clipboard to", peers, null) { app.send(text.toString(), it); finish() }
+        }
+        app.send(text?.toString(), to)
         finish()
     }
 }
@@ -41,19 +58,17 @@ class ShareActivity : Activity() {
         if (uris.isEmpty()) {
             val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
                 ?: intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
-            app.send(text?.toString())
-            return finish()
+            val all = app.group?.takeIf { it.invite == null }?.peers.orEmpty()
+            val sharing = app.clipTargets.size
+            if (all.size == sharing || text.isNullOrEmpty()) {
+                app.send(text?.toString())
+                return finish()
+            }
+            return choose("Send to", all, if (sharing > 1) "Shared clipboard" else null) { app.send(text.toString(), it); finish() }
         }
         val peers = app.fileTargets
         if (peers.size < 2) return sendTo(uris, null)
-        val night = resources.configuration.isNightModeActive
-        AlertDialog.Builder(this, if (night) android.R.style.Theme_DeviceDefault_Dialog_Alert
-                else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-            .setTitle("Send to")
-            .setItems((peers.map { it.name } + "All devices").toTypedArray()) { _, i ->
-                sendTo(uris, peers.getOrNull(i)?.id)
-            }
-            .setOnCancelListener { finish() }.show()
+        choose("Send to", peers, "All devices") { sendTo(uris, it) }
     }
 
     private fun sendTo(uris: List<Uri>, to: String?) {

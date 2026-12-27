@@ -44,8 +44,10 @@ kill $pid_guest; wait $pid_guest 2>/dev/null
 join guest fourth "" && echo "ok    which can invite"
 
 # Turning the clipboard off for one device holds for all of them. The laptop is turned off by the Mac.
-listen fourth
+# A device that was offline meanwhile learns it before it sends anything.
 as mac allow $(id laptop) clipboard off
+echo -n "from late" | as fourth send; sleep 1; has laptop "from late" && { echo "FAIL  a device that was offline still sends to it"; fail=1; } || echo "ok    a device that was offline learns it in time"
+listen fourth
 expect "another device learns it" 5 'as fourth devices | grep -q "laptop.*no clipboard\|$(id laptop).*no clipboard"'
 kill $pid_fourth; wait $pid_fourth 2>/dev/null
 echo -n "from fourth" | as fourth send; echo -n "from mac" | as mac send; : >$tmp/guest.log; listen guest
@@ -57,6 +59,11 @@ as fourth allow $(id laptop) clipboard on; : >$tmp/laptop.log; listen laptop
 echo -n "on again" | as mac send; expect "another device can turn it on again, for all" 5 'has laptop "on again"'
 kill $pid_laptop; wait $pid_laptop 2>/dev/null; as laptop allow $(id laptop) clipboard off; : >$tmp/laptop.log; listen laptop
 echo -n "after leaving" | as mac send; sleep 1; has laptop "after leaving" && { echo "FAIL  it still gets texts"; fail=1; } || echo "ok    a device can leave the clipboard by itself"
+echo -n "only you" | as mac send $(id laptop); expect "but it can be sent one text" 5 'has laptop "only you"'
+kill $pid_laptop; wait $pid_laptop 2>/dev/null; : >$tmp/fourth.log; listen fourth; echo -n "from off" | as laptop send $(id fourth); expect "and send one to a chosen device" 5 'has fourth "from off"'
+sleep 1; has guest "from off" && { echo "FAIL  others got it"; fail=1; } || echo "ok    which no other device gets"
+as mac role $(id laptop) guest; sleep 1; echo -n "pushed" | as laptop send $(id fourth); sleep 1; has fourth pushed && { echo "FAIL  a guest pushed a text"; fail=1; } || echo "ok    somebody else's device cannot do that"
+as mac role $(id laptop) mine; as mac allow $(id laptop) clipboard off; : >$tmp/laptop.log; listen laptop; sleep 1
 kill $pid_laptop; wait $pid_laptop 2>/dev/null; as laptop allow $(id laptop) clipboard on; : >$tmp/laptop.log; listen laptop
 echo -n "back" | as mac send; expect "and come back" 5 'has laptop back'
 exit $fail

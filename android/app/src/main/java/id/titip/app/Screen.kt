@@ -36,8 +36,11 @@ interface Actions {
     fun pair(code: String)
     fun unpair()
     fun send()
+    fun sendTo(d: Device)
     fun remove(d: Device)
     fun sendFile(d: Device)
+    fun browse(d: Device)
+    fun setReadonly(d: Device, on: Boolean)
     fun open(t: Transfer)
     fun allowBrowsing(d: Device, on: Boolean)
     fun setGuest(d: Device, guest: Boolean)
@@ -143,7 +146,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             StatusCard(status, actions)
             Spacer(Modifier.height(16.dp))
             Button(actions::send, Modifier.fillMaxWidth().height(64.dp),
-                enabled = !status.failed && state.perms.values.any { it.clipboard },
+                enabled = !status.failed && state.devices.isNotEmpty(),
                 shape = RoundedCornerShape(24.dp)) {
                 Icon(painterResource(R.drawable.ic_sync), null, Modifier.size(24.dp))
                 Spacer(Modifier.width(12.dp))
@@ -153,6 +156,10 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                 state.devices.forEach { d ->
                     val about = listOfNotNull(state.ways[d.id]?.text, "Someone else's".takeIf { d.guest })
                     Item(R.drawable.ic_computer, d.name, about.joinToString(", ").ifEmpty { null }) {
+                        IconButton({ actions.browse(d) }) {
+                            Icon(painterResource(R.drawable.ic_folder), "Browse ${d.name}",
+                                Modifier.size(22.dp), MaterialTheme.colorScheme.primary)
+                        }
                         if (state.perms[d.id]?.files == true) IconButton({ actions.sendFile(d) }) {
                             Icon(painterResource(R.drawable.ic_file), "Send a file to ${d.name}",
                                 Modifier.size(22.dp), MaterialTheme.colorScheme.primary)
@@ -166,7 +173,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             }
             if (!status.failed && state.devices.isNotEmpty() && !state.isGuest) Section("This phone") {
                 Item(R.drawable.ic_sync, "Part of the shared clipboard",
-                    if (state.clip) "Turn off to share no copied text" else "Off: no copied text is shared") {
+                    if (state.clip) "Turn off to share no copied text" else "Off: only what you send by hand") {
                     Toggle(state.clip, "This phone's clipboard") { actions.joinClipboard(it) }
                 }
             }
@@ -188,6 +195,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                 state.transfers.forEach { t ->
                     val detail = when {
                         t.error != null -> "Failed: ${t.error}"
+                        t.waiting -> "Waiting for the other device"
                         t.finished -> (if (t.incoming) "In ${t.folder}" else "Sent") + via(t) + ", " +
                             Formatter.formatShortFileSize(LocalContext.current, t.size)
                         else -> "${if (t.incoming) "Receiving" else "Sending"}${via(t)}, ${if (t.size > 0) t.done * 100 / t.size else 0}%"
@@ -208,8 +216,10 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             "Remove", { removing = null }) { managing = null; actions.remove(d) }
     }
     sharing?.let { d ->
-        Confirm("Let “${d.name}” see your files?", "It can open, add, change and delete files in this phone's storage at any time, " +
-            "without asking. Anyone who can use that computer can do the same. Turn it off here at any time.",
+        Confirm("Let “${d.name}” see your files?", (if (d.guest) "It can open the files in this phone's storage at any time, without asking."
+            else "It can open, add, change and delete files in this phone's storage at any time, without asking. " +
+                "Turn on Read-only afterwards to prevent changes.") +
+            " Anyone who can use that device can do the same. Turn it off here at any time.",
             "Allow", { sharing = null }) { actions.allowBrowsing(d, true) }
     }
     if (unpairing) Confirm("Unpair this phone?", "It stops syncing until you pair it again.",
@@ -232,12 +242,15 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
             }
             Section("What is shared with it") {
                 Item(R.drawable.ic_sync, if (state.isGuest) "Clipboard" else "Part of the shared clipboard", when {
-                    !state.isGuest -> "When off, none of your devices share copied text with it"
+                    !state.isGuest -> "When off, none of your devices share with it automatically"
                     state.clip -> "Texts you send go to it, and its texts arrive here"
                     else -> "The group does not share its clipboard with this phone"
                 }) {
                     Toggle(if (state.isGuest) perm.clipboard else d.clip, "Clipboard for ${d.name}",
                         state.clip || !state.isGuest) { actions.shareClipboard(d, it) }
+                }
+                Item(R.drawable.ic_sync, "Send clipboard once", "Only to this device") {
+                    FilledTonalButton({ actions.sendTo(d) }) { Text("Send") }
                 }
                 Item(R.drawable.ic_file, "Files", "You can send files to each other") {
                     Toggle(perm.files, "Files for ${d.name}") { actions.allowFiles(d, it) }
@@ -251,6 +264,10 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
                     Toggle(chosen && state.filesAllowed, "File access for ${d.name}") {
                         if (it) share() else actions.allowBrowsing(d, false)
                     }
+                }
+                if (chosen && state.filesAllowed) Item(R.drawable.ic_folder, "Read-only", if (d.id in state.lookers)
+                    "It can look and download only" else "Off: it can also change and delete files") {
+                    Toggle(d.id in state.lookers, "Read-only for ${d.name}") { actions.setReadonly(d, it) }
                 }
             }
             if (!state.isGuest) TextButton(remove, Modifier.padding(top = 16.dp)) {
@@ -323,7 +340,7 @@ private fun Item(@DrawableRes icon: Int, title: String, detail: String? = null, 
 }
 
 @Composable
-private fun Confirm(title: String, text: String, yes: String, close: () -> Unit, act: () -> Unit) {
+fun Confirm(title: String, text: String, yes: String, close: () -> Unit, act: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
         title = { Text(title) },

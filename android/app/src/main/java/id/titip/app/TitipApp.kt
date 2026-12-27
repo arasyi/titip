@@ -8,6 +8,9 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONObject
 
 /** Holds the pairing and the one relay connection, shared by the service and the activities. */
@@ -25,6 +28,19 @@ class TitipApp : Application() {
         private set
     private var files: Files? = null
     private var browse: Browse? = null
+    private var remote: Remote? = null
+
+    /** The open file screen. Kept here, so that it survives a rotation. */
+    var explorer by mutableStateOf<Explorer?>(null)
+        private set
+
+    fun explore(device: String?) {
+        explorer?.stop()
+        explorer = device?.let { d -> remote?.let { Explorer(this, d, it) } }
+    }
+
+    /** A file that the user wants to see as soon as it is here. */
+    var toOpen: Transfer? = null
 
     /** The computers that may see this phone's files. */
     var browsers: Set<String>
@@ -40,14 +56,24 @@ class TitipApp : Application() {
     fun allowBrowsing(device: String, on: Boolean) {
         val guests = prefs.getStringSet("guests", null).orEmpty()
         prefs.edit().putStringSet("guests", if (isGuest(device)) guests + device else guests - device).apply()
+        if (on && device !in browsers) setReadonly(device, isGuest(device))
         browsers = if (on) browsers + device else browsers - device
+    }
+
+    /** Browsing devices that cannot change anything. */
+    val lookers get() = prefs.getStringSet("readonly", null).orEmpty().toSet()
+
+    fun setReadonly(device: String, on: Boolean) {
+        prefs.edit().putStringSet("readonly", if (on) lookers + device else lookers - device).apply()
+        changed()
     }
 
     val allowedBrowsers get() = browsers.filter(::mayBrowse).toSet()
 
     /** A device that manages this phone's files can always add some. */
     private fun accepts(from: String, m: JSONObject) =
-        group?.perm(from)?.files == true || (m.has("dir") && mayBrowse(from))
+        group?.perm(from)?.files == true || (m.has("dir") && mayBrowse(from) && from !in lookers) ||
+            remote?.isWanted(from, m.optString("file")) == true
 
     /** The devices that files can be sent to. */
     val fileTargets get() = group?.takeIf { it.invite == null }?.let { g -> g.peers.filter { g.perm(it.id).files } }.orEmpty()
@@ -93,6 +119,11 @@ class TitipApp : Application() {
         changed()
     }
 
+    private fun answered(from: String, m: JSONObject) {
+        remote?.receive(from, m)
+        if (watching && ways[from] == Way.OFFLINE && from !in unanswered) checkWays() // it is back
+    }
+
     private fun connectionChanged() {
         val connected = relay?.status == Status.CONNECTED
         if (connected && !wasConnected) checkWays()
@@ -124,6 +155,10 @@ class TitipApp : Application() {
         files = null
         browse?.stop()
         browse = null
+        explore(null)
+        remote?.stop()
+        remote = null
+        toOpen = null
         transfers = emptyList()
         ways = emptyMap()
         unanswered.clear()
@@ -142,12 +177,17 @@ class TitipApp : Application() {
         if (relay == null) {
             val save = { prefs.edit().putString("group", g.json()).apply() }
             val f = Files(this, g, ::transferChanged).also { files = it }
-            val b = Browse(this, f, ::mayBrowse, { to, m ->
+            val b = Browse(this, f, ::mayBrowse, { it in lookers }, { to, m ->
                 if (m.getString("kind") == "answer" && m.optBoolean("done")) {
                     relay?.tellNear(to, m) { id, sealed, other -> f.sendNear(to, id, sealed, other) }
                 } else relay?.tell(to, m)
             }, { m, ids -> relay?.sendFile(m, ids) })
                 .also { browse = it }
+            Remote({ to, m ->
+                relay?.tellNear(to, m) { id, sealed, other ->
+                    f.askNear(to, id, sealed, { a -> relay?.open(to, a)?.let { answered(to, it) } ?: other() }, other)
+                }
+            }, { to, m -> relay?.tell(to, m) }, ::transferChanged).also { remote = it }
             relay = Relay(g, prefs.getString("last-seen", null), save, ::connectionChanged, ::receive, { from, m, again ->
                 if (!accepts(from, m)) f.discard(m.getString("file"))
                 else f.receive(m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), again)
@@ -162,6 +202,7 @@ class TitipApp : Application() {
                     "offer" -> if (accepts(from, m)) f.receiveDirectly(from, m, b.folder(from, m.optString("dir").takeIf { m.has("dir") })) { ok ->
                         relay?.tell(from, JSONObject().put("kind", "offered").put("file", m.getString("file")).put("ok", ok))
                     }
+                    "answer", "progress", "refused" -> answered(from, m)
                     else -> b.receive(from, m)
                 }
             })
@@ -186,36 +227,49 @@ class TitipApp : Application() {
         transfers = if (transfers.any { it.id == t.id }) transfers.map { if (it.id == t.id) t else it }
             else (listOf(t) + transfers).take(30)
         browse?.transferChanged(t)
+        if (remote?.transferChanged(t) == true && explorer != null) toOpen = t
         Notifications.show(this, t)
         changed()
     }
 
-    /** Sends files to one device, or to all others. [opened] is called when they can be read. */
-    fun sendFiles(uris: List<Uri>, to: String?, opened: () -> Unit = {}) {
+    /**
+     * Sends files to one device, or to all others, and there to the folder [dir] if it is given.
+     * [opened] is called when they can be read.
+     */
+    fun sendFiles(uris: List<Uri>, to: String?, dir: String? = null, opened: () -> Unit = {}) {
         start()
         val f = files
-        val targets = fileTargets.map { it.id }
-            .filter { to == null || it == to }
+        val targets = if (to != null && dir != null) listOf(to)
+            else fileTargets.map { it.id }.filter { to == null || it == to }
         if (f == null || targets.isEmpty() || uris.isEmpty()) {
             toast(if (uris.isEmpty()) "Nothing to send" else "No device to send to")
             return opened()
         }
         var left = uris.size
-        for (u in uris) f.send(u, targets, { if (--left == 0) opened() }) { m, ids -> relay?.sendFile(m, ids) }
+        for (u in uris) f.send(u, targets, { if (--left == 0) opened() }) { m, ids ->
+            relay?.sendFile(if (dir != null) m.put("dir", dir) else m, ids)
+            // The other device needs a moment to fetch it; then show it.
+            if (dir != null) for (ms in listOf(1500L, 5000L)) main.postDelayed({ explorer?.takeIf { it.device == to && it.picked.isEmpty() }?.refresh() }, ms)
+        }
     }
 
-    fun send(text: String?) {
+    /** The devices that get a text by itself. */
+    val clipTargets get() = group?.takeIf { it.invite == null }?.let { g -> g.peers.filter { g.perm(it.id).clipboard } }.orEmpty()
+
+    /** Sends a text to the devices that share the clipboard, or to one device. */
+    fun send(text: String?, to: String? = null) {
         if (text.isNullOrEmpty()) return toast("No text to send")
         if (text.toByteArray().size > MAX_TEXT_BYTES) return toast("Too large to send")
         start()
         val r = relay ?: return toast("Pair Titip with your computer first")
-        if (group?.let { g -> g.peers.any { g.perm(it.id).clipboard } } != true) return toast("No device shares the clipboard with this phone")
+        if (to == null && clipTargets.isEmpty()) return toast("No device shares the clipboard with this phone")
         val slow = Runnable { toast("Offline: will send when connected") }
         main.postDelayed(slow, 4000)
-        r.send(text) { ok ->
+        val done = { ok: Boolean ->
             main.removeCallbacks(slow)
             toast(if (ok) "Sent" else "The relay refused it")
         }
+        if (to == null) r.send(text, done) else r.sendTo(to, text, done)
     }
 
     fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()

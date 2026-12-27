@@ -58,6 +58,8 @@ pub enum Route {
 
 pub enum Cmd {
     Clip(String),
+    /// To one device, whether or not it is part of the shared clipboard.
+    ClipTo { to: String, text: String },
     /// Answered with `Event::Invite`.
     /// `true` for a device of somebody else, which `InviteAs` can still change.
     Invite(bool),
@@ -611,6 +613,9 @@ impl Client {
             let id = random_hex::<16>();
             let (body, keys) = crypto::seal_message(&self.cfg, &id, &p, Some(&[to.to_owned()]));
             if reply.send(json!({ "id": id, "body": body, "key": keys.get(to) }).to_string()).is_ok() {
+                if cfg!(debug_assertions) {
+                    eprintln!("answered directly");
+                }
                 return;
             }
         }
@@ -680,7 +685,7 @@ impl Client {
         let to: Vec<_> = self.cfg.peers().map(|d| d.id.clone())
             .filter(|d| self.cfg.perm(d).clipboard).collect();
         if !to.is_empty() {
-            self.queue_message("clip".into(), CLIP_TTL_S, &Plain::Clip { ts, text: text.clone() }, Some(&to));
+            self.queue_message("clip".into(), CLIP_TTL_S, &Plain::Clip { ts, text: text.clone(), one: false }, Some(&to));
             self.clip = Some((ts, text));
         }
     }
@@ -863,6 +868,12 @@ impl Client {
                 self.outbox.remove("clip");
                 self.queue_clip(now_ms(), text);
             }
+            Cmd::ClipTo { to, text } => {
+                if self.cfg.peers().any(|d| d.id == to) {
+                    let slot = format!("one-{}-{}", &self.cfg.device[..13], &to[..13]);
+                    self.queue_message(slot, CLIP_TTL_S, &Plain::Clip { ts: now_ms(), text, one: true }, Some(&[to]));
+                }
+            }
             Cmd::InviteAs(guest) => {
                 if let Some(i) = &mut self.invite {
                     i.guest = guest;
@@ -930,13 +941,18 @@ impl Client {
             r.1 = None; // the time without a connection does not count
         }
 
+        // The answer comes after all stored messages. A text must wait for that, because one of them
+        // can say that a device does not share the clipboard any more.
+        timeout(IO_TIMEOUT, tx.send(Message::text("ping"))).await??;
+        let mut current = false;
         let mut sent = VecDeque::new(); // ids sent on this connection
         let mut tick = tokio::time::interval(TICK);
         // Wall-clock times: monotonic clocks can stop while the computer sleeps.
         let (mut last_tick, mut last_rx, mut last_ping) = (now_ms(), now_ms(), now_ms());
         loop {
             let due: Vec<_> =
-                self.outbox.values().filter(|(id, _)| !sent.contains(id)).cloned().collect();
+                self.outbox.iter().filter(|(p, (id, _))| !sent.contains(id) && (current || *p != "clip"))
+                    .map(|(_, f)| f.clone()).collect();
             for (id, frame) in due {
                 timeout(IO_TIMEOUT, tx.send(Message::text(frame))).await??;
                 sent.push_back(id);
@@ -957,6 +973,7 @@ impl Client {
                 m = rx.next() => {
                     last_rx = now_ms();
                     match m.context("connection ended")?? {
+                        Message::Text(t) if t.as_str() == "pong" => current = true,
                         Message::Text(t) => self.receive(&t),
                         Message::Close(c) => {
                             self.removed = c.as_ref().is_some_and(|c| u16::from(c.code) == REMOVED);
@@ -1136,6 +1153,8 @@ impl Client {
                 } else if purpose == "clip" {
                     self.clip = None;
                     (self.emit)(Event::Sent);
+                } else if purpose.starts_with("one-") {
+                    (self.emit)(Event::Sent);
                 }
                 if self.outbox.is_empty() {
                     (self.emit)(Event::Idle);
@@ -1168,8 +1187,10 @@ impl Client {
 
     fn on_message(&mut self, id: &str, from: &str, p: Plain) {
         match p {
-            Plain::Clip { ts, text } => {
-                if self.cfg.perm(from).clipboard && now_ms().saturating_sub(ts) <= CLIP_TTL_S * 1000 {
+            Plain::Clip { ts, text, one } => {
+                // Somebody else's device cannot put a text here by itself.
+                let p = self.cfg.perm(from);
+                if (p.clipboard || (one && !p.guest)) && now_ms().saturating_sub(ts) <= CLIP_TTL_S * 1000 {
                     (self.emit)(Event::Clip { id: id.into(), ts, text });
                 }
             }

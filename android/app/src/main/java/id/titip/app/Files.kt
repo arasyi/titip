@@ -53,6 +53,7 @@ data class Transfer(
     val folder: String = "Downloads", // where it was saved
     val bundle: Boolean = false, // one of many parts of a folder
     val direct: Boolean? = null, // over the local network, once that is known
+    val waiting: Boolean = false, // for the other device to send it
 )
 
 /** The file is no longer on the relay: expired, or removed by its sender. */
@@ -95,6 +96,7 @@ class Files(
         parts.shutdownNow()
         probes.shutdownNow()
         messages.shutdownNow()
+        questions.shutdownNow()
         Thread { http.dispatcher.cancelAll(); http.connectionPool.evictAll() }.start()
     }
 
@@ -117,6 +119,8 @@ class Files(
         .writeTimeout(6, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
     private val pingHttp = nearHttp.newBuilder().callTimeout(2, TimeUnit.SECONDS).build()
     private val messages = Executors.newFixedThreadPool(4)
+    private val askHttp = nearHttp.newBuilder().readTimeout(10, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS).build()
+    private val questions = Executors.newFixedThreadPool(4)
     private val probes = Executors.newSingleThreadExecutor()
     private class Used(val route: Route, val at: Long)
     private val used = ConcurrentHashMap<String, Used>() // direct ways that just worked
@@ -183,6 +187,32 @@ class Files(
                     .use { if (!it.isSuccessful) throw IOException("${it.code}") }
             } catch (e: IOException) {
                 forget(device)
+                main.post { if (!stopped) other() }
+            }
+        }
+    }
+
+    /**
+     * Asks a sealed question directly if the way there is known to work. Otherwise, or if there is
+     * no answer in time, calls [other].
+     */
+    fun askNear(device: String, id: String, message: String, answer: (String) -> Unit, other: () -> Unit) {
+        val way = used[device]?.takeIf { SystemClock.elapsedRealtime() - it.at < 30_000 }?.route
+        if (way == null) {
+            other()
+            if (!addresses[device].isNullOrEmpty()) checkNear(device) {}
+            return
+        }
+        questions.execute {
+            try {
+                val a = askHttp.newCall(request(way, "POST", "ask/$id", message.toByteArray())).execute().use {
+                    if (!it.isSuccessful) throw IOException("${it.code}")
+                    it.body.string()
+                }
+                used[device] = Used(way, SystemClock.elapsedRealtime())
+                main.post { if (!stopped) answer(a) }
+            } catch (e: IOException) {
+                Log.i("Titip", "no direct answer: $e")
                 main.post { if (!stopped) other() }
             }
         }

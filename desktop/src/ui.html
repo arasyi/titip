@@ -162,7 +162,7 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
         <p style="margin-top:12px"><button data-do="copyCode">Copy Code</button> <button class="quiet" data-do="cancelInvite">Cancel</button></p></div></div></div>
       <div class="card" id="list"></div>
       <h2>Clipboard</h2>
-      <div class="card"><div class="row" id="partRow"><div class="grow"><div class="name">This computer is part of the shared clipboard</div><div class="sub">When off, your devices share no copied text with this computer</div></div>
+      <div class="card"><div class="row" id="partRow"><div class="grow"><div class="name">This computer is part of the shared clipboard</div><div class="sub">When off, your devices share no copied text with this computer automatically</div></div>
         <input type="checkbox" class="switch" id="part" aria-label="This computer is part of the shared clipboard"></div>
         <div class="row"><div class="grow"><div class="name">Send what I copy automatically</div><div class="sub">Passwords marked as private are never sent</div></div>
         <input type="checkbox" class="switch" data-set="autoSend" aria-label="Send what I copy automatically"></div>
@@ -254,7 +254,8 @@ function perms(d) {
   return el("div", { className: "perms" },
     s.me?.guest ? null : option("Whose device is it?", INFO[d.guest ? "guest" : "mine"], whose(d.guest ? "guest" : "mine", (guest) => send("role", { id: d.id, guest }))),
     s.me?.guest ? option("Share the clipboard", s.me.clip ? "What you copy on this computer goes to it, and the other way around" : "This computer is a guest, and the group does not share its clipboard with it", Object.assign(toggle("clipboard", "Share the clipboard"), { disabled: !s.me.clip }))
-      : option("Part of the shared clipboard", "When off, none of your devices share copied text with it", toggle("clipboard", "Part of the shared clipboard")),
+      : option("Part of the shared clipboard", "When off, none of your devices share copied text with it automatically", toggle("clipboard", "Part of the shared clipboard")),
+    option("Send it the clipboard now", d.clipboard && s.me?.clip ? "Only to this device" : "Only to this device, although it does not share the clipboard automatically", Object.assign(el("button", { textContent: "Send", onclick: () => send("sendClipboard", { to: d.id }) }), { ariaLabel: `Send the clipboard to ${d.name}` })),
     option("Exchange files", "Files can be sent from this computer to it, and the other way around", toggle("files", "Exchange files")),
     option("Browse this computer", d.browse ? "It can see the shared folders below" : s.shares.length ? "It cannot see any files here" : "Off. Choose a folder to share when you turn it on.", toggle("browse", "Browse this computer")),
     !d.browse ? null : option("Read-only", d.readonly ? "It can look and download, but not change anything" : "Off, so it can also add, change and delete files, without asking", toggle("readonly", "Read-only")),

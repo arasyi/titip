@@ -40,6 +40,8 @@ data class UiState(
     val clip: Boolean = true,
     val perms: Map<String, Perm> = emptyMap(),
     val ways: Map<String, TitipApp.Way> = emptyMap(),
+    /** Devices that can look at files, but not change them. */
+    val lookers: Set<String> = emptySet(),
 )
 
 class MainActivity : ComponentActivity() {
@@ -47,8 +49,9 @@ class MainActivity : ComponentActivity() {
     private var state by mutableStateOf(UiState(null))
     private var askedNotifications = false
     private var fileTarget: String? = null
+    private var fileDir: String? = null
     private val pickFiles = registerForActivityResult(ActivityResultContracts.GetMultipleContents()) {
-        if (it.isNotEmpty()) app.sendFiles(it, fileTarget)
+        if (it.isNotEmpty()) app.sendFiles(it, fileTarget, fileDir)
     }
     private val refresh: () -> Unit = ::update
 
@@ -56,14 +59,24 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            TitipScreen(state, object : Actions {
+            val explorer = app.explorer
+            val device = state.devices.find { it.id == explorer?.device }
+            if (explorer != null && device != null) ExplorerScreen(explorer, device.name, state.ways[device.id], { app.explore(null) }) {
+                fileTarget = device.id
+                fileDir = explorer.path
+                pickFiles.launch("*/*")
+            } else TitipScreen(state, object : Actions {
                 override fun scan() = this@MainActivity.scan()
                 override fun pair(code: String) = this@MainActivity.pair(code)
                 override fun unpair() = app.unpair()
-                override fun sendFile(d: Device) { fileTarget = d.id; pickFiles.launch("*/*") }
+                override fun sendFile(d: Device) { fileTarget = d.id; fileDir = null; pickFiles.launch("*/*") }
+                override fun browse(d: Device) = app.explore(d.id)
+                override fun setReadonly(d: Device, on: Boolean) = app.setReadonly(d.id, on)
                 override fun open(t: Transfer) = this@MainActivity.open(t)
                 override fun send() =
                     startActivity(Intent(this@MainActivity, SendActivity::class.java))
+                override fun sendTo(d: Device) =
+                    startActivity(Intent(this@MainActivity, SendActivity::class.java).putExtra("to", d.id))
                 override fun remove(d: Device) { app.relay?.remove(d.id) }
                 override fun allowBrowsing(d: Device, on: Boolean) = this@MainActivity.allowBrowsing(d, on)
                 override fun setGuest(d: Device, guest: Boolean) { app.relay?.setGuest(d.id, guest) }
@@ -99,7 +112,8 @@ class MainActivity : ComponentActivity() {
             if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers,
             app.allowedBrowsers, Environment.isExternalStorageManager(), lanBlocked(), group.isGuest, group.me.clip,
             group.peers.associate { it.id to group.perm(it.id) },
-            if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap())
+            if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap(), app.lookers)
+        app.toOpen?.let { app.toOpen = null; open(it) }
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {

@@ -19,7 +19,13 @@ use x25519_dalek::{PublicKey, StaticSecret};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Plain {
-    Clip { ts: u64, text: String },
+    Clip {
+        ts: u64,
+        text: String,
+        /// Sent to this device alone, by hand. It need not be part of the shared clipboard.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        one: bool,
+    },
     File {
         file: String,
         name: String,
@@ -165,7 +171,7 @@ mod tests {
         let mut a = Config::new("https://x", "k", "A").unwrap();
         let mut b = Config::from_pairing(&a.pairing(&Key32::random()), "B").unwrap();
         a.devices.push(b.devices[0].clone());
-        let p = Plain::Clip { ts: 5, text: "héllo 👋".into() };
+        let p = Plain::Clip { ts: 5, text: "héllo 👋".into(), one: false };
         let (body, keys) = seal_message(&a, "id", &p, None);
         assert_eq!(keys.len(), 1);
         let k = &keys[&b.device];

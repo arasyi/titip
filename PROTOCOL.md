@@ -23,6 +23,7 @@ Unknown devices get status 401.
 A new connection replaces an older one from the same device.
 Clients keep the connection alive with WebSocket protocol pings.
 The text frame `ping` is answered with `pong`, for clients that need to check the connection at once.
+After connecting, the `pong` follows all stored messages. Clients wait for it before they send a clipboard text, so that they know the newest roster.
 A close frame means the connection is over: do not wait for TCP to end.
 Close code 4001 means the device was removed.
 
@@ -52,6 +53,7 @@ The sender picks a random content key for each message:
 Receivers ignore senders that are not in their roster. The JSON is one of:
 
 - `{"kind":"clip","ts":<unix ms>,"text":...}`, slot `clip`, one hour. Receivers drop older clips. Text is limited to 256 KiB of UTF-8.
+  With `"one":true`, slot `one-<first 13 characters of the sender>-<and of the receiver>`, it was sent to one device by hand. Receivers take it from any device that is not a guest, also without the shared clipboard.
 - `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...,"guest":<bool>,"clip":<bool>,"rev":<n>}],"removed":[<device id>]}`, slot `roster-<sender>`, 90 days. See *Changing the roster*.
 
 - `{"kind":"file","file":<file id>,"name":...,"size":<bytes>,"key":<file key>}`, slot `file-<first 27 characters of the file id>`, 24 hours. With `"dir":<path>`, a phone saves it in that folder if the sender may browse it, and otherwise in Downloads.
@@ -152,6 +154,7 @@ Two members can change the roster at the same time, or while one of them is offl
 
 `clip` says whether a device takes part in the shared clipboard. It is missing if that is the default, which is yes, except for guests.
 All members obey it, so turning it off on one device is enough. A device that is off for the clipboard gets no texts, and none are taken from it.
+That is about automatic sharing: a text can still be sent to one device by hand.
 Changes that the relay has not confirmed are sent again after a restart.
 
 ## Guests

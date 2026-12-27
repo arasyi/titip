@@ -158,11 +158,12 @@ class Storage(private val root: File, private val now: () -> Long = System::curr
     }
 }
 
-/** Answers computers that may see this phone's files. PROTOCOL.md describes the messages. */
+/** Answers devices that may see this phone's files. PROTOCOL.md describes the messages. */
 class Browse(
     private val context: Context,
     private val files: Files,
     private val allowed: (String) -> Boolean,
+    private val readonly: (String) -> Boolean,
     private val tell: (String, JSONObject) -> Unit, // on the main thread
     private val announce: (JSONObject, List<String>) -> Unit,
 ) {
@@ -205,14 +206,14 @@ class Browse(
         main.postDelayed(news, NEWS_MS)
     }
 
-    /** Where a computer wants a file to be saved, or null for Downloads. */
+    /** Where a device wants a file to be saved, or null for Downloads. */
     fun folder(from: String, path: String?): File? {
-        if (path == null || refusal(from) != null) return null
+        if (path == null || refusal(from) != null || readonly(from)) return null
         return try { inside(root, path).takeIf { it.isDirectory } } catch (e: IOException) { null }
     }
 
     private fun refusal(from: String) = when {
-        !allowed(from) -> "This computer may not see the phone's files yet. Open Titip on the phone and turn it on under File access."
+        !allowed(from) -> "This device may not see the phone's files yet. Open Titip on the phone, and turn on File access in the settings of this device."
         !Environment.isExternalStorageManager() -> "Titip needs the All files access permission. Open Titip on the phone and turn on File access again."
         else -> null
     }
@@ -228,22 +229,24 @@ class Browse(
         fun error(s: String) = tell(from, answer(req, true, JSONObject().put("error", s)))
         refusal(from)?.let { return error(it) }
         if (what == "change") {
+            if (readonly(from)) return error("This device may only look at these files")
             // The relay could deliver a message again, and deleting twice can hit a newer file.
             if (req in changed) return
             if (Math.abs(System.currentTimeMillis() - m.getLong("ts")) > MAX_AGE_MS) {
-                return error("Nothing was changed, because the clocks of the phone and the computer differ.")
+                return error("Nothing was changed, because the clocks of the two devices differ.")
             }
             changed.addLast(req)
             if (changed.size > 1000) changed.removeFirst()
         }
         if (what == "list") newestList = req
+        val only = readonly(from)
         working[req] = from
         follow()
         val worker = when (what) { "change" -> changes; "pictures" -> pictures; else -> lists }
         worker.execute {
             val a = try {
                 when (what) {
-                    "list" -> list(req, ask)
+                    "list" -> list(req, ask).put("readonly", only).apply { if (only) put("trash", 0) }
                     "tree" -> tree(ask)
                     "pictures" -> pictures(ask)
                     "change" -> change(ask)
@@ -256,14 +259,14 @@ class Browse(
         }
     }
 
-    private class Entry(val name: String, a: BasicFileAttributes) {
+    private class Found(val name: String, a: BasicFileAttributes) {
         val dir = a.isDirectory
         val size = if (dir) 0 else a.size()
         val time = a.lastModifiedTime().toMillis()
     }
 
     private fun entry(f: File, name: String) = try {
-        Entry(name, readAttributes(f.toPath(), BasicFileAttributes::class.java))
+        Found(name, readAttributes(f.toPath(), BasicFileAttributes::class.java))
     } catch (e: IOException) { null } // deleted in the meantime
 
     private fun list(req: String, m: JSONObject): JSONObject {
@@ -280,14 +283,14 @@ class Browse(
                 .filter { it != dir && !it.name.startsWith(".") && it.name.contains(find, true) }
                 .mapNotNull { entry(it, it.relativeTo(dir).path) }.toList()
         }
-        val byName = compareBy(String.CASE_INSENSITIVE_ORDER, Entry::name)
+        val byName = compareBy(String.CASE_INSENSITIVE_ORDER, Found::name)
         var order = when (m.optString("sort")) {
-            "time" -> compareByDescending(Entry::time).then(byName)
-            "size" -> compareByDescending(Entry::size).then(byName)
+            "time" -> compareByDescending(Found::time).then(byName)
+            "size" -> compareByDescending(Found::size).then(byName)
             else -> byName
         }
         if (m.optBoolean("reverse")) order = order.reversed()
-        val sorted = shown.sortedWith(compareByDescending(Entry::dir).then(order))
+        val sorted = shown.sortedWith(compareByDescending(Found::dir).then(order))
         val start = m.optInt("from").coerceIn(0, sorted.size)
         return JSONObject().put("total", sorted.size)
             .put("entries", JSONArray(sorted.drop(start).take(PAGE).map {

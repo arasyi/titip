@@ -32,7 +32,7 @@ Titip: clipboard sync between your own devices
   titip pair                     show a pairing code and wait for the new device
   titip devices                  list the devices in the group
   titip remove <device id>       remove a device from the group
-  titip send                     send stdin as a clipboard text
+  titip send [<device id>]       send stdin as a clipboard text, to all or to one device
   titip send-file <path> [<device id> [<its folder>]]
                                  send a file
   titip ls <device id> [folder]  list a folder of a device that allows it
@@ -158,11 +158,17 @@ fn main() -> Result<()> {
             }
             c.save()
         }
-        ["send"] => {
+        ["send", ref to @ ..] if to.len() <= 1 => {
             let _lock = config::lock()?;
             let (c, text) = (Config::load()?, stdin()?);
             if text.is_empty() || text.len() > MAX_TEXT {
                 bail!("the text must have 1 to {MAX_TEXT} bytes");
+            }
+            if let Some(&to) = to.first() {
+                if !c.peers().any(|d| d.id == to) {
+                    bail!("no other device has the id {to}; see `titip devices`");
+                }
+                return drive(c, Some(Cmd::ClipTo { to: to.into(), text }), 30, |e| matches!(e, Event::Sent).then_some(()));
             }
             if !c.peers().any(|d| c.perm(&d.id).clipboard) {
                 bail!("no other device shares the clipboard with this one");

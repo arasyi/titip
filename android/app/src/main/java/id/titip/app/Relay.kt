@@ -54,6 +54,7 @@ class Relay(
     private var ws: WebSocket? = null
     private var session = 0 // callbacks of older connections are ignored
     private var failures = 0
+    private var current = false // all stored messages have arrived
     private var left: (() -> Unit)? = null // set while leaving the group
     private val retry = Runnable { connect() }
     private val checkFailed = Runnable { connect() }
@@ -80,28 +81,32 @@ class Relay(
                 }
             }
             .build()
-        fun current(f: () -> Unit) = main.post { if (session == mine) f() }
+        fun ifCurrent(f: () -> Unit) = main.post { if (session == mine) f() }
         ws = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                current {
+                ifCurrent {
                     failures = 0
                     status = if (group.invite == null) Status.CONNECTED else Status.JOINING
-                    outbox.values.forEach { webSocket.send(it.text) }
+                    // The answer comes after all stored messages. A text must wait for that, because one
+                    // of them can say that a device does not share the clipboard any more.
+                    current = false
+                    webSocket.send("ping")
+                    outbox.forEach { (purpose, f) -> if (purpose != "clip") webSocket.send(f.text) }
                     askToJoin()
                     if (group.invite == null && (group.untold.isNotEmpty() || group.told != group.roster)) tellChanges()
                 }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                current { receive(text) }
+                ifCurrent { receive(text) }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                current { lost("closed by relay: $code", code == REMOVED) }
+                ifCurrent { lost("closed by relay: $code", code == REMOVED) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                current { lost(t.toString(), response?.code == 401) }
+                ifCurrent { lost(t.toString(), response?.code == 401) }
             }
         })
     }
@@ -145,6 +150,13 @@ class Relay(
     fun send(text: String, onSent: (Boolean) -> Unit) {
         clip = Clip(System.currentTimeMillis(), text, onSent).also(::sendClip)
         check() // reconnects if the connection is down or dead
+    }
+
+    /** To one device, whether or not it is part of the shared clipboard. */
+    fun sendTo(to: String, text: String, onSent: (Boolean) -> Unit) {
+        sendMessage("one-${group.device.take(13)}-${to.take(13)}", CLIP_TTL_S, JSONObject().put("kind", "clip")
+            .put("ts", System.currentTimeMillis()).put("text", text).put("one", true), onSent, listOf(to))
+        check()
     }
 
     fun remove(id: String) {
@@ -213,6 +225,15 @@ class Relay(
         near(id, JSONObject().put("body", body).put("key", keys.getString(to)).toString()) { tell(id, body, keys) }
     }
 
+    /** Opens a sealed message that came directly. */
+    fun open(from: String, text: String): JSONObject? = try {
+        val m = JSONObject(text)
+        Crypto.openMessage(group, m.getString("id"), from, m.getString("body"), m.getString("key"))
+    } catch (e: Exception) {
+        Log.w(TAG, "ignored an answer: ${e.javaClass.simpleName}")
+        null
+    }
+
     private fun tell(id: String, body: String, keys: JSONObject) {
         if (online) ws?.send(JSONObject().put("t", "msg").put("id", id)
             .put("body", body).put("keys", keys).toString())
@@ -243,7 +264,7 @@ class Relay(
                       done: (Boolean) -> Unit = {}) {
         val f = Frame(id, frame.put("id", id).toString(), done)
         outbox[purpose] = f
-        if (online) ws?.send(f.text)
+        if (online && (current || purpose != "clip")) ws?.send(f.text)
     }
 
     /** Repeated until the inviting device answers with a roster. */
@@ -284,7 +305,13 @@ class Relay(
 
     private fun receive(text: String) {
         main.removeCallbacks(checkFailed)
-        if (text == "pong") return
+        if (text == "pong") {
+            if (!current) {
+                current = true
+                outbox["clip"]?.let { ws?.send(it.text) }
+            }
+            return
+        }
         try {
             val m = JSONObject(text)
             val id = m.optString("id")
@@ -298,14 +325,16 @@ class Relay(
                     val p = Crypto.openMessage(group, id, m.getString("from"),
                         m.getString("body"), m.getString("key"))
                     // Questions are never stored, and [Browse] remembers those that change something.
-                    if (p.getString("kind") !in listOf("ask", "check", "route")) seen.addLast(id)
+                    if (p.getString("kind") !in listOf("ask", "answer", "progress", "check", "route")) seen.addLast(id)
                     if (seen.size > 1000) seen.removeFirst()
                     when (p.getString("kind")) {
                         "clip" -> {
                             val age = System.currentTimeMillis() - p.getLong("ts")
-                            if (group.perm(m.getString("from")).clipboard && age <= CLIP_TTL_S * 1000) onClip(id, p.getString("text"))
+                            // Somebody else's device cannot put a text here by itself.
+                            val from = group.perm(m.getString("from"))
+                            if ((from.clipboard || (p.optBoolean("one") && !from.guest)) && age <= CLIP_TTL_S * 1000) onClip(id, p.getString("text"))
                         }
-                        "ask", "fetch", "lan", "offer", "check", "route" -> onAsk(m.getString("from"), p)
+                        "ask", "answer", "progress", "refused", "fetch", "lan", "offer", "check", "route" -> onAsk(m.getString("from"), p)
                         "file" -> onFile(m.getString("from"), p) { seen.remove(id) }
                         "roster" -> adopt(m.getString("from"), p)
                     }

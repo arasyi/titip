@@ -1,0 +1,10 @@
+{
+  "name": "titip-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "send_metrics": false,
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
+  // Durable Objects on the free plan must use the SQLite backend.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+}

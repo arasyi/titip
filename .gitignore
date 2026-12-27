@@ -1,0 +1,12 @@
+node_modules/
+.wrangler/
+.dev.vars
+target/
+dist/
+.gradle/
+build/
+local.properties
+*.apk
+*.jks
+.DS_Store
+worker-configuration.d.ts

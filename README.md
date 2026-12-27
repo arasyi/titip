@@ -11,14 +11,14 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 | Relay (Cloudflare Worker) | `relay/` | deployed |
 | Mac app and CLI (Rust) | `desktop/` | text clipboard, files, browsing, control |
 | Android app (Kotlin, Android 13+) | `android/` | text clipboard, files, browsing, control |
-| Presentation control, Windows, Linux | | planned, in that order |
+| Windows, Linux | | planned, in that order |
 
 Each device has its own keys. A pairing code works for one device and expires after five minutes.
 Any of your devices can remove another one, for example a lost phone.
 A device can also belong to *someone else*: it then does not get your clipboard, and cannot add or remove devices.
 What is shared with each device can be changed in its settings, on the Mac and on the phone.
 A device that is not part of the shared clipboard shares no copied text automatically with any of your devices. Any of them can change this, also for itself.
-You can still send your clipboard to a single device, or from one: *Send* in the settings of a device. Files and browsing are decided by each device for itself.
+You can still send your clipboard to a single device, or from one: open its settings, and choose *Send Clipboard* on the Mac or *Send* on the phone. Files and browsing are decided by each device for itself.
 A server can hold several independent groups, but a device is in one group only.
 
 ## Set up
@@ -54,7 +54,7 @@ adb install --user 0 -r android/app/build/outputs/apk/release/app-release.apk
 On the Mac choose *Add Device* in the Titip window. Then scan the code in the phone app.
 Then allow running in the background, and add the Quick Settings tile.
 
-To send files from the phone, share them to Titip from any app, or tap the file button next to a device.
+To send files from the phone, share them to Titip from any app, or tap *Send file* under a device.
 Received files are saved in Downloads.
 
 Files go directly between the phone and the Mac when both are on the same network, and through the relay otherwise.
@@ -74,7 +74,7 @@ On the Mac, use *Browse* in the Titip window. It shows icons or a list, previews
 Double-click opens, and a right-click or the strip at the bottom has the rest: download, rename, copy, move and delete.
 Folders can be downloaded too, and files of any size. Files dropped on the window are added to the open folder.
 
-On the phone, tap the folder button next to a device. A tap opens a folder, a preview, or a file, which is first downloaded. Hold an entry to select it.
+On the phone, tap *Browse* under a device. A tap opens a folder, a preview, or a file, which is first downloaded. Hold an entry to select it.
 Files up to 200 MB can be downloaded to a phone, but not whole folders yet.
 
 What you delete stays in a trash folder on that device for a week. *Undo* brings it back, and *Empty Trash*, shown at the top level, removes it at once.
@@ -95,7 +95,7 @@ Without it, macOS asks again after every update.
 
 ## Updates and releases
 
-The apps look for a new version once a day and ask before they install it. This can be turned off in the settings on the Mac, and in the menu on the phone.
+The apps look for a new version once a day and ask before they install it. This can be turned off in the settings on the Mac, and on the phone.
 The downloads are on <https://arasyi.github.io/titip/>. This repository is private, and the page has only the `site` folder and the released files.
 
 To make a release, commit your work on `main` and run:

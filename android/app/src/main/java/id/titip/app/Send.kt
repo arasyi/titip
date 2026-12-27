@@ -23,8 +23,10 @@ import androidx.compose.ui.unit.dp
 
 /** Asks which device gets something. The last choice, if there is one, is for no device in particular. */
 @OptIn(ExperimentalMaterial3Api::class)
-private fun ComponentActivity.choose(title: String, peers: List<Device>, all: String?, chosen: (String?) -> Unit) {
+private fun ComponentActivity.choose(title: String, peers: List<Device>, all: String?, then: (String?) -> Unit) {
     enableEdgeToEdge()
+    // Reading a large file can take a while, so the question goes away first.
+    fun chosen(to: String?) { setContent {}; then(to) }
     setContent { TitipTheme {
         ModalBottomSheet({ finish() }, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {

@@ -2,7 +2,9 @@ package id.titip.app
 
 import android.text.format.DateUtils
 import android.text.format.Formatter
+import android.view.WindowInsetsController
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -287,16 +289,28 @@ private fun Picture(x: Explorer, e: Entry, modifier: Modifier, icon: Dp) {
 /** The large preview. */
 @Composable
 private fun Look(x: Explorer, first: Entry) {
-    val context = LocalContext.current
     val all = remember(x.entries) { x.entries.filter { it.canPreview } }
     val pager = rememberPagerState(maxOf(0, all.indexOf(first))) { all.size }
     val now = all.getOrNull(pager.currentPage) ?: return
     LaunchedEffect(now) { x.look(now) }
+    // The clock and the other signs of the phone have to be white on black.
+    val window = LocalActivity.current?.window
+    DisposableEffect(window) {
+        val bars = window?.insetsController
+        val dark = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        val before = bars?.systemBarsAppearance ?: 0
+        bars?.setSystemBarsAppearance(0, dark)
+        onDispose { bars?.setSystemBarsAppearance(before, dark) }
+    }
     Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
         CompositionLocalProvider(LocalContentColor provides Color.White) {
             Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton({ x.looking = null }) { Symbol(R.drawable.ic_close, "Close preview") }
-                Text(now.base, Modifier.weight(1f).padding(horizontal = 8.dp), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                    Text(now.base, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.titleMedium)
+                    Text(about(now) + if (now.isVideo) ". Download it to play it." else "", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.7f))
+                }
                 IconButton({ x.looking = null; x.download(listOf(now)) }) { Symbol(R.drawable.ic_download, "Download") }
             }
             HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { i ->
@@ -308,8 +322,6 @@ private fun Look(x: Explorer, first: Entry) {
                     else if (x.large[k] == null && x.pictures[k] == null) Text("This file has no preview")
                 }
             }
-            Text(Formatter.formatShortFileSize(context, now.size) + if (now.isVideo) ". Download the video to play it." else "",
-                Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
         }
     }
 }

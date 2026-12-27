@@ -175,7 +175,7 @@ private fun DeviceCard(d: Device, state: UiState, actions: Actions, manage: () -
         val way = state.ways[d.id]
         val more = "Someone else's".takeIf { d.guest }
         Line(start = { Badge(state.icon(d)) }, title = d.name, detail = if (way == null && more == null) null else {{ Route(way, more) }}) {
-            IconButton(manage) { Symbol(R.drawable.ic_tune, "Settings for ${d.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            IconButton(manage, Modifier.offset(x = 12.dp)) { Symbol(R.drawable.ic_tune, "Settings for ${d.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp), Arrangement.spacedBy(8.dp)) {
             Act(R.drawable.ic_folder, "Browse", "Browse ${d.name}") { actions.browse(d) }

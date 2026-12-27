@@ -60,7 +60,7 @@ $adb shell input keyevent BACK; sleep 3
 [[ -z $(ls $TITIP_HOME/in1 $c/in | grep foto) ]] && echo "ok    going back sends nothing" || { echo "FAIL  sent after going back"; fail=1; }
 share
 # Both are named after this computer, so take the first entry and see who got the file.
-first=$(ui | tr '>' '\n' | grep 'android:id/text1' | head -1 | grep -oE ' text="[^"]*"' | cut -d'"' -f2)
+first=$(ui | tr '>' '\n' | grep -oE ' text="[^"]+"' | cut -d'"' -f2 | grep -A1 -x 'Send to' | tail -1)
 tap "$first"; shot 4-sending
 expect "one device gets it" 15 'cmp -s $f "$TITIP_HOME/in1/foto e2e.jpg" || cmp -s $f "$c/in/foto e2e.jpg"'; sleep 2
 [[ $(ls $TITIP_HOME/in1 $c/in | grep -c foto) -eq 1 ]] && echo "ok    and the other does not" || { echo "FAIL  both got it"; fail=1; }

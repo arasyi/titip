@@ -25,7 +25,11 @@ use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
 };
 
-const POLL: Duration = Duration::from_millis(400);
+const POLL: Duration = Duration::from_millis(300);
+/// Apps clear the clipboard, write the text, and may then mark it as private, but only the first
+/// step is signalled. So wait before reading, and keep looking for a while if there is no text yet.
+const SETTLE: Duration = Duration::from_millis(200);
+const GIVE_UP: Duration = Duration::from_secs(3);
 
 enum Ui {
     Net(Event),
@@ -82,6 +86,7 @@ pub fn run(cfg: Config) -> Result<()> {
     let mut last_local = 0u64;
     let mut last_text = String::new();
     let mut next_poll = Instant::now();
+    let mut copied: Option<Instant> = None; // a change that has not been read yet
 
     events.run(move |event, target, flow| {
         let _keep = &lock;
@@ -137,6 +142,7 @@ pub fn run(cfg: Config) -> Result<()> {
                         // Five seconds allow for clocks that differ a little.
                         if ts + 5000 >= last_local {
                             clip.set(&text);
+                            copied = None;
                             last_text = text;
                         }
                         ("Connected, clipboard received".to_owned(), true)
@@ -183,10 +189,14 @@ pub fn run(cfg: Config) -> Result<()> {
             next_poll = Instant::now() + POLL;
             if clip.changed() {
                 last_local = now_ms();
-                if !pause.is_checked()
-                    && let Some(t) = clip.text()
-                    && t != last_text
-                {
+                copied = Some(Instant::now());
+            }
+            if let Some(since) = copied.map(|t| t.elapsed()).filter(|&d| d >= SETTLE) {
+                let text = clip.text();
+                if text.is_some() || since > GIVE_UP {
+                    copied = None;
+                }
+                if let Some(t) = text.filter(|t| !pause.is_checked() && *t != last_text) {
                     if t.len() <= MAX_TEXT {
                         last_text = t.clone();
                         let _ = send.send(Cmd::Clip(t));

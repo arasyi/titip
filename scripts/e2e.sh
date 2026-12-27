@@ -34,6 +34,9 @@ expect "other device connects" 10 'grep -q connected $tmp/b.log'
 sleep 2
 copy "from mac"
 expect "copy on the Mac reaches the other device" 5 'got "from mac"'
+# Apps clear the clipboard first and write the text a moment later; only the first step is signalled.
+pbjs "p.clearContents; delay(0.6); p.setStringForType('slow copy',\$.NSPasteboardTypeString); ''" >/dev/null
+expect "a slowly written copy is not missed" 5 'got "slow copy"'
 echo -n "from phone" | TITIP_HOME=$C $bin send
 expect "text from a device that joined through another lands on the Mac clipboard" 5 '[[ $(paste) == "from phone" ]]'
 sleep 1

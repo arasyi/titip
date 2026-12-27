@@ -81,4 +81,5 @@ scripts/e2e-android.sh <relay URL>     # emulator only, clears the app's data
 scripts/e2e-browse.sh <relay URL>      # the same
 scripts/e2e-folder.sh <relay URL>      # the same
                                        # TITIP_LAN=off tests without the local network
+scripts/e2e-direct.sh <relay URL>      # loses the local network in the middle of a transfer
 ```

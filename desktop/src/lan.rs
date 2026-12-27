@@ -62,6 +62,7 @@ pub struct Lan {
 impl Drop for Lan {
     fn drop(&mut self) {
         self.server.abort();
+        self.state.lock().unwrap().keys.clear(); // also refuses devices that are still connected
     }
 }
 

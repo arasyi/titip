@@ -111,7 +111,8 @@ class Files(
 
     private val relay = Route(group.relay)
     private val nearHttp = http.newBuilder().proxy(Proxy.NO_PROXY)
-        .connectTimeout(800, TimeUnit.MILLISECONDS).callTimeout(30, TimeUnit.SECONDS).build()
+        .connectTimeout(800, TimeUnit.MILLISECONDS).readTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(6, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
     private val addresses = ConcurrentHashMap<String, List<String>>()
     private class Known(val route: Route?, val until: Long)
     private val routes = mutableMapOf<String, Known>()

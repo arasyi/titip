@@ -4,6 +4,7 @@
 source ${0:A:h}/android-lib.sh
 
 $adb shell pm clear id.titip.app >/dev/null
+[[ $TITIP_LAN == on ]] && $adb shell pm grant id.titip.app android.permission.ACCESS_LOCAL_NETWORK
 $adb shell pm grant id.titip.app android.permission.POST_NOTIFICATIONS
 $adb shell appops set id.titip.app MANAGE_EXTERNAL_STORAGE default
 $adb shell "rm -rf /sdcard/Pictures/e2e /sdcard/Download/new*.bin; mkdir -p /sdcard/Pictures/e2e/many /sdcard/Pictures/e2e/empty; cd /sdcard/Pictures/e2e; echo x > .hidden; i=1000; while [ \$i -lt 2500 ]; do : > many/f\$i.txt; i=\$((i+1)); done"
@@ -31,9 +32,11 @@ says "a folder is listed" '$bin ls $phone Pictures/e2e' "2500000  foto é 1.jpg"
 [[ $($bin ls $phone Pictures/e2e) == *hidden* ]] && { echo "FAIL  hidden file listed"; fail=1; }
 says "paths cannot leave the storage" '$bin ls $phone ../..' "Not in the phone"
 says "a long folder comes in pages" '$bin ls $phone Pictures/e2e/many' "and 500 more"
-$bin get $phone "Pictures/e2e/foto é 1.jpg" $TITIP_HOME/in; cmp $f "$TITIP_HOME/in/foto é 1.jpg" && echo "ok    a file is downloaded intact" || fail=1
+how() { [[ $(cat $TITIP_HOME/how) == *local\ network* ]] && echo on || echo off; }
+route() { [[ $(how) == $TITIP_LAN ]] && echo "ok    $1, local network $TITIP_LAN" || { echo "FAIL  $1: expected $TITIP_LAN: $(cat $TITIP_HOME/how)"; fail=1; }; }
+sleep 1; $bin get $phone "Pictures/e2e/foto é 1.jpg" $TITIP_HOME/in 2>$TITIP_HOME/how; route "from the phone"; cmp $f "$TITIP_HOME/in/foto é 1.jpg" && echo "ok    a file is downloaded intact" || fail=1
 says "a missing file is explained" '$bin get $phone Pictures/none $TITIP_HOME/in' "does not exist"
-$bin send-file $f $phone Pictures/e2e/empty && $bin send-file $f $phone Pictures/e2e/empty || fail=1
+$bin send-file $f $phone Pictures/e2e/empty 2>$TITIP_HOME/how && route "to the phone" && $bin send-file $f $phone Pictures/e2e/empty || fail=1
 expect "a file is added to the chosen folder" 10 '$adb exec-out "cat /sdcard/Pictures/e2e/empty/new.bin 2>/dev/null" | cmp -s - $f'
 expect "a second one keeps the first" 10 '$adb exec-out "cat \"/sdcard/Pictures/e2e/empty/new (2).bin\" 2>/dev/null" | cmp -s - $f'
 $bin send-file $f $phone ../../data || fail=1
@@ -69,7 +72,7 @@ says "deleting can be undone" "c '\"op\":\"restore\",\"to\":\"$undo\",\"paths\":
 [[ $($adb shell 'ls /sdcard/Pictures/e2e/baru/many | wc -l') -eq 1500 ]] && echo "ok    and everything is back" || { echo "FAIL  undo"; fail=1; }
 
 # The window: open folders by double click, load the second page, download, and change things.
-echo "{\"receive_dir\":\"$TITIP_HOME/win\",\"view\":\"icons\",\"sort\":\"name\"}" > $TITIP_HOME/settings.json
+echo "{\"lan\":$([[ $TITIP_LAN == on ]] && echo true || echo false),\"receive_dir\":\"$TITIP_HOME/win\",\"view\":\"icons\",\"sort\":\"name\"}" > $TITIP_HOME/settings.json
 js="let done={};const once=(k,ok,act)=>{if(ok&&!done[k]){done[k]=1;act()}};const Q=(x)=>document.querySelector(x);
 const find=(t)=>[...document.querySelectorAll('.entry')].find(e=>e.title===t);const dbl=(e)=>e.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
 const press=(t)=>[...document.querySelectorAll('#foot button')].find(e=>e.textContent===t);

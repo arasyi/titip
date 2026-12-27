@@ -6,6 +6,7 @@ mod config;
 mod crypto;
 mod files;
 mod folder;
+mod lan;
 mod net;
 #[cfg(target_os = "macos")]
 mod settings;
@@ -160,7 +161,7 @@ fn main() -> Result<()> {
                         let _ = std::io::stdout().flush();
                     }
                     Event::Transfer(t) if t.state == Progress::Done => {
-                        println!("file: {}", t.path.as_ref().unwrap().display());
+                        println!("file{}: {}", if t.direct { " (direct)" } else { "" }, t.path.as_ref().unwrap().display());
                         let _ = std::io::stdout().flush();
                     }
                     Event::Transfer(t) if matches!(t.state, Progress::Failed(_)) => {
@@ -239,6 +240,9 @@ fn finished(t: &net::Transfer) -> Option<Result<()>> {
     match &t.state {
         Progress::Waiting | Progress::Active => None,
         Progress::Done => {
+            if t.direct {
+                eprintln!("over the local network");
+            }
             if !t.note.is_empty() {
                 eprintln!("{}", t.note);
             }
@@ -264,6 +268,9 @@ async fn drive_in<T>(
     let (ev, mut evs) = mpsc::unbounded_channel();
     let dir = dir.or_else(dirs::download_dir).unwrap_or_else(|| ".".into());
     let (client, tx) = Client::new(cfg, None, dir, std::sync::Arc::new(move |e| drop(ev.send(e))));
+    if std::env::var("TITIP_LAN").is_ok_and(|v| v == "on") {
+        let _ = tx.send(Cmd::Lan(true));
+    }
     if let Some(c) = cmd {
         let _ = tx.send(c);
     }

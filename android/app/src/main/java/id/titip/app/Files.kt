@@ -8,6 +8,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
@@ -19,13 +20,17 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.SequenceInputStream
+import java.net.Proxy
 import java.nio.ByteBuffer
 import java.util.Enumeration
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -47,6 +52,7 @@ data class Transfer(
     val uri: Uri? = null, // of a received file
     val folder: String = "Downloads", // where it was saved
     val bundle: Boolean = false, // one of many parts of a folder
+    val direct: Boolean = false, // over the local network
 )
 
 /** The file is no longer on the relay: expired, or removed by its sender. */
@@ -54,6 +60,10 @@ class Gone : IOException("The file is no longer available")
 class Refused(why: String) : IOException(why)
 
 fun chunkCount(size: Long) = maxOf(1, ((size + CHUNK - 1) / CHUNK).toInt())
+/** Proves to a computer on the same network that a request comes from this phone. */
+fun lanToken(pairKey: ByteArray, method: String, path: String) =
+    Crypto.kdf(pairKey, "titip/v2/lan|$method|$path").toHex()
+
 private fun aad(file: String, n: Int) = "v2|file|$file|$n"
 
 /** The last part of the name, without anything that could leave the folder or hide the file. */
@@ -86,7 +96,7 @@ class Files(
         Thread { http.dispatcher.cancelAll(); http.connectionPool.evictAll() }.start()
     }
 
-    private fun report(t: Transfer) = main.post { if (!stopped) onChange(t) }
+    private fun report(t: Transfer) { main.post { if (!stopped) onChange(t) } }
 
     /** Keeps the processor on while a transfer runs with the screen off. */
     private fun run(job: () -> Unit) = jobs.execute {
@@ -96,16 +106,58 @@ class Files(
         try { job() } finally { if (lock.isHeld) lock.release() }
     }
 
-    /** Repeats a request while the network or the relay has a problem. */
-    private fun call(method: String, path: String, body: ByteArray? = null): ByteArray {
-        val req = Request.Builder()
-            .url("${group.relay}/v1/rooms/${group.room}/files/$path?device=${group.device}")
-            .header("Authorization", "Bearer ${group.token}")
+    /** Where file requests go: the relay, or a computer on the same network, with the key shared with it. */
+    private class Route(val base: String, val key: ByteArray? = null)
+
+    private val relay = Route(group.relay)
+    private val nearHttp = http.newBuilder().proxy(Proxy.NO_PROXY)
+        .connectTimeout(800, TimeUnit.MILLISECONDS).callTimeout(30, TimeUnit.SECONDS).build()
+    private val addresses = ConcurrentHashMap<String, List<String>>()
+    private class Known(val route: Route?, val until: Long)
+    private val routes = mutableMapOf<String, Known>()
+
+    /** Where a computer says it can be reached directly. */
+    fun setAddresses(device: String, urls: List<String>) {
+        addresses[device] = urls.filter { it.matches(Regex("http://[0-9.]+:[0-9]+")) }.take(4)
+        synchronized(routes) { routes.remove(device) }
+    }
+
+    private fun request(route: Route, method: String, path: String, body: ByteArray? = null): Request {
+        val token = if (route.key == null) group.token else lanToken(route.key, method, path)
+        return Request.Builder()
+            .url("${route.base}/v1/rooms/${group.room}/files/$path?device=${group.device}")
+            .header("Authorization", "Bearer $token")
             .method(method, body?.toRequestBody()).build()
+    }
+
+    /** The way to a computer on this network, if it answers and is the one it should be. */
+    private fun direct(device: String): Route? = synchronized(routes) {
+        val now = SystemClock.elapsedRealtime()
+        routes[device]?.takeIf { now < it.until }?.let { return it.route }
+        val peer = group.peers.find { it.id == device } ?: return null
+        val key = Crypto.pairKey(group.private, peer.pub)
+        val found = addresses[device].orEmpty().map { Route(it, key) }.find { r ->
+            val nonce = randomBytes(16).toHex()
+            try {
+                nearHttp.newCall(request(r, "GET", "ping/$nonce")).execute().use {
+                    it.isSuccessful && it.body.string() == lanToken(key, "PONG", nonce)
+                }
+            } catch (e: IOException) { false }
+        }
+        routes[device] = Known(found, now + if (found != null) 30_000 else 10_000)
+        found
+    }
+
+    private fun forget(device: String) = synchronized(routes) { routes.remove(device) }
+
+    /** Repeats a request while the network or the relay has a problem. */
+    private fun call(route: Route, method: String, path: String, body: ByteArray? = null): ByteArray {
+        val req = request(route, method, path, body)
+        val (client, tries) = if (route.key == null) http to TRIES else nearHttp to 2
         var attempt = 0
         while (true) {
             val error = try {
-                http.newCall(req).execute().use { r ->
+                client.newCall(req).execute().use { r ->
                     when {
                         r.isSuccessful -> return r.body.bytes()
                         r.code == 404 -> throw Gone()
@@ -114,14 +166,14 @@ class Files(
                     }
                 }
             } catch (e: Gone) { throw e } catch (e: Refused) { throw e } catch (e: IOException) { e }
-            if (stopped || ++attempt >= TRIES) throw error
+            if (stopped || ++attempt >= tries) throw error
             Thread.sleep(minOf(500L shl attempt, 15_000L))
         }
     }
 
-    /** The relay also deletes files by itself after a day, so a failure does not matter. */
-    private fun delete(id: String) {
-        try { call("DELETE", id) } catch (e: Exception) { Log.i("Titip", "cannot delete a file: $e") }
+    /** Both also delete files by themselves after a day, so a failure does not matter. */
+    private fun delete(route: Route, id: String) {
+        try { call(route, "DELETE", id) } catch (e: Exception) { Log.i("Titip", "cannot delete a file: $e") }
     }
 
     /** Runs a few requests at once and returns their results in order. */
@@ -165,7 +217,13 @@ class Files(
             }
             opened()
             t = t.copy(size = size)
-            upload(t, input, to, announce)
+            var first = true
+            upload(t, to, announce) {
+                // The permission to open it again may be gone by now, so go back to its start.
+                if (first) first = false else (input as FileInputStream).channel.position(0)
+                object : FilterInputStream(input) { override fun close() {} }
+            }
+            input.close()
         } catch (e: Exception) {
             report(t.copy(error = e.message ?: e.javaClass.simpleName))
         } finally {
@@ -178,7 +236,7 @@ class Files(
     fun send(file: File, id: String, to: List<String>, announce: (JSONObject, List<String>) -> Unit) = run {
         val t = Transfer(id, file.name, false, file.length())
         try {
-            upload(t, file.inputStream(), to, announce)
+            upload(t, to, announce) { file.inputStream() }
         } catch (e: Exception) {
             report(t.copy(error = e.message ?: e.javaClass.simpleName))
         }
@@ -192,13 +250,15 @@ class Files(
                    announce: (JSONObject, List<String>) -> Unit) = run {
         val t = Transfer(id, name, false, parts.sumOf { 4 + it.length }, bundle = true)
         try {
-            val streams = parts.asSequence().flatMap { p -> // opened one after the other
-                sequenceOf(ByteBuffer.allocate(4).putInt(p.item).array().inputStream(), PartStream(p))
-            }.iterator()
-            upload(t, SequenceInputStream(object : Enumeration<InputStream> {
-                override fun hasMoreElements() = streams.hasNext()
-                override fun nextElement() = streams.next()
-            }), to, announce)
+            upload(t, to, announce) {
+                val streams = parts.asSequence().flatMap { p -> // opened one after the other
+                    sequenceOf(ByteBuffer.allocate(4).putInt(p.item).array().inputStream(), PartStream(p))
+                }.iterator()
+                SequenceInputStream(object : Enumeration<InputStream> {
+                    override fun hasMoreElements() = streams.hasNext()
+                    override fun nextElement() = streams.next()
+                })
+            }
         } catch (e: Exception) {
             report(t.copy(error = e.message ?: e.javaClass.simpleName))
         }
@@ -217,35 +277,52 @@ class Files(
         override fun close() = file.close()
     }
 
-    private fun upload(start: Transfer, input: InputStream, to: List<String>,
-                       announce: (JSONObject, List<String>) -> Unit) = input.use {
+    /** Sends directly if the only recipient is near, and otherwise, or if that fails, through the relay. */
+    private fun upload(t: Transfer, to: List<String>, announce: (JSONObject, List<String>) -> Unit,
+                       open: () -> InputStream) {
+        if (t.size > MAX_FILE) throw Refused("Larger than 200 MB")
+        report(t)
+        val near = to.singleOrNull()?.let(::direct)
+        if (near != null) {
+            try {
+                return upload(near, t, to, announce, open())
+            } catch (e: IOException) {
+                Log.i("Titip", "not possible directly: $e")
+                forget(to.single())
+                if (stopped) throw e
+            }
+        }
+        upload(relay, t, to, announce, open())
+    }
+
+    private fun upload(route: Route, start: Transfer, to: List<String>,
+                       announce: (JSONObject, List<String>) -> Unit, source: InputStream): Unit = source.use { input ->
         var t = start
         val size = t.size
-        if (size > MAX_FILE) throw Refused("Larger than 200 MB")
-        report(t)
         val key = randomBytes(32)
-        call("POST", t.id, JSONObject().put("to", JSONArray(to)).put("size", size).toString().toByteArray())
+        call(route, "POST", t.id, JSONObject().put("to", JSONArray(to)).put("size", size).toString().toByteArray())
         try {
             for (group in (0 until chunkCount(size)).chunked(PARALLEL)) {
                 // Read in order, upload side by side.
                 val data = group.map { n ->
                     val want = minOf(CHUNK.toLong(), size - n.toLong() * CHUNK).toInt()
-                    n to it.readNBytes(want).also { d -> if (d.size != want) throw IOException("The file changed") }
+                    n to input.readNBytes(want).also { d -> if (d.size != want) throw IOException("The file changed") }
                 }
-                together(data.map { (n, d) -> { call("PUT", "${t.id}/$n", Crypto.sealBytes(key, aad(t.id, n), d)) } })
+                together(data.map { (n, d) -> { call(route, "PUT", "${t.id}/$n", Crypto.sealBytes(key, aad(t.id, n), d)) } })
                 t = t.copy(done = t.done + data.sumOf { (_, d) -> d.size })
                 report(t)
             }
-            if (it.read() != -1) throw IOException("The file changed")
+            if (input.read() != -1) throw IOException("The file changed")
         } catch (e: Exception) {
-            if (!stopped) delete(t.id)
+            if (!stopped) delete(route, t.id)
             throw e
         }
         val message = JSONObject().put("kind", "file").put("file", t.id).put("name", t.name)
             .put("size", size).put("key", key.toB64Url())
         if (t.bundle) message.put("bundle", true)
+        if (route.key != null) message.put("lan", true)
         main.post { if (!stopped) announce(message, to) }
-        report(t.copy(done = size, finished = true))
+        report(t.copy(done = size, finished = true, direct = route.key != null))
     }
 
     private fun copyLimited(from: InputStream, to: OutputStream): Long {
@@ -260,37 +337,75 @@ class Files(
         }
     }
 
+    private val received = ArrayDeque<String>() // files that must not be saved a second time
+    private val saving = ConcurrentHashMap<String, Any>()
+
+    private fun isDone(id: String) = synchronized(received) { id in received }
+
+    /** Lets only one job at a time save the same file: it can come directly and through the relay. */
+    private fun <T> alone(id: String, job: () -> T): T = synchronized(saving.computeIfAbsent(id) { Any() }) { job() }
+
+    private fun incoming(m: JSONObject, folder: File?) = Transfer(m.getString("file"), safeName(m.getString("name")),
+        true, m.getLong("size"), folder = folder?.name ?: "Downloads")
+
     /**
      * Saves a file in [folder], or in Downloads if that is null.
      * [failed] is called if it should be tried again later.
      */
     fun receive(message: JSONObject, folder: File?, failed: () -> Unit) {
-        val id = message.getString("file")
-        if (!id.matches(Regex("[0-9a-f]{32}"))) return
+        val t = incoming(message, folder)
+        if (!t.id.matches(Regex("[0-9a-f]{32}"))) return
+        if (!isDone(t.id)) report(t)
+        run {
+            alone(t.id) {
+                try {
+                    if (!isDone(t.id)) save(relay, message, t, folder)
+                } catch (e: Exception) {
+                    report(t.copy(error = e.message ?: e.javaClass.simpleName))
+                    if (e !is Gone) main.post(failed)
+                    return@alone
+                }
+                delete(relay, t.id) // tells the relay that this phone has it
+            }
+        }
+    }
+
+    /** Fetches a file from a computer on this network, and says whether that worked. */
+    fun receiveDirectly(from: String, message: JSONObject, folder: File?, answer: (Boolean) -> Unit) {
+        val t = incoming(message, folder)
+        if (!t.id.matches(Regex("[0-9a-f]{32}"))) return
+        run {
+            val ok = alone(t.id) {
+                try {
+                    if (!isDone(t.id)) save(direct(from) ?: return@alone false, message, t, folder)
+                    true
+                } catch (e: Exception) {
+                    Log.i("Titip", "not possible directly: $e")
+                    forget(from)
+                    report(t.copy(error = "The direct connection was lost")) // until it comes through the relay
+                    false
+                }
+            }
+            main.post { if (!stopped) answer(ok) }
+        }
+    }
+
+    private fun save(route: Route, message: JSONObject, start: Transfer, folder: File?) {
+        var t = start
+        if (t.size !in 0..MAX_FILE) throw Refused("Larger than 200 MB")
         val key = key32(message.getString("key"))
-        var t = Transfer(id, safeName(message.getString("name")), true, message.getLong("size"),
-            folder = folder?.name ?: "Downloads")
         report(t)
         fun download(out: OutputStream) = out.use {
             for (group in (0 until chunkCount(t.size)).chunked(PARALLEL)) {
-                together(group.map { n -> { Crypto.openBytes(key, aad(id, n), call("GET", "$id/$n")) } })
+                together(group.map { n -> { Crypto.openBytes(key, aad(t.id, n), call(route, "GET", "${t.id}/$n")) } })
                     .forEach { d -> it.write(d); t = t.copy(done = t.done + d.size) }
                 report(t)
             }
             if (t.done != t.size) throw Refused("The file is incomplete")
         }
-        run {
-            try {
-                if (t.size !in 0..MAX_FILE) throw Refused("Larger than 200 MB")
-                val uri = if (folder != null) saveIn(folder, t, ::download) else saveInDownloads(t, ::download)
-                report(t.copy(finished = true, uri = uri))
-            } catch (e: Exception) {
-                report(t.copy(error = e.message ?: e.javaClass.simpleName))
-                if (e !is Gone) main.post(failed)
-                return@run
-            }
-            delete(id) // tells the relay that this phone has it
-        }
+        val uri = if (folder != null) saveIn(folder, t, ::download) else saveInDownloads(t, ::download)
+        synchronized(received) { received.addLast(t.id); if (received.size > 1000) received.removeFirst() }
+        report(t.copy(finished = true, uri = uri, direct = route.key != null))
     }
 
     private fun mimeType(name: String) = MimeTypeMap.getSingleton()

@@ -1,7 +1,7 @@
 //! Encrypted file transfer through the relay. PROTOCOL.md describes the format.
 use crate::{
     config::{Config, Key32, random_hex},
-    crypto,
+    crypto, lan,
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, stream};
@@ -33,14 +33,21 @@ pub struct Http {
     client: Client,
     base: String,
     query: String,
-    token: String,
+    auth: Auth,
 }
 
-fn chunks(size: u64) -> u64 {
+#[derive(Clone)]
+enum Auth {
+    Relay(String),
+    /// The pair key, which proves each request on the local network.
+    Lan(Key32),
+}
+
+pub fn chunks(size: u64) -> u64 {
     size.div_ceil(CHUNK).max(1)
 }
 
-fn aad(file: &str, n: u64) -> String {
+pub fn aad(file: &str, n: u64) -> String {
     format!("v2|file|{file}|{n}")
 }
 
@@ -53,17 +60,31 @@ impl Http {
                 .build()?,
             base: format!("{}/v1/rooms/{}/files", cfg.relay, cfg.room),
             query: format!("?device={}", cfg.device),
-            token: cfg.token.clone(),
+            auth: Auth::Relay(cfg.token.clone()),
+        })
+    }
+
+    /// For the file server on this computer.
+    pub fn lan(cfg: &Config, port: u16, key: Key32) -> Result<Self> {
+        Ok(Http {
+            client: Client::builder().no_proxy().timeout(Duration::from_secs(30)).build()?,
+            base: format!("http://127.0.0.1:{port}/v1/rooms/{}/files", cfg.room),
+            query: format!("?device={}", cfg.device),
+            auth: Auth::Lan(key),
         })
     }
 
     /// Repeats a request while the network or the relay has a problem.
     async fn call(&self, method: Method, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
         let url = format!("{}/{path}{}", self.base, self.query);
+        let token = match &self.auth {
+            Auth::Relay(t) => t.clone(),
+            Auth::Lan(key) => lan::token(key, method.as_str(), path),
+        };
         let mut attempt = 0;
         loop {
             let sent = self.client.request(method.clone(), &url)
-                .bearer_auth(&self.token).body(body.clone()).send().await;
+                .bearer_auth(&token).body(body.clone()).send().await;
             let error = match sent {
                 Ok(r) if r.status().is_success() => match r.bytes().await {
                     Ok(b) => return Ok(b.to_vec()),
@@ -71,7 +92,9 @@ impl Http {
                 },
                 Ok(r) if r.status() == StatusCode::NOT_FOUND => return Err(Gone.into()),
                 Ok(r) if r.status().is_client_error() || r.status() == StatusCode::INSUFFICIENT_STORAGE => {
-                    bail!("{}", r.text().await.unwrap_or_default())
+                    let code = r.status();
+                    let why = r.text().await.unwrap_or_default();
+                    bail!("{}", if why.is_empty() { code.to_string() } else { why })
                 }
                 Ok(r) => anyhow::anyhow!("the relay answered {}", r.status()),
                 Err(e) => e.without_url().into(),

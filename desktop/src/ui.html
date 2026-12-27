@@ -186,6 +186,7 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
       <div class="card">
         <div class="row"><div class="grow"><div class="name">Name of this computer</div></div><input type="text" id="name" maxlength="40" style="width:230px" aria-label="Name of this computer"></div>
         <div class="row"><div class="grow"><div class="name">Open at login</div></div><input type="checkbox" class="switch" data-set="login" aria-label="Open at login"></div>
+        <div class="row"><div class="grow"><div class="name">Use the local network</div><div class="sub">Faster file transfers with your phone when both are on the same network</div></div><input type="checkbox" class="switch" data-set="lan" aria-label="Use the local network"></div>
         <div class="row"><div class="grow"><div class="name">Save received files in</div><div class="sub" id="dir"></div></div><button data-do="pickDir">Change…</button></div></div>
       <h2>Server</h2>
       <div class="card"><div class="row"><div class="grow"><div class="name" id="server" style="user-select:text;-webkit-user-select:text"></div>
@@ -260,7 +261,7 @@ function draw() {
   $("#transfers").replaceChildren(...s.transfers.map((f) => row(f.incoming ? "down" : "up", f.name,
     f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the phone, ${size(f.done)} of ${size(f.size)}` : "Waiting for the phone"), el("progress", { max: f.size || 1, value: f.done }))
       : f.state === "active" ? el("div", {}, text(`${f.incoming ? "Receiving" : "Sending"}, ${size(f.done)} of ${size(f.size)}`), el("progress", { max: f.size || 1, value: f.done }))
-      : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}, ${size(f.size)}${f.note ? ". " + f.note : ""}`) : f.why === "cancelled" ? text("Cancelled") : text("Failed: " + f.why, "sub bad"),
+      : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}, ${size(f.size)}${f.direct ? ", directly" : ""}${f.note ? ". " + f.note : ""}`) : f.why === "cancelled" ? text("Cancelled") : text("Failed: " + f.why, "sub bad"),
     f.path && f.state === "done" ? el("button", { textContent: "Show in Finder", onclick: () => send("show", { id: f.id }) }) : f.canCancel ? el("button", { textContent: "Cancel", onclick: () => send("cancel", { id: f.id }) }) : null)));
   if (!s.transfers.length) $("#transfers").append(el("div", { className: "empty", textContent: "Files you send or receive appear here." }));
 

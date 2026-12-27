@@ -14,12 +14,14 @@ pub struct Settings {
     pub view: String,
     pub sort: String,
     pub reverse: bool,
+    /// Move files directly when both devices are on the same network.
+    pub lan: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
-        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false }
+        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true }
     }
 }
 

@@ -5,6 +5,7 @@ source ${0:A:h}/android-lib.sh
 export TITIP_BATCH=1000000 # cuts files of more than 1 MB
 
 $adb shell pm clear id.titip.app >/dev/null
+[[ $TITIP_LAN == on ]] && $adb shell pm grant id.titip.app android.permission.ACCESS_LOCAL_NETWORK
 $adb shell appops set id.titip.app MANAGE_EXTERNAL_STORAGE allow
 src=$TITIP_HOME/src; mkdir -p $src/many $src/sub/deep $src/empty "$src/é & (1)"
 long=${(l:200::x:):-}; for i in {1..2100}; do echo "file $i" > "$src/many/$long $i.txt"; done # fills two pages of the list
@@ -21,14 +22,15 @@ phone=$($bin devices | awk '!/this device/{print $1}')
 tap "File access for .*"; tap Allow; expect "file access is on" 5 'has "Can browse this phone"'
 check() { [[ -z $(eval $2 2>&1) ]] && echo "ok    $1" || { echo "FAIL  $1: $(eval $2 2>&1 | head -5)"; fail=1; }; }
 
-s=$SECONDS; $bin get-folder $phone Pictures/f $TITIP_HOME/in || fail=1; echo "      $((SECONDS-s)) s for 2103 files"
+s=$SECONDS; $bin get-folder $phone Pictures/f $TITIP_HOME/in 2>$TITIP_HOME/how || fail=1; echo "      $((SECONDS-s)) s for 2103 files"
+[[ $(grep -c "local network" $TITIP_HOME/how) -eq $([[ $TITIP_LAN == on ]] && echo 1 || echo 0) ]] && echo "ok    local network $TITIP_LAN" || { echo "FAIL  route"; cat $TITIP_HOME/how; fail=1; }
 check "a folder arrives complete, with empty folders" 'diff -r $src $TITIP_HOME/in/f'
 [[ $(stat -f %m $TITIP_HOME/in/f/nil) -eq $($adb shell stat -c %Y /sdcard/Pictures/f/nil) ]] && echo "ok    with its times" || { echo "FAIL  times"; fail=1; }
 $bin get-folder $phone Pictures/none $TITIP_HOME/in 2>&1 | grep -q "does not exist" && echo "ok    a missing folder is explained" || { echo "FAIL  missing folder"; fail=1; }
 check "nothing unfinished is left" 'ls -A $TITIP_HOME/in | grep "^\."'
 
 # The window sorts by its column headers, and downloads a folder and a large file.
-echo "{\"receive_dir\":\"$TITIP_HOME/win\",\"view\":\"list\",\"sort\":\"name\"}" > $TITIP_HOME/settings.json
+echo "{\"lan\":$([[ $TITIP_LAN == on ]] && echo true || echo false),\"receive_dir\":\"$TITIP_HOME/win\",\"view\":\"list\",\"sort\":\"name\"}" > $TITIP_HOME/settings.json
 js="let done={};const once=(k,ok,act)=>{if(ok&&!done[k]){done[k]=1;act()}};const Q=(x)=>document.querySelector(x);
 const find=(t)=>[...document.querySelectorAll('.entry')].find(e=>e.title===t);const dbl=(e)=>e.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
 const press=(t)=>[...document.querySelectorAll('#foot button')].find(e=>e.textContent===t).click();
@@ -44,6 +46,12 @@ expect "the window sorts by clicking a column, then downloads a folder" 40 'diff
 expect "and a large file in parts" 20 'cmp -s "$src/é & (1)/exact.bin" $TITIP_HOME/win/exact.bin'
 (( fail )) && cat $TITIP_HOME/app.log
 kill $app; wait $app 2>/dev/null
+
+# More than fits in one transfer, or even in two
+$adb shell "mkdir /sdcard/Pictures/large; head -c ${LARGE:-60000000} /dev/urandom > /sdcard/Pictures/large/large.bin"
+s=$SECONDS; TITIP_BATCH= $bin get-folder $phone Pictures/large $TITIP_HOME/in || fail=1; echo "      $((SECONDS-s)) s for ${LARGE:-60000000} bytes"
+[[ $(shasum -a 256 < $TITIP_HOME/in/large/large.bin) == $($adb exec-out cat /sdcard/Pictures/large/large.bin | shasum -a 256) ]] && echo "ok    a large file arrives intact" || { echo "FAIL  large"; fail=1; }
+$adb shell rm -r /sdcard/Pictures/large
 
 $bin get-folder $phone Pictures/slow $TITIP_HOME/in 2>$TITIP_HOME/slow.log & g=$!; sleep 6
 $adb shell cmd connectivity airplane-mode enable; sleep 5

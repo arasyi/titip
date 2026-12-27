@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import org.json.JSONObject
 
 /** Holds the pairing and the one relay connection, shared by the service and the activities. */
 class TitipApp : Application() {
@@ -73,7 +74,15 @@ class TitipApp : Application() {
                 .also { browse = it }
             relay = Relay(g, prefs.getString("last-seen", null), save, ::changed, ::receive, { from, m, again ->
                 f.receive(m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), again)
-            }, b::receive)
+            }, { from, m ->
+                when (m.getString("kind")) {
+                    "lan" -> m.getJSONArray("urls").let { a -> f.setAddresses(from, List(a.length()) { a.getString(it) }) }
+                    "offer" -> f.receiveDirectly(from, m, b.folder(from, m.optString("dir").takeIf { m.has("dir") })) { ok ->
+                        relay?.tell(from, JSONObject().put("kind", "offered").put("file", m.getString("file")).put("ok", ok))
+                    }
+                    else -> b.receive(from, m)
+                }
+            })
                 .also { it.connect() }
         }
         startForegroundService(Intent(this, SyncService::class.java))

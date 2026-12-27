@@ -40,6 +40,7 @@ interface Actions {
     fun sendFile(d: Device)
     fun open(t: Transfer)
     fun allowBrowsing(d: Device, on: Boolean)
+    fun allowLan()
     fun allowBackground()
     fun addTile()
 }
@@ -157,10 +158,14 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                     }
                 }
             }
-            if (!status.failed && (state.askBackground || state.askTile)) Section("Finish setting up") {
+            if (!status.failed && (state.askBackground || state.askTile || state.askLan)) Section("Finish setting up") {
                 if (state.askBackground) Item(R.drawable.ic_bolt, "Stay connected",
                     "Run in the background") {
                     FilledTonalButton(actions::allowBackground) { Text("Allow") }
+                }
+                if (state.askLan) Item(R.drawable.ic_sync, "Faster at home",
+                    "Send files over your own network") {
+                    FilledTonalButton(actions::allowLan) { Text("Allow") }
                 }
                 if (state.askTile) Item(R.drawable.ic_tile, "Quick Settings tile",
                     "Send from any app") {
@@ -187,7 +192,8 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                     val detail = when {
                         t.error != null -> "Failed: ${t.error}"
                         t.finished -> (if (t.incoming) "In ${t.folder}, " else "Sent, ") +
-                            Formatter.formatShortFileSize(LocalContext.current, t.size)
+                            Formatter.formatShortFileSize(LocalContext.current, t.size) +
+                            (if (t.direct) ", directly" else "")
                         else -> "${if (t.incoming) "Receiving" else "Sending"}, ${if (t.size > 0) t.done * 100 / t.size else 0}%"
                     }
                     Item(R.drawable.ic_file, t.name, detail) {

@@ -7,6 +7,7 @@ serial=$($adb devices | awk '/^emulator-[0-9]+\tdevice$/{print $1; exit}')
 [[ -n $serial ]] || { echo "no emulator is running"; exit 1; }
 adb+=(-s $serial)
 relay=${1:?relay URL}; out=${2:-$(mktemp -d)}; mkdir -p $out
+export TITIP_LAN=${TITIP_LAN:-on}
 export TITIP_HOME=$(mktemp -d); fail=0
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf $TITIP_HOME' EXIT
 ui() { $adb exec-out uiautomator dump /dev/tty 2>/dev/null; }
@@ -18,4 +19,7 @@ tap() { # text of the element
 expect() { for i in {1..$2}; do eval $3 && { echo "ok    $1"; return; }; sleep 1; done; echo "FAIL  $1"; fail=1; $adb exec-out screencap -p > $out/fail-${1// /-}.png; }
 shot() { $adb exec-out screencap -p > $out/$1.png; }
 
-enter() { tap "Enter pairing code"; $adb shell "input text '$1'"; tap Pair; }
+enter() { # a busy emulator sometimes loses characters
+  for i in 1 2 3; do
+    tap "Enter pairing code"; $adb shell "input text '$1'"; tap Pair; sleep 1; has "Enter pairing code" || return 0
+  done; }

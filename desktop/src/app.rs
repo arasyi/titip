@@ -69,6 +69,7 @@ enum Do {
     Show { id: String },
     AutoSend { on: bool },
     Login { on: bool },
+    Lan { on: bool },
     PickDir,
     Rename { name: String },
     Leave,
@@ -221,6 +222,7 @@ impl App {
         let (session, proxy) = (self.session, Mutex::new(self.proxy.clone()));
         let (client, send) = Client::new(cfg, last_seen, self.settings.receive_dir.clone(),
             Arc::new(move |e| drop(proxy.lock().unwrap().send_event(Ui::Net(session, e)))));
+        let _ = send.send(Cmd::Lan(self.settings.lan));
         self.send = Some(send);
         let run = move || {
             tokio::runtime::Builder::new_current_thread().enable_all().build()
@@ -417,6 +419,11 @@ impl App {
                 }
             }
             Do::AutoSend { on } => self.set_auto_send(on),
+            Do::Lan { on } => {
+                self.settings.lan = on;
+                self.command(Cmd::Lan(on));
+                self.save_settings();
+            }
             Do::Login { on } => {
                 if let Err(e) = autostart::set(on) {
                     self.notice = format!("Cannot change this: {e:#}");
@@ -556,7 +563,7 @@ impl App {
             "id": t.id, "name": t.name, "incoming": t.incoming, "size": t.size, "done": t.done,
             "state": match &t.state { Progress::Waiting => "waiting", Progress::Active => "active", Progress::Done => "done", _ => "failed" },
             "why": if let Progress::Failed(w) = &t.state { w } else { "" },
-            "path": t.path.is_some(), "note": t.note, "canCancel": t.can_cancel,
+            "path": t.path.is_some(), "note": t.note, "canCancel": t.can_cancel, "direct": t.direct,
         })).collect();
         json!({
             "ready": self.ready,
@@ -575,6 +582,7 @@ impl App {
             "sort": self.settings.sort,
             "reverse": self.settings.reverse,
             "autoSend": self.settings.auto_send,
+            "lan": self.settings.lan,
             "login": autostart::is_on(),
             "dir": self.settings.receive_dir,
             "version": env!("CARGO_PKG_VERSION"),

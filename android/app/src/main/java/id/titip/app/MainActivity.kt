@@ -34,6 +34,7 @@ data class UiState(
     val transfers: List<Transfer> = emptyList(),
     val browsers: Set<String> = emptySet(),
     val filesAllowed: Boolean = false,
+    val askLan: Boolean = false,
 )
 
 class MainActivity : ComponentActivity() {
@@ -60,6 +61,7 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(this@MainActivity, SendActivity::class.java))
                 override fun remove(d: Device) { app.relay?.remove(d.id) }
                 override fun allowBrowsing(d: Device, on: Boolean) = this@MainActivity.allowBrowsing(d, on)
+                override fun allowLan() = this@MainActivity.allowLan()
                 override fun allowBackground() = this@MainActivity.allowBackground()
                 override fun addTile() = this@MainActivity.addTile()
             })
@@ -84,7 +86,7 @@ class MainActivity : ComponentActivity() {
         state = if (group == null) UiState(null) else UiState(
             app.relay?.status ?: Status.CONNECTING,
             if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers,
-            app.browsers, Environment.isExternalStorageManager())
+            app.browsers, Environment.isExternalStorageManager(), lanBlocked())
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -117,6 +119,19 @@ class MainActivity : ComponentActivity() {
             app.toast(e.message ?: "Not a valid pairing code")
         }
     }
+
+    /** Since Android 17, apps need a permission to reach other devices on the same network. */
+    private fun lanBlocked() = Build.VERSION.SDK_INT >= 37 &&
+        checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
+
+    private val requestLan = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        // Android does not ask again after a second refusal; then only the settings help.
+        if (!granted && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_LOCAL_NETWORK)) startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        update()
+    }
+
+    private fun allowLan() = requestLan.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
 
     private fun allowBrowsing(d: Device, on: Boolean) {
         app.browsers = if (on) app.browsers + d.id else app.browsers - d.id

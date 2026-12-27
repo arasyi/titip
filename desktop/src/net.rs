@@ -5,6 +5,7 @@ use crate::{
     crypto::{self, Plain},
     files::{Gone, Http, Outgoing},
     folder::{self, Job},
+    lan::{self, Lan},
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -16,7 +17,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel}, time::timeout};
+use tokio::{sync::Semaphore, sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel}, time::timeout};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest},
@@ -35,6 +36,10 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long another device may be silent after it was asked for something.
 const ANSWER_MS: u64 = 12_000;
 const FETCH_MS: u64 = 45_000;
+/// How long to wait for a device to take a file directly, before it starts and between two parts.
+const OFFER_START: Duration = Duration::from_secs(4);
+const OFFER_STALL: Duration = Duration::from_secs(12);
+const ADDRESS_TTL_S: u64 = 24 * 3600;
 const SEEN: usize = 1000;
 const SILENT: &str = "The device does not answer. It may be offline, or need a newer Titip.";
 
@@ -62,8 +67,11 @@ pub enum Cmd {
     Rename(String),
     /// Leave the group. Answered with `Event::Left`.
     Leave,
+    /// Use the local network when possible.
+    Lan(bool),
     /// From the client's own transfer tasks.
-    Uploaded { ok: Option<(Outgoing, Vec<String>, Option<String>)> },
+    Offer { file: Arc<Outgoing>, to: Vec<String>, dir: Option<String> },
+    Uploaded { ok: Option<(Arc<Outgoing>, Vec<String>, Option<String>)> },
     Downloaded { message: String, done: bool },
     BundleProgress { file: String, bytes: u64 },
     Unpacked { file: String, got: Result<Vec<usize>, String> },
@@ -90,6 +98,8 @@ pub struct Transfer {
     /// Something to know about a finished transfer.
     pub note: String,
     pub can_cancel: bool,
+    /// Over the local network.
+    pub direct: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,6 +155,10 @@ pub struct Client {
     /// Files asked for: the device, the state, and when it last gave news.
     fetching: HashMap<String, (String, Transfer, u64)>,
     jobs: Vec<Job>,
+    lan: Option<Lan>,
+    /// The addresses the others know, and since when.
+    published: Option<(Vec<String>, u64)>,
+    offers: Arc<Semaphore>, // the phone takes two files at a time
     dir: PathBuf,
     cmds: Option<UnboundedReceiver<Cmd>>,
     own: WeakUnboundedSender<Cmd>,
@@ -169,6 +183,9 @@ impl Client {
             asking: HashMap::new(),
             fetching: HashMap::new(),
             jobs: vec![],
+            lan: None,
+            published: None,
+            offers: Arc::new(Semaphore::new(2)),
             dir,
             cmds: Some(rx),
             own: tx.downgrade(),
@@ -223,7 +240,35 @@ impl Client {
         }
     }
 
-    fn emit_devices(&self) {
+    /// Tells the others where this computer can be reached, when that has changed.
+    fn publish_addresses(&mut self) {
+        let urls: Vec<_> = match &self.lan {
+            Some(l) => lan::addresses().iter().map(|a| format!("http://{a}:{}", l.port)).collect(),
+            None => vec![],
+        };
+        let known = match &self.published {
+            Some((u, at)) => *u == urls && now_ms().saturating_sub(*at) < ADDRESS_TTL_S * 500,
+            None => false,
+        };
+        if !known && self.cfg.peers().next().is_some() && self.cfg.invite.is_none() {
+            self.queue_message(format!("lan-{}", self.cfg.device), ADDRESS_TTL_S, &Plain::Lan { urls: urls.clone() }, None);
+            self.published = Some((urls, now_ms()));
+        }
+    }
+
+    /// Where a received file is: on the relay, or already on this computer.
+    fn source(&self, direct: bool) -> Result<Http> {
+        match &self.lan {
+            Some(l) if direct => Http::lan(&self.cfg, l.port, l.own),
+            _ => Http::new(&self.cfg),
+        }
+    }
+
+    fn emit_devices(&mut self) {
+        if let Some(l) = &self.lan {
+            l.set_group(&self.cfg);
+            self.published = None; // a new device needs the addresses too
+        }
         let Some(me) = self.cfg.devices.iter().find(|d| d.id == self.cfg.device) else { return };
         (self.emit)(Event::Devices { me: me.clone(), others: self.cfg.peers().cloned().collect() });
     }
@@ -316,7 +361,7 @@ impl Client {
             Err(e) => {
                 (self.emit)(Event::Transfer(Transfer { id: random_hex::<16>(), name: name.into(), incoming: true,
                     size: 0, done: 0, state: Progress::Failed(format!("{e:#}")), path: None,
-                    note: String::new(), can_cancel: false }));
+                    note: String::new(), can_cancel: false, direct: false }));
                 false
             }
         }
@@ -327,7 +372,7 @@ impl Client {
         let can_cancel = matches!(state, Progress::Waiting | Progress::Active);
         let done = if state == Progress::Done { j.size() } else { j.done() };
         (self.emit)(Event::Transfer(Transfer { id: j.id.clone(), name: j.name.clone(), incoming: true,
-            size: j.size(), done, state, path, note: note.into(), can_cancel }));
+            size: j.size(), done, state, path, note: note.into(), can_cancel, direct: j.direct }));
     }
 
     fn end_job(&mut self, i: usize, r: Result<(PathBuf, usize), String>) {
@@ -370,10 +415,10 @@ impl Client {
         }
     }
 
-    fn receive_bundle(&mut self, from: &str, file: String, size: u64, key: Key32) {
-        let (Some(own), Ok(http)) = (self.own.upgrade(), Http::new(&self.cfg)) else { return };
+    fn receive_bundle(&mut self, from: &str, file: String, size: u64, key: Key32, direct: bool) {
+        let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(direct)) else { return };
         let job = self.jobs.iter_mut().find(|j| j.on == from && j.has(&file));
-        let Some((part, to)) = job.and_then(|j| j.arrived(&file)) else {
+        let Some((part, to)) = job.and_then(|j| { j.direct = direct; j.arrived(&file) }) else {
             // Cancelled, or from before a restart.
             tokio::spawn(async move { http.drop_file(&file).await });
             return;
@@ -398,6 +443,21 @@ impl Client {
         match c {
             Cmd::Finish => self.finish = true,
             Cmd::ReceiveIn(dir) => self.dir = dir,
+            Cmd::Lan(on) => {
+                self.lan = None;
+                if on {
+                    self.lan = Lan::start(&self.cfg)
+                        .map_err(|e| eprintln!("cannot use the local network: {e:#}")).ok();
+                }
+                self.publish_addresses();
+            }
+            Cmd::Offer { file: f, to, dir } => {
+                for d in to {
+                    let p = Plain::Offer { file: f.id.clone(), name: f.name.clone(), size: f.size, key: f.key,
+                        dir: dir.clone() };
+                    self.queue_live(format!("offer-{}-{d}", f.id), &d, &p);
+                }
+            }
             Cmd::Rename(name) => {
                 let name = clean_name(&name);
                 let me = self.cfg.devices.iter_mut().find(|d| d.id == self.cfg.device);
@@ -462,16 +522,17 @@ impl Client {
                 let file = random_hex::<16>();
                 let name = path.rsplit('/').next().unwrap_or_default().to_owned();
                 let t = Transfer { id: file.clone(), name, incoming: true, size, done: 0,
-                    state: Progress::Waiting, path: None, note: String::new(), can_cancel: false };
+                    state: Progress::Waiting, path: None, note: String::new(), can_cancel: false, direct: false };
                 (self.emit)(Event::Transfer(t.clone()));
                 self.fetching.insert(file.clone(), (on.clone(), t, now_ms()));
                 self.queue_live(format!("fetch-{file}"), &on, &Plain::Fetch { file, path, items: None });
             }
             Cmd::Uploaded { ok } => {
                 self.active -= 1;
-                if let Some((f, to, dir)) = ok {
+                if let Some((f, to, dir)) = ok.filter(|x| !x.1.is_empty()) {
                     let slot = format!("file-{}", &f.id[..27]);
-                    let p = Plain::File { file: f.id, name: f.name, size: f.size, key: f.key, dir, bundle: false };
+                    let p = Plain::File { file: f.id.clone(), name: f.name.clone(), size: f.size, key: f.key, dir,
+                        bundle: false, lan: false };
                     self.queue_message(slot, FILE_TTL_S, &p, Some(&to));
                 }
             }
@@ -587,13 +648,14 @@ impl Client {
                     last_tick = now;
                     self.ask_to_join();
                     self.check_answers();
+                    self.publish_addresses();
                 }
             }
         }
     }
 
     /// Reports progress and the result of a transfer that runs beside the connection.
-    fn transfer(&self, mut t: Transfer) -> impl Fn(Result<u64, Result<Option<PathBuf>, String>>) + use<> {
+    fn transfer(&self, mut t: Transfer) -> impl Fn(Result<u64, Result<(Option<PathBuf>, bool), String>>) + use<> {
         let emit = self.emit.clone();
         emit(Event::Transfer(t.clone()));
         t.done = 0;
@@ -601,7 +663,9 @@ impl Client {
             let mut t = t.clone();
             match r {
                 Ok(done) => t.done = done,
-                Err(Ok(path)) => { t.done = t.size; t.path = path; t.state = Progress::Done }
+                Err(Ok((path, direct))) => {
+                    (t.done, t.path, t.direct, t.state) = (t.size, path, direct, Progress::Done);
+                }
                 Err(Err(why)) => t.state = Progress::Failed(why),
             }
             emit(Event::Transfer(t));
@@ -614,41 +678,67 @@ impl Client {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let failed = |why: String| Transfer { id: random_hex::<16>(), name: name.clone(), incoming: false,
             size: 0, done: 0, state: Progress::Failed(why), path: Some(path.clone()),
-            note: String::new(), can_cancel: false };
+            note: String::new(), can_cancel: false, direct: false };
         if to.is_empty() {
             return (self.emit)(Event::Transfer(failed("there is no other device".into())));
         }
-        let (f, http) = match Outgoing::new(path.clone()).and_then(|f| Ok((f, Http::new(&self.cfg)?))) {
+        let (f, http) = match Outgoing::new(path.clone()).and_then(|f| Ok((Arc::new(f), Http::new(&self.cfg)?))) {
             Ok(x) => x,
             Err(e) => return (self.emit)(Event::Transfer(failed(format!("{e:#}")))),
         };
         let Some(own) = self.own.upgrade() else { return };
+        let offer = self.lan.as_ref().map(|l| (l.offer(f.clone(), &to), self.offers.clone()));
         let report = self.transfer(Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
             size: f.size, done: 0, state: Progress::Active, path: Some(f.path.clone()),
-            note: String::new(), can_cancel: false });
+            note: String::new(), can_cancel: false, direct: false });
         self.active += 1;
         tokio::spawn(async move {
-            let r = http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok(n))).await;
-            report(Err(r.as_ref().map(|()| Some(f.path.clone())).map_err(|e| format!("{e:#}"))));
+            // First directly, then through the relay for those that did not take it.
+            let mut to = to;
+            if let Some((offer, turn)) = offer {
+                let _turn = turn.acquire_owned().await;
+                let _ = own.send(Cmd::Offer { file: f.clone(), to: to.clone(), dir: dir.clone() });
+                let start = tokio::time::Instant::now().into_std();
+                loop {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let taken = offer.taken();
+                    let waits = |t: &lan::Taken| t.result.is_none() && match t.last {
+                        Some(last) => last.elapsed() < OFFER_STALL,
+                        None => start.elapsed() < OFFER_START,
+                    };
+                    if !taken.values().any(waits) {
+                        to.retain(|d| taken.get(d).is_none_or(|t| t.result != Some(true)));
+                        break;
+                    }
+                    if let Some(n) = taken.values().filter(|t| waits(t)).map(|t| t.bytes).min().filter(|&n| n > 0) {
+                        report(Ok(n));
+                    }
+                }
+            }
+            let direct = to.is_empty();
+            let r = if direct { Ok(()) } else {
+                http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok(n))).await
+            };
+            report(Err(r.as_ref().map(|()| (Some(f.path.clone()), direct)).map_err(|e| format!("{e:#}"))));
             let _ = own.send(Cmd::Uploaded { ok: r.is_ok().then_some((f, to, dir)) });
         });
     }
 
-    fn receive_file(&mut self, message: &str, file: String, name: String, size: u64, key: Key32) {
+    fn receive_file(&mut self, message: &str, file: String, name: String, size: u64, key: Key32, direct: bool) {
         // The id becomes part of a path and a URL.
         if file.len() != 32 || !file.bytes().all(|b| b.is_ascii_hexdigit()) {
             return;
         }
-        let (Some(own), Ok(http)) = (self.own.upgrade(), Http::new(&self.cfg)) else { return };
+        let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(direct)) else { return };
         self.fetching.remove(&file);
         let report = self.transfer(Transfer { id: file.clone(), name: name.clone(), incoming: true,
-            size, done: 0, state: Progress::Active, path: None, note: String::new(), can_cancel: false });
+            size, done: 0, state: Progress::Active, path: None, note: String::new(), can_cancel: false, direct: false });
         let (dir, message) = (self.dir.clone(), message.to_owned());
         self.active += 1;
         tokio::spawn(async move {
             let r = http.download(&dir, &name, &file, &key, size, |n| report(Ok(n))).await;
             let done = r.as_ref().map_or_else(|e| e.is::<Gone>(), |_| true);
-            report(Err(r.map(Some).map_err(|e| format!("{e:#}"))));
+            report(Err(r.map(|p| (Some(p), direct)).map_err(|e| format!("{e:#}"))));
             let _ = own.send(Cmd::Downloaded { message, done });
         });
     }
@@ -715,8 +805,18 @@ impl Client {
                     (self.emit)(Event::Clip { id: id.into(), ts, text });
                 }
             }
-            Plain::File { file, size, key, bundle: true, .. } => self.receive_bundle(from, file, size, key),
-            Plain::File { file, name, size, key, .. } => self.receive_file(id, file, name, size, key),
+            Plain::File { file, size, key, bundle: true, lan, .. } => self.receive_bundle(from, file, size, key, lan),
+            Plain::File { file, name, size, key, lan, .. } => self.receive_file(id, file, name, size, key, lan),
+            Plain::Offered { file, ok } => {
+                if let Some(l) = &self.lan {
+                    l.answered(&file, from, ok);
+                }
+            }
+            // Computers only serve files directly so far; they do not fetch them.
+            Plain::Offer { file, .. } => {
+                self.queue_live(format!("offered-{file}"), from, &Plain::Offered { file, ok: false });
+            }
+            Plain::Lan { .. } => {}
             Plain::Roster { v, devices } => {
                 // A roster without this device means it was removed; the relay reports that.
                 if v <= self.cfg.version || !devices.iter().any(|d| d.id == self.cfg.device) {

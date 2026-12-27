@@ -31,7 +31,23 @@ pub enum Plain {
         /// Parts of files that were asked for together.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         bundle: bool,
+        /// It is on the receiver's own file server, not on the relay.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lan: bool,
     },
+    /// Where the sender's file server can be reached on the local network.
+    Lan { urls: Vec<String> },
+    /// A file that can be fetched from the sender's server now.
+    Offer {
+        file: String,
+        name: String,
+        size: u64,
+        key: Key32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
+    },
+    /// Whether the file was fetched. If not, the sender uses the relay.
+    Offered { file: String, ok: bool },
     /// A question about the files of a phone. The page and the phone know what is in it.
     Ask { req: String, ts: u64, ask: Value },
     /// Without `done`, the phone is still working on it.

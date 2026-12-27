@@ -38,7 +38,7 @@ class Relay(
     private val onClip: (id: String, text: String) -> Unit,
     /** The last argument is called if the file could not be fetched, to have it announced again. */
     private val onFile: (from: String, JSONObject, () -> Unit) -> Unit,
-    /** Another device asks for a folder or a file. */
+    /** Another device asks for something, or offers it. */
     private val onAsk: (from: String, JSONObject) -> Unit,
 ) {
     private class Frame(val id: String, val text: String, val done: (Boolean) -> Unit)
@@ -238,7 +238,7 @@ class Relay(
                             val age = System.currentTimeMillis() - p.getLong("ts")
                             if (age <= CLIP_TTL_S * 1000) onClip(id, p.getString("text"))
                         }
-                        "ask", "fetch" -> onAsk(m.getString("from"), p)
+                        "ask", "fetch", "lan", "offer" -> onAsk(m.getString("from"), p)
                         "file" -> onFile(m.getString("from"), p) { seen.remove(id) }
                         "roster" -> adopt(p)
                     }

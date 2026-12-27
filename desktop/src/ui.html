@@ -283,7 +283,7 @@ function draw() {
   $("#setup").hidden = s.ready; $("#app").hidden = !s.ready;
   const u = $("#update"); u.style.display = s.update ? "flex" : "none"; u.hidden = !s.update;
   if (s.update) u.replaceChildren(el("div", { className: "grow" }, el("div", { className: "name", textContent: `Titip ${s.update.version} is available` }), text(s.update.notes)),
-    el("button", { className: "main", textContent: s.updating ? "Installing…" : "Install and Restart", disabled: !!s.updating, onclick: () => send("installUpdate") }));
+    el("button", { className: "main", textContent: s.updating ? "Installing…" : "Install and Restart", disabled: !!s.updating, style: "white-space:nowrap", onclick: () => send("installUpdate") }));
   for (const n of all("[data-notice]")) { n.hidden = !s.notice; n.textContent = s.notice; }
   if (!s.ready) {
     for (const id of ["choose", "join", "create"]) $("#" + id).hidden = s.trying || step !== id;

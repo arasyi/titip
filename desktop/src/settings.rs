@@ -10,12 +10,15 @@ pub struct Settings {
     /// Send what is copied here without being asked.
     pub auto_send: bool,
     pub receive_dir: PathBuf,
+    /// How the files of a phone are shown: "icons" or "list", and their order.
+    pub view: String,
+    pub sort: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
-        Settings { auto_send: true, receive_dir: dir }
+        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into() }
     }
 }
 

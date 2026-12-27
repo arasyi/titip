@@ -230,14 +230,15 @@ class Relay(
                     if (id in seen) return
                     val p = Crypto.openMessage(group, id, m.getString("from"),
                         m.getString("body"), m.getString("key"))
-                    seen.addLast(id)
+                    // Questions are never stored, and [Browse] remembers those that change something.
+                    if (p.getString("kind") != "ask") seen.addLast(id)
                     if (seen.size > 1000) seen.removeFirst()
                     when (p.getString("kind")) {
                         "clip" -> {
                             val age = System.currentTimeMillis() - p.getLong("ts")
                             if (age <= CLIP_TTL_S * 1000) onClip(id, p.getString("text"))
                         }
-                        "browse", "fetch" -> onAsk(m.getString("from"), p)
+                        "ask", "fetch" -> onAsk(m.getString("from"), p)
                         "file" -> onFile(m.getString("from"), p) { seen.remove(id) }
                         "roster" -> adopt(p)
                     }

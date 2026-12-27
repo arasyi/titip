@@ -69,7 +69,7 @@ class TitipApp : Application() {
         if (relay == null) {
             val save = { prefs.edit().putString("group", g.json()).apply() }
             val f = Files(this, g, ::transferChanged).also { files = it }
-            val b = Browse(f, { it in browsers }, { to, m -> relay?.tell(to, m) }, { m, ids -> relay?.sendFile(m, ids) })
+            val b = Browse(this, f, { it in browsers }, { to, m -> relay?.tell(to, m) }, { m, ids -> relay?.sendFile(m, ids) })
                 .also { browse = it }
             relay = Relay(g, prefs.getString("last-seen", null), save, ::changed, ::receive, { from, m, again ->
                 f.receive(m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), again)

@@ -8,6 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::Sha256;
 use std::collections::BTreeMap;
 use x25519_dalek::{PublicKey, StaticSecret};
@@ -25,8 +26,10 @@ pub enum Plain {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
     },
-    Browse { req: String, path: String, sort: String, from: u64 },
-    Listing(Listing),
+    /// A question about the files of a phone. The page and the phone know what is in it.
+    Ask { req: String, ts: u64, ask: Value },
+    /// Without `done`, the phone is still working on it.
+    Answer { req: String, done: bool, #[serde(default)] answer: Value },
     /// Asks for a file, to be sent under this file id.
     Fetch { file: String, path: String },
     /// How much of the files that were asked for has been uploaded.
@@ -38,28 +41,6 @@ pub enum Plain {
         #[serde(rename = "pub")]
         public: Key32,
     },
-}
-
-/// One page of a folder.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Listing {
-    pub req: String,
-    pub path: String,
-    pub from: u64,
-    pub total: u64,
-    pub entries: Vec<Entry>,
-    /// Folders worth a shortcut, as names and paths.
-    pub places: Vec<(String, String)>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Entry {
-    pub name: String,
-    pub dir: bool,
-    pub size: u64,
-    pub time: u64,
 }
 
 pub fn kdf(secret: &Key32, info: &str) -> Key32 {

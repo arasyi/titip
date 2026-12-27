@@ -203,7 +203,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             "Remove", { removing = null }) { actions.remove(d) }
     }
     sharing?.let { d ->
-        Confirm("Let “${d.name}” see your files?", "It can open, copy and add files in this phone's storage at any time, " +
+        Confirm("Let “${d.name}” see your files?", "It can open, add, change and delete files in this phone's storage at any time, " +
             "without asking. Anyone who can use that computer can do the same. Turn it off here at any time.",
             "Allow", { sharing = null }) { actions.allowBrowsing(d, true) }
     }

@@ -39,17 +39,57 @@ expect "a second one keeps the first" 10 '$adb exec-out "cat \"/sdcard/Pictures/
 $bin send-file $f $phone ../../data || fail=1
 expect "a bad folder means Downloads" 10 '$adb exec-out "cat /sdcard/Download/new.bin 2>/dev/null" | cmp -s - $f'
 
-# The window: open a folder by clicking, load the second page, and download its last file.
-echo "{\"receive_dir\":\"$TITIP_HOME/win\"}" > $TITIP_HOME/settings.json
-js="let done={};const once=(k,ok,act)=>{if(ok&&!done[k]){done[k]=1;act()}};
-const find=(t)=>[...document.querySelectorAll('.entry')].find(e=>e.textContent.startsWith(t));
-setInterval(()=>{once('tab',s.status?.kind==='on',()=>{document.querySelector('#sort').value='name';document.querySelector('[data-tab=browse]').click()});
-for(const d of ['Pictures','e2e','many','Show more'])once(d,find(d)&&!b.busy,()=>find(d).click());
-once('last',find('f2499.txt'),()=>{find('f2499.txt').click();find('f2498.txt').click();document.querySelector('#get').click()})},100)"
+# Search, pictures and changes
+q() { $bin ask $phone "$1"; }
+says "search finds files in inner folders" 'q "{\"what\":\"list\",\"path\":\"Pictures\",\"find\":\"F2499\"}"' 'e2e/many/f2499.txt'
+swift - $TITIP_HOME/real.jpg <<'W' 2>/dev/null
+import AppKit
+let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 3000, pixelsHigh: 2000, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+for x in 0..<3000 { for y in 0..<200 { r.setColor(NSColor(red: CGFloat(x)/3000, green: 0.5, blue: 0.2, alpha: 1), atX: x, y: y*10) } }
+try! r.representation(using: .jpeg, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+W
+$adb push $TITIP_HOME/real.jpg /sdcard/Pictures/e2e/real.jpg >/dev/null 2>&1
+for size in 256 1600; do
+  q "{\"what\":\"pictures\",\"size\":$size,\"paths\":[\"Pictures/e2e/real.jpg\",\"Pictures/e2e/foto é 1.jpg\"]}" |
+    python3 -c 'import sys,json,base64; p=json.load(sys.stdin)["pictures"]; a,b=p["Pictures/e2e/real.jpg"],p["Pictures/e2e/foto é 1.jpg"]; d=base64.b64decode(a); sys.exit(not(d[:2]==b"\xff\xd8" and b==""))' &&
+    echo "ok    a $size px preview, and none for a damaged picture" || { echo "FAIL  preview $size"; fail=1; }
+done
+c() { q "{\"what\":\"change\",$1}"; }
+says "a folder is created" 'c "\"op\":\"folder\",\"to\":\"Pictures/e2e\",\"name\":\"baru\""' '"done":0'
+says "but not twice" 'c "\"op\":\"folder\",\"to\":\"Pictures/e2e\",\"name\":\"baru\""' 'already exists'
+says "a file is copied" 'c "\"op\":\"copy\",\"to\":\"Pictures/e2e/baru\",\"paths\":[\"Pictures/e2e/real.jpg\"]"' '"done":1'
+says "a file is renamed" 'c "\"op\":\"rename\",\"name\":\"kopi.jpg\",\"paths\":[\"Pictures/e2e/baru/real.jpg\"]"' 'kopi.jpg'
+says "a long folder is moved" 'c "\"op\":\"move\",\"to\":\"Pictures/e2e/baru\",\"paths\":[\"Pictures/e2e/many\"]"' '"done":1'
+[[ $($adb shell 'ls /sdcard/Pictures/e2e/baru/many | wc -l') -eq 1500 ]] && echo "ok    with everything in it" || { echo "FAIL  move"; fail=1; }
+sleep 1; $adb shell 'content query --uri content://media/external/images/media --projection _data' | grep -q e2e/baru/kopi.jpg && echo "ok    Gallery sees the new name" || { echo "FAIL  media index"; fail=1; }
+says "Android's own folder is refused" 'c "\"op\":\"delete\",\"paths\":[\"Android\"]"' 'managed by Android'
+undo=$(c '"op":"delete","paths":["Pictures/e2e/baru"]' | python3 -c 'import sys,json; print(json.load(sys.stdin)["undo"])')
+$adb shell '[ -e /sdcard/Pictures/e2e/baru ]' && { echo "FAIL  not deleted"; fail=1; }
+says "deleting can be undone" "c '\"op\":\"restore\",\"to\":\"$undo\",\"paths\":[\"Pictures/e2e/baru\"]'" '"done":1'
+[[ $($adb shell 'ls /sdcard/Pictures/e2e/baru/many | wc -l') -eq 1500 ]] && echo "ok    and everything is back" || { echo "FAIL  undo"; fail=1; }
+
+# The window: open folders by double click, load the second page, download, and change things.
+echo "{\"receive_dir\":\"$TITIP_HOME/win\",\"view\":\"icons\",\"sort\":\"name\"}" > $TITIP_HOME/settings.json
+js="let done={};const once=(k,ok,act)=>{if(ok&&!done[k]){done[k]=1;act()}};const Q=(x)=>document.querySelector(x);
+const find=(t)=>[...document.querySelectorAll('.entry')].find(e=>e.title===t);const dbl=(e)=>e.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+const press=(t)=>[...document.querySelectorAll('#foot button')].find(e=>e.textContent===t);
+setInterval(()=>{once('tab',s.status?.kind==='on',()=>Q('[data-tab=browse]').click());
+once('p',b.path===''&&find('Pictures')&&!b.busy,()=>dbl(find('Pictures')));
+once('e',b.path==='Pictures'&&find('e2e')&&!b.busy,()=>dbl(find('e2e')));
+once('pic',find('real.jpg')?.querySelector('img')&&!b.busy,()=>{find('real.jpg').click();press('Rename').click();Q('#foot input').value='seen.jpg';press('Rename').click()});
+once('b',find('seen.jpg')&&!b.busy&&find('baru'),()=>dbl(find('baru')));
+once('m',b.path.endsWith('baru')&&find('many')&&!b.busy,()=>dbl(find('many')));
+once('more',b.path.endsWith('many')&&b.entries.length===1000&&!b.busy,()=>{Q('#entries').scrollTop=1e7;pictures()});
+once('last',find('f2499.txt')&&!b.busy,()=>{find('f2499.txt').click();find('f2498.txt').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true}));press('Download').click();
+Q('#find').value='f1234';Q('#find').oninput()});
+once('del',b.find==='f1234'&&b.entries.length===1&&!b.busy,()=>{find('f1234.txt').click();press('Delete').click();press('Delete').click()})},100)"
 TITIP_PASTEBOARD=id.titip.e2e.$$ TITIP_TEST_JS=$js $bin 2>$TITIP_HOME/app.log & app=$!
-expect "the window browses and downloads two files" 25 '[[ -f $TITIP_HOME/win/f2499.txt && -f $TITIP_HOME/win/f2498.txt ]]'
+expect "the window shows a picture and renames it" 25 '$adb shell "[ -e /sdcard/Pictures/e2e/seen.jpg ]"'
+expect "it scrolls to the second page and downloads two files" 25 '[[ -f $TITIP_HOME/win/f2499.txt && -f $TITIP_HOME/win/f2498.txt ]]'
+expect "it searches and deletes" 15 '! $adb shell "[ -e /sdcard/Pictures/e2e/baru/many/f1234.txt ]"'
 (( fail )) && cat $TITIP_HOME/app.log
 kill $app; wait $app 2>/dev/null
+says "the trash can be emptied" 'c "\"op\":\"empty\""' '"done":0'
 
 tap "File access for .*"; expect "it can be turned off" 5 'has "Cannot see this phone"'
 says "and then nothing is shown" '$bin ls $phone' "may not see"

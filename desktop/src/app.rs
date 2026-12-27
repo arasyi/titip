@@ -59,7 +59,8 @@ enum Do {
     SendClipboard,
     PickFiles { to: Option<String> },
     Target { to: Option<String> },
-    Browse { on: String, path: String, sort: String, from: u64 },
+    Ask { on: String, req: String, ask: Value },
+    View { view: String, sort: String },
     Fetch { on: String, files: Vec<Wanted> },
     Upload { to: String, dir: String },
     /// Files dropped on the window go to this phone folder.
@@ -309,9 +310,9 @@ impl App {
                     }
                 }
             }
-            Event::Listing(l) => {
+            Event::Answer { req, answer } => {
                 if let Some((_, view)) = &self.page {
-                    let _ = view.evaluate_script(&format!("listing({})", json!(l)));
+                    let _ = view.evaluate_script(&format!("answered({}, {answer})", json!(req)));
                 }
                 return;
             }
@@ -343,7 +344,7 @@ impl App {
     }
 
     fn on_page(&mut self, d: Do) {
-        if !matches!(d, Do::Ready | Do::Target { .. } | Do::DropInto { .. }) {
+        if !matches!(d, Do::Ready | Do::Target { .. } | Do::DropInto { .. } | Do::Ask { .. }) {
             self.notice.clear();
         }
         match d {
@@ -351,7 +352,7 @@ impl App {
                 // Lets the end-to-end check use the real page in debug builds.
                 #[cfg(debug_assertions)]
                 if let (Ok(js), Some((_, view))) = (std::env::var("TITIP_TEST_JS"), &self.page) {
-                    let _ = view.evaluate_script(&js);
+                    let _ = view.evaluate_script(&format!("{{{js}}}")); // a block, so names cannot clash
                 }
             }
             Do::CopyCode => {
@@ -387,13 +388,21 @@ impl App {
                     self.send_files(files, Some(to), Some(dir));
                 }
             }
-            Do::Browse { on, path, sort, from } => self.command(Cmd::Browse { on, path, sort, from }),
+            // The page shows these by itself, so there is nothing to update.
+            Do::Ask { on, req, ask } => return self.command(Cmd::Ask { on, req, ask }),
+            Do::View { view, sort } => {
+                (self.settings.view, self.settings.sort) = (view, sort);
+                self.save_settings();
+            }
             Do::Fetch { on, files } => {
                 for f in files {
                     self.command(Cmd::Fetch { on: on.clone(), path: f.path, size: f.size });
                 }
             }
-            Do::DropInto { at } => self.drop_into = at,
+            Do::DropInto { at } => {
+                self.drop_into = at;
+                return;
+            }
             Do::Target { to } => self.target = to,
             Do::Show { id } => {
                 if let Some(p) = self.transfers.iter().find(|t| t.id == id).and_then(|t| t.path.as_ref()) {
@@ -505,8 +514,8 @@ impl App {
         let hidden = cfg!(debug_assertions) && std::env::var_os("TITIP_TEST_JS").is_some();
         let window = WindowBuilder::new()
             .with_title("Titip")
-            .with_inner_size(LogicalSize::new(760.0, 540.0))
-            .with_min_inner_size(LogicalSize::new(620.0, 440.0))
+            .with_inner_size(LogicalSize::new(920.0, 640.0))
+            .with_min_inner_size(LogicalSize::new(720.0, 480.0))
             .with_visible(!hidden)
             .build(target)?;
         let (ipc, drop_) = (self.proxy.clone(), self.proxy.clone());
@@ -555,6 +564,8 @@ impl App {
             "invite": invite,
             "transfers": transfers,
             "target": self.target,
+            "view": self.settings.view,
+            "sort": self.settings.sort,
             "autoSend": self.settings.auto_send,
             "login": autostart::is_on(),
             "dir": self.settings.receive_dir,

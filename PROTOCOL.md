@@ -80,13 +80,23 @@ These messages go to one device and are not stored, so a device that is offline 
 
 | Message | Meaning |
 |---|---|
-| `{"kind":"browse","req":<32 hex>,"path":...,"sort":"name" or "time","from":<n>}` | List a folder, starting with entry `n`. |
-| `{"kind":"listing","req":...,"total":<n>,"entries":[{"name","dir","size","time"}],"places":[[<name>,<path>]]}` | At most 1000 entries, folders first. `places` are shortcuts. With `error`, a text for the user, nothing else is set. |
+| `{"kind":"ask","req":<32 hex>,"ts":<unix ms>,"ask":{...}}` | A question, see below. |
+| `{"kind":"answer","req":...,"done":<bool>,"answer":{...}}` | `done` is false while the phone is still working, which it says every two seconds. An answer with `error`, a text for the user, has nothing else. |
 | `{"kind":"fetch","file":<new file id>,"path":...}` | Send a file. It is uploaded under this id and announced with a `file` message. |
 | `{"kind":"progress","files":{<file id>:<bytes uploaded>}}` | Sent every two seconds until the files are uploaded, also while they wait. |
 | `{"kind":"refused","file":...,"error":...}` | The file will not come. |
 
 Devices that do not share files answer with an error.
+
+What can be asked:
+
+- `{"what":"list","path":...,"sort":"name", "time" or "size","from":<n>,"find":<text>}` gives `{"total","entries":[{"name","dir","size","time"}],"places":[[<name>,<path>]],"trash":<bytes>}`, with at most 1000 entries from entry `n`, folders first. With `find`, it searches the names in the folder and below, and `name` is a path relative to the folder.
+- `{"what":"pictures","size":<64 to 1600 px>,"paths":[...]}` gives `{"pictures":{<path>:<JPEG in base64, or "">}}` for up to 12 images, videos or audio files.
+- `{"what":"change","op":...}` gives `{"done":<items>,"name":<new name>}`, and `problem` if it stopped early. The operations are `folder` (`to`, `name`), `rename` (`paths`, `name`), `copy` and `move` (`paths`, `to`), `delete` (`paths`; also gives `undo`), `restore` (`paths`, and `undo` as `to`) and `empty`, for the trash.
+
+A change is made once per `req`, and refused if `ts` is more than two minutes off.
+Nothing is ever replaced: a taken name gets a number.
+Deleted files are kept in `.Titip Trash/<unix ms>/` for a week.
 
 ## Pairing
 

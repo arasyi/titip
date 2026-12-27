@@ -80,4 +80,46 @@ class ProtocolTest {
         assertEquals("a (2).txt", freeName(root, "a.txt").name)
         base.deleteRecursively()
     }
+
+    @Test
+    fun changesNeverReplaceAndCanBeUndone() {
+        val root = java.nio.file.Files.createTempDirectory("titip").toFile()
+        var now = 1_000_000L
+        val s = Storage(root) { now }
+        fun put(p: String, text: String) = File(root, p).apply { parentFile!!.mkdirs(); writeText(text) }
+        fun read(p: String) = File(root, p).readText()
+        fun refused(f: () -> Any?) { assertThrows(java.io.IOException::class.java) { f() } }
+        put("a/x.txt", "1"); put("b/x.txt", "2"); put("a/sub/y.txt", "3"); put("Android/data/z", "4")
+
+        s.copy("a/x.txt", "b"); assertEquals("1", read("b/x (2).txt")); assertEquals("2", read("b/x.txt"))
+        s.move("a/x.txt", "b"); assertEquals("1", read("b/x (3).txt")); assertEquals(false, File(root, "a/x.txt").exists())
+        s.move("b/x.txt", "b"); assertEquals("2", read("b/x.txt"))
+        s.copy("a", ""); assertEquals("3", read("a (2)/sub/y.txt"))
+        s.rename("b/x.txt", "new.txt"); assertEquals("2", read("b/new.txt"))
+        refused { s.rename("b/new.txt", "x (2).txt") }
+        for (bad in listOf("", " ", ".x", "a/b", "../c", "a:b")) refused { s.rename("b/new.txt", bad) }
+        refused { s.move("a", "a/sub") }
+        refused { s.copy("a", "a") }
+        for (bad in listOf("", ".", "..", "Android", "android/data", "Android/data/z", ".Titip Trash", "none")) {
+            refused { s.delete(bad, "1") }
+            refused { s.move(bad, "b") }
+        }
+        refused { s.copy("b/new.txt", "Android/data") }
+        s.makeFolder("b", "c"); refused { s.makeFolder("b", "c") }
+
+        val batch = s.newBatch()
+        s.delete("b/new.txt", batch); s.delete("a", batch)
+        assertEquals(false, File(root, "a").exists())
+        assertEquals(2L, s.trashSize())
+        put("b/new.txt", "newer")
+        s.restore("b/new.txt", batch); s.restore("a", batch)
+        assertEquals("newer", read("b/new.txt")); assertEquals("2", read("b/new (2).txt")); assertEquals("3", read("a/sub/y.txt"))
+        refused { s.restore("../../b", batch) }
+        refused { s.restore("a", "..") }
+
+        val old = s.newBatch(); s.delete("a", old)
+        now += 8L * 24 * 3600 * 1000
+        s.purge(); assertEquals(0L, s.trashSize())
+        root.deleteRecursively()
+    }
 }

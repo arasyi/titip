@@ -55,9 +55,12 @@ Received files are saved in Downloads.
 ## Browse the phone from the Mac
 
 On the phone, turn on the computer under *File access*, and allow *All files access* in the settings page that opens.
-Then use *Browse Phone* in the Titip window: click files to select them, double-click to download one, or drop files in to add them to the open folder.
+Then use *Browse Phone* in the Titip window. It shows icons or a list, previews photos and videos, and searches folders.
+Double-click opens, and a right-click or the strip at the bottom has the rest: download, rename, copy, move and delete.
+Files dropped on the window are added to the open folder.
+What you delete stays in a trash folder on the phone for a week. *Undo* brings it back, and *Empty Trash*, shown at the top level of the phone, removes it at once.
 It works over any network and does not need adb.
-Every computer is allowed separately, and can then read everything in the phone's shared storage.
+Every computer is allowed separately, and can then read and change everything in the phone's shared storage.
 
 The APK is signed with this computer's `~/.android/debug.keystore`.
 Without that file, updates need the app to be uninstalled and paired again.

@@ -12,6 +12,7 @@ mod settings;
 use anyhow::{Context, Result, bail};
 use config::Config;
 use net::{Client, Cmd, Event, MAX_TEXT, Progress};
+use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
     path::PathBuf,
@@ -32,6 +33,7 @@ Titip: clipboard sync between your own devices
   titip send-file <path> [<device id> [<phone folder>]]
                                  send a file
   titip ls <device id> [folder]  list a folder of a phone that allows it
+  titip ask <device id> <json>   anything else about its files; see PROTOCOL.md
   titip get <device id> <path> [folder]
                                  get a file from a phone that allows it
   titip listen [folder]          print clipboard texts, and save files in the folder
@@ -115,22 +117,20 @@ fn main() -> Result<()> {
             })?
         }
         ["ls", on, ref path @ ..] if path.len() <= 1 => {
-            let _lock = config::lock()?;
-            let path = path.first().unwrap_or(&"").to_string();
-            let c = Cmd::Browse { on: on.into(), path, sort: "name".into(), from: 0 };
-            let l = drive(Config::load()?, Some(c), 30, |e| match e {
-                Event::Listing(l) => Some(l.clone()),
-                _ => None,
-            })?;
-            if let Some(e) = l.error {
-                bail!("{e}");
+            let l = ask(on, json!({"what": "list", "path": path.first().unwrap_or(&""), "sort": "name"}))?;
+            let entries = l["entries"].as_array().cloned().unwrap_or_default();
+            for e in &entries {
+                println!("{:>12}  {}{}", e["size"], e["name"].as_str().unwrap_or_default(),
+                    if e["dir"] == true { "/" } else { "" });
             }
-            for e in &l.entries {
-                println!("{:>12}  {}{}", e.size, e.name, if e.dir { "/" } else { "" });
+            let more = l["total"].as_u64().unwrap_or(0).saturating_sub(entries.len() as u64);
+            if more > 0 {
+                eprintln!("and {more} more");
             }
-            if l.total > l.entries.len() as u64 {
-                eprintln!("and {} more", l.total - l.entries.len() as u64);
-            }
+            Ok(())
+        }
+        ["ask", on, question] => {
+            println!("{}", ask(on, serde_json::from_str(question)?)?);
             Ok(())
         }
         ["get", on, path, ref dir @ ..] if dir.len() <= 1 => {
@@ -212,6 +212,20 @@ fn stdin() -> Result<String> {
     let mut s = String::new();
     std::io::stdin().read_to_string(&mut s)?;
     Ok(s)
+}
+
+/// Asks a phone about its files.
+fn ask(on: &str, ask: Value) -> Result<Value> {
+    let _lock = config::lock()?;
+    let req = config::random_hex::<16>();
+    let answer = drive(Config::load()?, Some(Cmd::Ask { on: on.into(), req, ask }), 600, |e| match e {
+        Event::Answer { answer, .. } => Some(answer.clone()),
+        _ => None,
+    })?;
+    match answer["error"].as_str() {
+        Some(e) => bail!("{e}"),
+        None => Ok(answer),
+    }
 }
 
 /// The result of a transfer that has ended.

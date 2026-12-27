@@ -2,7 +2,7 @@
 //! the roster up to date.
 use crate::{
     config::{Config, Device, Key32, random_hex},
-    crypto::{self, Listing, Plain},
+    crypto::{self, Plain},
     files::{Gone, Http, Outgoing},
 };
 use anyhow::{Context, Result, bail};
@@ -47,8 +47,8 @@ pub enum Cmd {
     Finish,
     /// Send a file to one device, or to all others. A phone can save it in the folder `dir`.
     SendFile { path: PathBuf, to: Option<String>, dir: Option<String> },
-    /// List a folder of another device. Answered with `Event::Listing`.
-    Browse { on: String, path: String, sort: String, from: u64 },
+    /// Ask a phone about its files. Answered with `Event::Answer`.
+    Ask { on: String, req: String, ask: Value },
     /// Get a file from another device.
     Fetch { on: String, path: String, size: u64 },
     /// Where received files go.
@@ -100,7 +100,7 @@ pub enum Event {
     /// All members, after any change.
     Devices { me: Device, others: Vec<Device> },
     Transfer(Transfer),
-    Listing(Listing),
+    Answer { req: String, answer: Value },
     Left,
 }
 
@@ -131,7 +131,7 @@ pub struct Client {
     finish: bool,
     leaving: bool,
     active: usize, // running transfers
-    browsing: Option<(Listing, String, u64)>, // the open request, its device, and when it ends
+    asking: HashMap<String, (String, u64)>, // open questions: the device, and when to give up
     /// Files asked for: the device, the state, and when it last gave news.
     fetching: HashMap<String, (String, Transfer, u64)>,
     dir: PathBuf,
@@ -155,7 +155,7 @@ impl Client {
             finish: false,
             leaving: false,
             active: 0,
-            browsing: None,
+            asking: HashMap::new(),
             fetching: HashMap::new(),
             dir,
             cmds: Some(rx),
@@ -248,10 +248,12 @@ impl Client {
     /// Gives up on devices that do not answer. A fetched file that arrives later is still accepted.
     fn check_answers(&mut self) {
         let now = now_ms();
-        if self.browsing.as_ref().is_some_and(|b| now > b.2) {
-            let (l, ..) = self.browsing.take().unwrap();
-            self.outbox.remove("browse");
-            (self.emit)(Event::Listing(Listing { error: Some(SILENT.into()), ..l }));
+        let late: Vec<_> = self.asking.iter().filter(|(_, a)| now > a.1).map(|(r, _)| r.clone()).collect();
+        for req in late {
+            self.asking.remove(&req);
+            // Must not be carried out much later, when nobody expects it any more.
+            self.outbox.remove(&format!("ask-{req}"));
+            (self.emit)(Event::Answer { req, answer: json!({"error": SILENT}) });
         }
         for (_, t, news) in self.fetching.values_mut() {
             if t.state == Progress::Waiting && now.saturating_sub(*news) > FETCH_MS {
@@ -292,11 +294,9 @@ impl Client {
                     json!({"t": "remove", "device": self.cfg.device}));
             }
             Cmd::SendFile { path, to, dir } => self.send_file(path, to, dir),
-            Cmd::Browse { on, path, sort, from } => {
-                let req = random_hex::<16>();
-                let open = Listing { req: req.clone(), path: path.clone(), from, ..Default::default() };
-                self.browsing = Some((open, on.clone(), now_ms() + ANSWER_MS));
-                self.queue_live("browse".into(), &on, &Plain::Browse { req, path, sort, from });
+            Cmd::Ask { on, req, ask } => {
+                self.asking.insert(req.clone(), (on.clone(), now_ms() + ANSWER_MS));
+                self.queue_live(format!("ask-{req}"), &on, &Plain::Ask { req, ts: now_ms(), ask });
             }
             Cmd::Fetch { on, path, size } => {
                 let file = random_hex::<16>();
@@ -527,8 +527,8 @@ impl Client {
                     self.on_join(id, s("from"), s("body"))
                 } else {
                     match crypto::open_message(&self.cfg, id, s("from"), s("body"), s("key")) {
-                        // Answers are never stored and come often, so they are not worth remembering.
-                        Ok(p @ (Plain::Listing(_) | Plain::Progress { .. })) => {
+                        // These are never stored and come often, so they are not worth remembering.
+                        Ok(p @ (Plain::Ask { .. } | Plain::Answer { .. } | Plain::Progress { .. })) => {
                             return self.on_message(id, s("from"), p);
                         }
                         r => r.map(|p| self.on_message(id, s("from"), p)),
@@ -569,10 +569,13 @@ impl Client {
                     (self.emit)(Event::Joined(name.unwrap_or_default()));
                 }
             }
-            Plain::Listing(l) => {
-                if self.browsing.as_ref().is_some_and(|(b, on, _)| b.req == l.req && on == from) {
-                    let (open, ..) = self.browsing.take().unwrap();
-                    (self.emit)(Event::Listing(Listing { path: open.path, from: open.from, ..l }));
+            Plain::Answer { req, done, answer } => {
+                let Some(open) = self.asking.get_mut(&req).filter(|a| a.0 == from) else { return };
+                if done {
+                    self.asking.remove(&req);
+                    (self.emit)(Event::Answer { req, answer });
+                } else {
+                    open.1 = now_ms() + ANSWER_MS;
                 }
             }
             Plain::Progress { files } => {
@@ -592,10 +595,9 @@ impl Client {
                 }
             }
             // Only phones let others see their files.
-            Plain::Browse { req, .. } => {
-                let error = Some("This device does not share its files.".into());
-                self.queue_live(format!("listing-{req}"), from,
-                    &Plain::Listing(Listing { req, error, ..Default::default() }));
+            Plain::Ask { req, .. } => {
+                let answer = json!({"error": "This device does not share its files."});
+                self.queue_live(format!("answer-{req}"), from, &Plain::Answer { req, done: true, answer });
             }
             Plain::Fetch { file, .. } => {
                 let error = "This device does not share its files.".into();

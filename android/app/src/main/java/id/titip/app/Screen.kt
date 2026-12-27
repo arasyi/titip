@@ -36,7 +36,8 @@ interface Actions {
     fun pair(code: String)
     fun unpair()
     fun send()
-    fun sendTo(d: Device)
+    fun sendToOne()
+    fun setTheme(t: TitipApp.Theme)
     fun remove(d: Device)
     fun sendFile(d: Device)
     fun browse(d: Device)
@@ -222,6 +223,16 @@ private fun SettingsSheet(state: UiState, status: Status, actions: Actions, unpa
                 if (state.clip) "What you copy on your devices arrives here" else "Off: only what you send by hand",
                 state.clip, "This phone's clipboard") { actions.joinClipboard(it) }
         }
+        Section("Appearance") {
+            Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainer)) {
+                Item(R.drawable.ic_theme, "Theme", "Automatic follows the phone")
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+                    TitipApp.Theme.entries.forEachIndexed { i, t ->
+                        SegmentedButton(state.theme == t, { actions.setTheme(t) }, SegmentedButtonDefaults.itemShape(i, 3), icon = {}) { Text(t.text) }
+                    }
+                }
+            }
+        }
         Section("Updates") {
             Item(R.drawable.ic_update, "Titip ${state.version}", state.update?.let { "${it.version} is available" } ?: "The version on this phone") {
                 FilledTonalButton(actions::checkUpdate, enabled = !state.updating) { Text("Check") }
@@ -250,9 +261,6 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
                 state.clip -> "Texts you send go to it, and its texts arrive here"
                 else -> "The group does not share its clipboard with this phone"
             }, if (state.isGuest) perm.clipboard else d.clip, "Clipboard for ${d.name}", state.clip || !state.isGuest) { actions.shareClipboard(d, it) }
-            Item(R.drawable.ic_send, "Send clipboard once", "Only to this device") {
-                FilledTonalButton({ actions.sendTo(d) }) { Text("Send") }
-            }
             Choice(R.drawable.ic_file, "Files", "You can send files to each other", perm.files, "Files for ${d.name}") { actions.allowFiles(d, it) }
         }
         val chosen = d.id in state.browsers
@@ -309,9 +317,15 @@ private fun StatusCard(status: Status, state: UiState, actions: Actions) {
         Text(hint, Modifier.padding(top = 4.dp), front.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
         if (status.failed) Button(actions::unpair, Modifier.padding(top = 16.dp).fillMaxWidth().height(52.dp),
             colors = ButtonDefaults.buttonColors(c.error, c.onError)) { Text("Pair again", style = MaterialTheme.typography.titleMedium) }
-        else Button(actions::send, Modifier.padding(top = 16.dp).fillMaxWidth().height(52.dp), enabled = state.devices.isNotEmpty()) {
-            Symbol(R.drawable.ic_send, null, Modifier.padding(end = 2.dp))
-            Text("Send clipboard", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleMedium)
+        else Row(Modifier.padding(top = 16.dp).fillMaxWidth().height(52.dp), Arrangement.spacedBy(2.dp)) {
+            val more = state.devices.size > 1
+            Button(actions::send, Modifier.weight(1f).fillMaxHeight(), enabled = state.devices.isNotEmpty(),
+                shape = if (more) RoundedCornerShape(26.dp, 6.dp, 6.dp, 26.dp) else CircleShape) {
+                Symbol(R.drawable.ic_send, null)
+                Text("Send clipboard", Modifier.padding(start = 10.dp), style = MaterialTheme.typography.titleMedium)
+            }
+            if (more) Button(actions::sendToOne, Modifier.width(56.dp).fillMaxHeight(), shape = RoundedCornerShape(6.dp, 26.dp, 26.dp, 6.dp),
+                contentPadding = PaddingValues(end = 4.dp)) { Symbol(R.drawable.ic_expand, "Send clipboard to one device") }
         }
     }
 }

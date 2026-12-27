@@ -84,10 +84,18 @@ grep -q "\"id\": \"$b_id\"" $A/config.json && { echo "FAIL  roster still lists i
 kill -0 $app 2>/dev/null && echo "ok    app is still running" || { echo "FAIL  app died"; fail=1; }
 [[ $(stat -f %Lp $A/config.json) == 600 ]] && echo "ok    config is private" || { echo "FAIL  config mode"; fail=1; }
 kill $app; wait $app 2>/dev/null
+copy "only you"; python3 - $A/settings.json <<'P'
+import json,sys; p=sys.argv[1]; s=json.load(open(p)); s["auto_send"]=False; json.dump(s,open(p,"w"))
+P
 js="let done={};const once=(k,ok,act)=>{if(ok&&!done[k]){done[k]=1;act()}};const btn=(t)=>[...document.querySelectorAll('#leave button')].find(b=>b.textContent===t);
-setInterval(()=>{const n=document.querySelector('#name');once('name',s.status?.kind==='on',()=>{n.value='New Name';n.onchange()});
+setInterval(()=>{const n=document.querySelector('#name');const t=document.querySelector('#theme'),dark=matchMedia('(prefers-color-scheme: dark)').matches,look=(v)=>{t.value=v;t.onchange()};
+once('dark',s.status?.kind==='on',()=>look('dark'));once('light',done.dark&&dark,()=>look('light'));
+once('one',done.light&&!dark,()=>{document.querySelector('#clipTo').onclick();[...document.querySelectorAll('#ctx button')].pop().click()});
+once('name',done.one,()=>{n.value='New Name';n.onchange()});
 once('ask',s.me?.name==='New Name',()=>setTimeout(()=>{btn('Leave').click();setTimeout(()=>btn('Leave Group').click(),200)},2500))},100)"
 TITIP_HOME=$A TITIP_PASTEBOARD=$pb TITIP_TEST_JS=$js $bin 2>>$tmp/a.log & app=$!; pids+=$app
+expect "the window can be dark or light, whatever the system is" 10 'grep -q "\"theme\": \"light\"" $A/settings.json'
+expect "the menu sends the clipboard to one device" 8 'grep -qx "only you" $tmp/c.out'
 expect "renaming reaches the other device" 10 'grep -q "New Name" $C/config.json'
 expect "leaving deletes this Mac's keys" 10 '[[ ! -e $A/config.json ]]'
 expect "and the other device drops it" 5 '! grep -q "New Name" $C/config.json'

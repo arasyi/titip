@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
@@ -49,6 +50,7 @@ data class UiState(
     val update: Update? = null,
     val updating: Boolean = false,
     val updatesDaily: Boolean = true,
+    val theme: TitipApp.Theme = TitipApp.Theme.AUTO,
 )
 
 class MainActivity : ComponentActivity() {
@@ -87,8 +89,9 @@ class MainActivity : ComponentActivity() {
                 override fun open(t: Transfer) = this@MainActivity.open(t)
                 override fun send() =
                     startActivity(Intent(this@MainActivity, SendActivity::class.java))
-                override fun sendTo(d: Device) =
-                    startActivity(Intent(this@MainActivity, SendActivity::class.java).putExtra("to", d.id))
+                override fun sendToOne() =
+                    startActivity(Intent(this@MainActivity, SendActivity::class.java).putExtra("ask", true))
+                override fun setTheme(t: TitipApp.Theme) { app.theme = t }
                 override fun remove(d: Device) { app.relay?.remove(d.id) }
                 override fun allowBrowsing(d: Device, on: Boolean) = this@MainActivity.allowBrowsing(d, on)
                 override fun setGuest(d: Device, guest: Boolean) { app.relay?.setGuest(d.id, guest) }
@@ -114,6 +117,12 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    /** Another theme: the screen redraws itself, but the clock and the other signs of the phone need a hint. */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        enableEdgeToEdge()
+    }
+
     override fun onResume() {
         super.onResume()
         app.start()
@@ -137,7 +146,7 @@ class MainActivity : ComponentActivity() {
             app.allowedBrowsers, Environment.isExternalStorageManager(), lanBlocked(), group.isGuest, group.me.clip,
             group.peers.associate { it.id to group.perm(it.id) },
             if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap(), app.lookers, app.computers,
-            app.updates.version, app.updates.available, app.updates.busy, app.updates.daily)
+            app.updates.version, app.updates.available, app.updates.busy, app.updates.daily, app.theme)
         app.toOpen?.let { app.toOpen = null; open(it) }
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&

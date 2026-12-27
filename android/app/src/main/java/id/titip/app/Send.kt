@@ -53,13 +53,13 @@ class SendActivity : ComponentActivity() {
         val clip = getSystemService(ClipboardManager::class.java).primaryClip
         val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
         val app = application as TitipApp
-        val to = intent.getStringExtra("to")
         val peers = app.group?.takeIf { it.invite == null }?.peers.orEmpty()
         // A phone that does not share its clipboard can still send it to one device.
-        if (to == null && app.clipTargets.isEmpty() && peers.isNotEmpty() && !text.isNullOrEmpty()) {
-            return choose("Send clipboard to", peers, null) { app.send(text.toString(), it); finish() }
+        val ask = intent.getBooleanExtra("ask", false) || app.clipTargets.isEmpty()
+        if (ask && peers.isNotEmpty() && !text.isNullOrEmpty()) {
+            return choose("Send clipboard to", peers, if (app.clipTargets.size > 1) "Shared clipboard" else null) { app.send(text.toString(), it); finish() }
         }
-        app.send(text?.toString(), to)
+        app.send(text?.toString())
         finish()
     }
 }

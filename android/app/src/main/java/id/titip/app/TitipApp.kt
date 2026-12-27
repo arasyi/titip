@@ -1,6 +1,7 @@
 package id.titip.app
 
 import android.app.Application
+import android.app.UiModeManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -24,6 +25,18 @@ class TitipApp : Application() {
     var tileAdded: Boolean
         get() = ui.getBoolean("tile", false)
         set(v) { ui.edit().putBoolean("tile", v).apply(); changed() }
+
+    /** Light, dark, or like the phone. Android remembers it for the app, too, and applies it everywhere in it. */
+    var theme: Theme
+        get() = Theme.entries.getOrElse(ui.getInt("theme", 0)) { Theme.AUTO }
+        set(v) {
+            ui.edit().putInt("theme", v.ordinal).apply()
+            getSystemService(UiModeManager::class.java).setApplicationNightMode(v.mode)
+            changed()
+        }
+    enum class Theme(val text: String, val mode: Int) {
+        AUTO("Automatic", UiModeManager.MODE_NIGHT_AUTO), LIGHT("Light", UiModeManager.MODE_NIGHT_NO), DARK("Dark", UiModeManager.MODE_NIGHT_YES)
+    }
     var relay: Relay? = null
         private set
     private var files: Files? = null

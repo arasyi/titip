@@ -79,6 +79,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
 .bar { display:flex; align-items:center; gap:8px; padding:0 28px 12px; border-bottom:1px solid var(--line); }
 .search { position:relative; flex:0 1 190px; min-width:110px; } .search svg { position:absolute; left:9px; top:7px; width:16px; height:16px; color:var(--dim); } .search input { padding-left:31px; }
 .toggle { display:flex; } .toggle button:first-child { border-radius:8px 0 0 8px; } .toggle button:last-child { border-radius:0 8px 8px 0; margin-left:-1px; }
+.toggle button:only-of-type, .toggle button:has(+ [hidden]) { border-radius:8px; } #clipTo { width:28px; } #clipTo svg { width:16px; }
 .toggle button[aria-pressed=true] { background-color:var(--soft); color:var(--accent); }
 #entries { flex:1; min-height:0; overflow:auto; padding:10px 22px 16px; outline:none; position:relative; } #entries.over { box-shadow:inset 0 0 0 3px var(--accent); background:var(--soft); }
 #entries > .empty { min-height:80%; justify-content:center; }
@@ -129,6 +130,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
   <symbol id="laptop" viewBox="0 0 24 24"><rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2.5 19h19"/></symbol>
   <symbol id="transfer" viewBox="0 0 24 24"><path d="M8 19V5M4 9l4-4 4 4M16 5v14m-4-4 4 4 4-4"/></symbol>
   <symbol id="warn" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5M12 16h.01"/></symbol>
+  <symbol id="expand" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
   <symbol id="left" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
   <symbol id="right" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
   <symbol id="up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
@@ -174,7 +176,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
     <section id="devices-tab">
       <div class="page" id="overview">
         <div class="head"><div><h1>Devices</h1><p>Copy on one, paste on the others.</p></div>
-          <span class="tools"><button data-do="sendClipboard" data-needs-peer="clipboard" title="Send what is on the clipboard now to your devices">Send Clipboard</button><button class="main" data-do="invite" id="add">Add Device</button></span></div>
+          <span class="tools"><span class="toggle"><button id="clip" title="Sends what is on the clipboard now to the devices that share it">Send Clipboard</button><button class="icon" id="clipTo" aria-haspopup="menu" aria-label="Send the clipboard to one device" title="Send to one device"><svg class="i"><use href="#expand"/></svg></button></span><button class="main" data-do="invite" id="add">Add Device</button></span></div>
         <div class="scroll">
           <div class="card" id="invite" hidden><div class="qr"><div class="code" role="img" aria-label="Pairing code"></div><div>
             <b>Add a device</b><ol><li>Open Titip on the new device.</li><li>Scan this code, or paste it.</li></ol>
@@ -212,6 +214,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
         <h2>General</h2>
         <div class="card">
           <div class="row"><div class="grow"><div class="name">Name</div><div class="sub">How your other devices show this computer</div></div><input type="text" id="name" maxlength="40" style="width:230px" aria-label="Name of this computer"></div>
+          <div class="row"><div class="grow"><div class="name">Appearance</div><div class="sub">Automatic follows the setting of this computer</div></div><select id="theme" aria-label="Appearance"><option value="auto">Automatic</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
           <div class="row"><div class="grow"><div class="name">Open at login</div><div class="sub">Keeps the clipboard in sync without opening Titip yourself</div></div><input type="checkbox" class="switch" data-set="login" aria-label="Open at login"></div>
           <div class="row"><div class="grow"><div class="name">Use the local network</div><div class="sub">Faster with your phone when both are on the same network</div></div><input type="checkbox" class="switch" data-set="lan" aria-label="Use the local network"></div>
           <div class="row"><div class="grow"><div class="name">Save received files in</div><div class="sub one" id="dir"></div></div><button data-do="pickDir">Change…</button></div></div>
@@ -315,6 +318,16 @@ function confirmed(key, label, question, act) {
     el("button", { className: "bad", textContent: question, onclick() { asking = null; act(); draw(); } })];
 }
 
+/** Whether anything shares the clipboard with this computer. */
+const clipShared = () => s.me?.clip && s.others.some((d) => d.clipboard);
+/** Asks who gets the clipboard. */
+function clipMenu() {
+  const m = $("#ctx"), at = $("#clip").parentElement.getBoundingClientRect(), to = (t, id, off) => el("button", { textContent: t, disabled: !!off, role: "menuitem", onclick: () => { hideMenu(); send("sendClipboard", id ? { to: id } : {}); } });
+  m.replaceChildren(to("Shared clipboard", null, !clipShared()), el("hr"), ...s.others.map((d) => to("Only " + d.name, d.id)));
+  m.hidden = false; m.style.left = Math.max(6, Math.min(at.left, innerWidth - m.offsetWidth - 6)) + "px"; m.style.top = at.bottom + 5 + "px";
+  m.querySelector("button:not(:disabled)")?.focus();
+}
+
 function render(next) { s = next; if (s.invite) deadline = Date.now() + s.invite.left * 1000; draw(); }
 
 function draw() {
@@ -370,6 +383,8 @@ function draw() {
   drawBrowse();
 
   for (const c of all("[data-set]")) c.checked = s[c.dataset.set];
+  $("#theme").value = s.theme;
+  const direct = clipShared(); $("#clip").disabled = !s.others.length; $("#clipTo").hidden = !(s.others.length > 1 || (s.others.length && !direct));
   $("#partRow").hidden = !!s.me?.guest; $("#part").checked = !!s.me?.clip; $("[data-set=autoSend]").disabled = !s.me?.clip;
   if (document.activeElement !== $("#name")) $("#name").value = s.me?.name ?? "";
   $("#dir").textContent = s.dir; $("#server").textContent = s.server; $("#version").textContent = s.version;
@@ -628,7 +643,9 @@ function context(i, ev) {
 }
 const hideMenu = () => { $("#ctx").hidden = true; };
 $("#entries").oncontextmenu = (e) => context(-1, e);
-addEventListener("mousedown", (e) => { if (!$("#ctx").contains(e.target)) hideMenu(); });
+addEventListener("mousedown", (e) => { if (!$("#ctx").contains(e.target) && !$("#clipTo").contains(e.target)) hideMenu(); });
+$("#ctx").onkeydown = (e) => { const k = [...$("#ctx").querySelectorAll("button:not(:disabled)")], i = k.indexOf(document.activeElement);
+  if (e.key === "Escape") hideMenu(); else if (e.key === "ArrowDown") k[(i + 1) % k.length].focus(); else if (e.key === "ArrowUp") k[(i - 1 + k.length) % k.length].focus(); else return; e.preventDefault(); e.stopPropagation(); };
 
 // ---- Large preview
 async function look(i) {
@@ -696,6 +713,8 @@ for (const x of all(".scroll")) x.onscroll = scrolled;
 for (const f of all("form")) f.onsubmit = (e) => { e.preventDefault(); send(f.id, Object.fromEntries(new FormData(f))); };
 $("#pick").onclick = () => send("pickFiles", { to: $("#target").value || null });
 $("#target").onchange = () => send("target", { to: $("#target").value || null });
+$("#theme").onchange = () => send("theme", { theme: $("#theme").value });
+$("#clip").onclick = () => clipShared() ? send("sendClipboard") : clipMenu(); $("#clipTo").onclick = () => $("#ctx").hidden ? clipMenu() : hideMenu();
 $("#name").onchange = () => send("rename", { name: $("#name").value });
 $("#name").onkeydown = (e) => { if (e.key === "Enter") e.target.blur(); };
 // Files dropped anywhere are sent, so show where that happens.

@@ -84,6 +84,7 @@ enum Do {
     AutoSend { on: bool },
     Login { on: bool },
     Lan { on: bool },
+    Theme { theme: String },
     Check,
     PickDir,
     Rename { name: String },
@@ -558,6 +559,13 @@ impl App {
                 self.command(Cmd::Check);
                 self.save_settings();
             }
+            Do::Theme { theme } => {
+                self.settings.theme = theme;
+                if let Some((window, _)) = &self.page {
+                    window.set_theme(self.settings.theme());
+                }
+                self.save_settings();
+            }
             Do::Login { on } => {
                 if let Err(e) = autostart::set(on) {
                     self.notice = format!("Cannot change this: {e:#}");
@@ -682,6 +690,7 @@ impl App {
             .with_inner_size(LogicalSize::new(920.0, 640.0))
             .with_min_inner_size(LogicalSize::new(720.0, 480.0))
             .with_visible(!hidden)
+            .with_theme(self.settings.theme())
             .build(target)?;
         let (ipc, drop_) = (self.proxy.clone(), self.proxy.clone());
         let view = WebViewBuilder::new()
@@ -752,6 +761,7 @@ impl App {
             "reverse": self.settings.reverse,
             "autoSend": self.settings.auto_send,
             "lan": self.settings.lan,
+            "theme": self.settings.theme,
             "login": autostart::is_on(),
             "dir": self.settings.receive_dir,
             "version": env!("CARGO_PKG_VERSION"),

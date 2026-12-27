@@ -18,7 +18,7 @@ Any of your devices can remove another one, for example a lost phone.
 A device can also belong to *someone else*: it then does not get your clipboard, and cannot add or remove devices.
 What is shared with each device can be changed in its settings, on the Mac and on the phone.
 A device that is not part of the shared clipboard shares no copied text automatically with any of your devices. Any of them can change this, also for itself.
-You can still send your clipboard to a single device, or from one: open its settings, and choose *Send Clipboard* on the Mac or *Send* on the phone. Files and browsing are decided by each device for itself.
+You can still send your clipboard to a single device, or from one: tap the arrow next to *Send clipboard*. Files and browsing are decided by each device for itself.
 A server can hold several independent groups, but a device is in one group only.
 
 ## Set up

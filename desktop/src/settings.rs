@@ -18,12 +18,14 @@ pub struct Settings {
     pub lan: bool,
     /// Look for a new version every day.
     pub updates: bool,
+    /// "light", "dark", or "auto" to do as the system does.
+    pub theme: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
-        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true }
+        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true, theme: "auto".into() }
     }
 }
 
@@ -31,6 +33,14 @@ impl Settings {
     pub fn load() -> Self {
         let read = || serde_json::from_slice(&fs::read(config::dir().ok()?.join("settings.json")).ok()?).ok();
         read().unwrap_or_default()
+    }
+    /// None means as the system does.
+    pub fn theme(&self) -> Option<tao::window::Theme> {
+        match self.theme.as_str() {
+            "light" => Some(tao::window::Theme::Light),
+            "dark" => Some(tao::window::Theme::Dark),
+            _ => None,
+        }
     }
     pub fn save(&self) -> Result<()> {
         config::write_private("settings.json", &serde_json::to_vec_pretty(self)?)

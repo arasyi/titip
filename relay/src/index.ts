@@ -9,6 +9,12 @@ const MAX_FRAME = 1_000_000;
 const MAX_TTL = 90 * 24 * 3600;
 const MAX_SLOTS = 64;
 const MAX_DEVICES = 16;
+// Files: SQLite rows hold at most 2 MB, and the free plan stores 5 GB in total.
+const CHUNK = 1024 * 1024;
+const SEAL = 28; // nonce and tag around every encrypted chunk
+const MAX_FILE = 200 * CHUNK;
+const MAX_STORED = 1024 * CHUNK;
+const FILE_TTL = 24 * 3600 * 1000;
 const DEVICE = /^[0-9a-f]{16}$/;
 const HEX32 = /^[0-9a-f]{64}$/;
 
@@ -21,9 +27,10 @@ export default {
     const url = new URL(req.url);
     if (url.pathname === "/health") return new Response("ok");
 
-    const m = url.pathname.match(/^\/v1\/rooms\/([0-9a-f]{32})\/ws$/);
+    const m = url.pathname.match(
+      /^\/v1\/rooms\/([0-9a-f]{32})\/(ws|files\/[0-9a-f]{32}(\/\d{1,4})?)$/);
     if (!m) return new Response("not found", { status: 404 });
-    if (req.headers.get("Upgrade")?.toLowerCase() !== "websocket")
+    if (m[2] === "ws" && req.headers.get("Upgrade")?.toLowerCase() !== "websocket")
       return new Response("expected websocket", { status: 426 });
     if (!DEVICE.test(url.searchParams.get("device") ?? ""))
       return new Response("bad device id", { status: 400 });
@@ -44,6 +51,16 @@ export class Room extends DurableObject<RelayEnv> {
     super(ctx, env);
     // Answered without waking the room, so checking a connection costs nothing.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    if (this.exists()) this.createFileTables(); // rooms made before files existed
+  }
+
+  private createFileTables(): void {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, sender TEXT NOT NULL,
+        size INTEGER NOT NULL, waiting TEXT NOT NULL, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS chunks (file TEXT NOT NULL, n INTEGER NOT NULL,
+        data BLOB NOT NULL, PRIMARY KEY (file, n)) WITHOUT ROWID;
+    `);
   }
 
   /** Nothing is stored for rooms that were never created. */
@@ -59,6 +76,7 @@ export class Room extends DurableObject<RelayEnv> {
         seq INTEGER PRIMARY KEY AUTOINCREMENT, slot TEXT UNIQUE NOT NULL, id TEXT NOT NULL,
         sender TEXT NOT NULL, body TEXT NOT NULL, keys TEXT NOT NULL, expires INTEGER NOT NULL);
     `);
+    this.createFileTables();
   }
 
   private device(id: string): { token: string; approved: number } | undefined {
@@ -71,7 +89,14 @@ export class Room extends DurableObject<RelayEnv> {
     if (!HEX32.test(token)) return denied();
     const hash = await sha256hex(token);
     const invite = await sha256hex(req.headers.get("X-Invite") ?? "");
-    const id = new URL(req.url).searchParams.get("device")!;
+    const url = new URL(req.url);
+    const id = url.searchParams.get("device")!;
+    const [file, chunk] = url.pathname.split("/").slice(5);
+    if (file) {
+      const me = this.exists() ? this.device(id) : undefined;
+      if (me?.token !== hash || !me.approved) return denied();
+      return this.file(req, id, file, chunk);
+    }
 
     // No awaits from here on, so two requests cannot interleave.
     if (!this.exists()) {
@@ -102,6 +127,72 @@ export class Room extends DurableObject<RelayEnv> {
       if (key) server.send(JSON.stringify({ t: "msg", id: r.id, from: r.sender, body: r.body, key }));
     }
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Encrypted file chunks, kept until every recipient has fetched them or a day has passed. */
+  private async file(req: Request, me: string, id: string, chunk?: string): Promise<Response> {
+    const fail = (status: number, why: string) => new Response(why, { status });
+    const find = () => this.sql.exec("SELECT sender, size, waiting FROM files WHERE id = ? AND expires > ?",
+      id, Date.now()).toArray()[0] as { sender: string; size: number; waiting: string } | undefined;
+
+    if (req.method === "POST" && !chunk) {
+      const f = await req.json().catch(() => null) as any;
+      const to = Array.isArray(f?.to) ? [...new Set(f.to)].filter((d) => d !== me) : [];
+      if (!to.length || !to.every((d) => typeof d === "string" && this.device(d)?.approved))
+        return fail(400, "unknown recipient");
+      if (!Number.isSafeInteger(f.size) || f.size < 0) return fail(400, "bad size");
+      if (f.size > MAX_FILE) return fail(413, "file too large");
+      if (find()) return fail(409, "exists");
+      const used = this.sql.exec("SELECT coalesce(sum(size), 0) AS n FROM files").one().n as number;
+      if (used + f.size > MAX_STORED) return fail(507, "too many files are waiting");
+      this.sql.exec("INSERT INTO files VALUES (?, ?, ?, ?, ?)",
+        id, me, f.size, JSON.stringify(to), Date.now() + FILE_TTL);
+      await this.scheduleCleanup();
+      return new Response(null, { status: 201 });
+    }
+
+    const f = find();
+    const waiting: string[] = f ? JSON.parse(f.waiting) : [];
+    if (!f || (f.sender !== me && !waiting.includes(me))) return fail(404, "no such file");
+
+    if (req.method === "DELETE" && !chunk) {
+      if (f.sender === me) this.dropFile(id);
+      else this.fileDone(id, waiting, me);
+      return new Response(null, { status: 204 });
+    }
+    if (!chunk) return fail(405, "bad method");
+    const n = Number(chunk);
+    if (req.method === "PUT") {
+      if (f.sender !== me) return fail(403, "not the sender");
+      const data = await req.arrayBuffer();
+      if (n >= Math.max(1, Math.ceil(f.size / CHUNK)) || data.byteLength > CHUNK + SEAL)
+        return fail(413, "bad chunk");
+      if (!find()) return fail(404, "no such file"); // removed while the body arrived
+      this.sql.exec("INSERT OR REPLACE INTO chunks VALUES (?, ?, ?)", id, n, data);
+      return new Response(null, { status: 204 });
+    }
+    if (req.method === "GET") {
+      const row = this.sql.exec("SELECT data FROM chunks WHERE file = ? AND n = ?", id, n).toArray()[0];
+      return row ? new Response(row.data as ArrayBuffer) : fail(404, "no such chunk");
+    }
+    return fail(405, "bad method");
+  }
+
+  private static fileSlot = (id: string) => "file-" + id.slice(0, 27);
+
+  private fileDone(id: string, waiting: string[], device: string): void {
+    const left = waiting.filter((d) => d !== device);
+    if (!left.length) return this.dropFile(id);
+    this.sql.exec("UPDATE files SET waiting = ? WHERE id = ?", JSON.stringify(left), id);
+    // Do not announce the file to this device again.
+    this.sql.exec("UPDATE slots SET keys = json_remove(keys, ?) WHERE slot = ?",
+      `$."${device}"`, Room.fileSlot(id));
+  }
+
+  private dropFile(id: string): void {
+    this.sql.exec("DELETE FROM files WHERE id = ?", id);
+    this.sql.exec("DELETE FROM chunks WHERE file = ?", id);
+    this.sql.exec("DELETE FROM slots WHERE slot = ?", Room.fileSlot(id));
   }
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
@@ -171,6 +262,11 @@ export class Room extends DurableObject<RelayEnv> {
   private forget(id: string): void {
     this.sql.exec("DELETE FROM devices WHERE id = ?", id);
     this.sql.exec("DELETE FROM slots WHERE sender = ?", id);
+    for (const f of this.sql.exec("SELECT id, sender, waiting FROM files").toArray()) {
+      const waiting = JSON.parse(f.waiting as string) as string[];
+      if (f.sender === id) this.dropFile(f.id as string);
+      else if (waiting.includes(id)) this.fileDone(f.id as string, waiting, id);
+    }
     for (const s of this.ctx.getWebSockets(id)) s.close(4001, "removed");
   }
 
@@ -183,11 +279,14 @@ export class Room extends DurableObject<RelayEnv> {
     // Rooms from protocol version 1 have no device table and are no longer reachable.
     if (!this.exists()) return this.ctx.storage.deleteAll();
     this.sql.exec("DELETE FROM slots WHERE expires <= ?", Date.now());
+    for (const f of this.sql.exec("SELECT id FROM files WHERE expires <= ?", Date.now()).toArray())
+      this.dropFile(f.id as string);
     await this.scheduleCleanup();
   }
 
   private async scheduleCleanup(): Promise<void> {
-    const next = this.sql.exec("SELECT min(expires) AS e FROM slots").one().e;
+    const next = this.sql.exec(
+      "SELECT min(expires) AS e FROM (SELECT expires FROM slots UNION ALL SELECT expires FROM files)").one().e;
     if (next !== null) await this.ctx.storage.setAlarm(next as number);
   }
 }

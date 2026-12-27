@@ -68,6 +68,9 @@ async function add(room, a) {
   assert.equal(await a.ask({ t: "approve", device: b.device }), "ack");
   return b;
 }
+const http = (room, c, method, path, body) =>
+  fetch(`http://127.0.0.1:${PORT}/v1/rooms/${room}/files/${path}?device=${c.device}`,
+    { method, body, headers: { Authorization: `Bearer ${c.token}` } });
 const quiet = (c) => assert.rejects(c.next(300), /timeout/);
 
 // Every test uses its own room, so they can run side by side.
@@ -153,5 +156,42 @@ test("a reconnect replaces the old connection; both kinds of ping are answered",
   await new Promise((r) => { a2.ws.on("pong", r); a2.ws.ping(); });
   a2.ws.send("ping");
   assert.equal(await a2.next(), "pong");
+});
+
+test("a file reaches each recipient once and is then deleted", async () => {
+  const { room, a, b } = await pair(), c = await add(room, a), d = await add(room, a), f = hex(16);
+  const st = async (...x) => (await http(room, ...x)).status;
+  const big = randomBytes(1024 * 1024 + 28), slot = "file-" + f.slice(0, 27);
+  assert.equal(await st(a, "POST", f, JSON.stringify({ to: [b.device, c.device], size: 1024 * 1024 + 5 })), 201);
+  assert.equal(await st(a, "PUT", `${f}/0`, big), 204);
+  assert.equal(await st(a, "PUT", `${f}/1`, "tail"), 204);
+  assert.equal(await st(a, "PUT", `${f}/2`, "x"), 413);
+  assert.equal(await st(a, "PUT", `${f}/1`, Buffer.concat([big, big])), 413);
+  assert.equal(await st(b, "PUT", `${f}/0`, "evil"), 403);
+  assert.equal(await st(d, "GET", `${f}/0`), 404);
+  await a.ask({ t: "msg", slot, ttl: 60, body: "x", keys: { [b.device]: "k", [c.device]: "k" } });
+  assert.equal((await b.next()).key, "k");
+  const got = await http(room, b, "GET", `${f}/0`);
+  assert.ok(big.equals(Buffer.from(await got.arrayBuffer())));
+  assert.equal(await st(b, "DELETE", f), 204);
+  assert.equal(await st(b, "GET", `${f}/0`), 404);
+  await quiet(await connect(room, b)); // not announced again
+  assert.equal(await (await http(room, c, "GET", `${f}/1`)).text(), "tail");
+  assert.equal(await st(c, "DELETE", f), 204);
+  assert.equal(await st(a, "PUT", `${f}/1`, "x"), 404);
+});
+
+test("file limits and access", async () => {
+  const { room, a, b } = await pair(), f = () => hex(16);
+  const post = async (c, body) => (await http(room, c, "POST", f(), JSON.stringify(body))).status;
+  assert.equal(await post(a, { to: [b.device], size: 201 * 1024 * 1024 }), 413);
+  assert.equal(await post(a, { to: [hex(8)], size: 1 }), 400);
+  assert.equal(await post(a, { to: [a.device], size: 1 }), 400);
+  assert.equal(await post({ device: a.device, token: hex(32) }, { to: [b.device], size: 1 }), 401);
+  for (let i = 0; i < 5; i++) assert.equal(await post(a, { to: [b.device], size: 200 * 1024 * 1024 }), 201);
+  assert.equal(await post(a, { to: [b.device], size: 200 * 1024 * 1024 }), 507);
+  await a.ask({ t: "remove", device: b.device });
+  const c = await add(room, a);
+  assert.equal(await post(a, { to: [c.device], size: 200 * 1024 * 1024 }), 201); // space is free again
 });
 });

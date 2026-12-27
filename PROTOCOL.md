@@ -54,6 +54,22 @@ Receivers ignore senders that are not in their roster. The JSON is one of:
 - `{"kind":"clip","ts":<unix ms>,"text":...}`, slot `clip`, one hour. Receivers drop older clips. Text is limited to 256 KiB of UTF-8.
 - `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...}]}`, slot `roster-<sender>`, 90 days. Receivers adopt it if `v` is higher than their own.
 
+- `{"kind":"file","file":<file id>,"name":...,"size":<bytes>,"key":<file key>}`, slot `file-<first 27 characters of the file id>`, 24 hours.
+
+## Files
+
+Files go over HTTPS, at `/v1/rooms/<room>/files/<file id>?device=<device id>` with the same `Authorization` header.
+The file id is 32 random hex characters, and the file key is 32 random bytes in base64url.
+A file is cut into chunks of 1 MiB, and chunk `n` is sent as the raw bytes `nonce || AES-256-GCM ciphertext and tag`, with additional data `v2|file|<file id>|<n>`.
+An empty file has one empty chunk.
+
+1. The sender announces the size and the recipients: `POST` with `{"to":[<device>...],"size":<bytes>}`. Status 413 means larger than 200 MiB, 507 that more than 1 GiB would be waiting.
+2. It uploads each chunk with `PUT .../<file id>/<n>`, then sends the `file` message.
+3. Each recipient fetches the chunks with `GET .../<file id>/<n>`, checks the total size, and confirms with `DELETE .../<file id>`.
+
+The relay deletes the file once every recipient has confirmed, when the sender deletes it, or after 24 hours.
+Status 404 means it is gone.
+
 ## Pairing
 
 1. A member makes an invite and registers `hex(KDF(invite, "titip/v2/invite-token"))` with the relay.

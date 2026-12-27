@@ -23,6 +23,7 @@ enum class Status(val text: String) {
     CONNECTED("Connected"),
     OFFLINE("Offline, retrying…"),
     REJECTED("Not in a group any more"),
+    BAD_CODE("Pairing code not valid"),
     JOINING("Waiting for the other device…"),
 }
 
@@ -99,8 +100,11 @@ class Relay(
 
     fun stop() {
         drop()
-        http.dispatcher.executorService.shutdown()
-        http.connectionPool.evictAll()
+        // Closing an encrypted connection writes to the network, which the main thread must not do.
+        Thread {
+            http.connectionPool.evictAll()
+            http.dispatcher.executorService.shutdown()
+        }.start()
     }
 
     /** Call when the phone wakes up: finds out quickly whether the connection survived. */
@@ -168,7 +172,11 @@ class Relay(
     private fun lost(why: String, rejected: Boolean) {
         Log.i(TAG, "offline: $why")
         drop()
-        status = if (rejected) Status.REJECTED else Status.OFFLINE
+        status = when {
+            !rejected -> Status.OFFLINE
+            group.invite != null -> Status.BAD_CODE
+            else -> Status.REJECTED
+        }
         val base = if (rejected) 300_000L else minOf(500L shl minOf(failures, 7), 60_000L)
         failures++
         main.postDelayed(retry, base / 2 + Random.nextLong(base / 2))

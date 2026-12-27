@@ -24,6 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
+/** Only pairing again helps. */
+private val Status.failed get() = this == Status.REJECTED || this == Status.BAD_CODE
+
 interface Actions {
     fun scan()
     fun pair(code: String)
@@ -126,13 +129,13 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             StatusCard(status, actions)
             Spacer(Modifier.height(16.dp))
             Button(actions::send, Modifier.fillMaxWidth().height(64.dp),
-                enabled = status != Status.REJECTED && state.devices.isNotEmpty(),
+                enabled = !status.failed && state.devices.isNotEmpty(),
                 shape = RoundedCornerShape(24.dp)) {
                 Icon(painterResource(R.drawable.ic_sync), null, Modifier.size(24.dp))
                 Spacer(Modifier.width(12.dp))
                 Text("Send clipboard", style = MaterialTheme.typography.titleMedium)
             }
-            if (status != Status.REJECTED && state.devices.isNotEmpty()) Section("Your devices") {
+            if (!status.failed && state.devices.isNotEmpty()) Section("Your devices") {
                 state.devices.forEach { d ->
                     Item(R.drawable.ic_computer, d.name) {
                         IconButton({ removing = d }) {
@@ -142,7 +145,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                     }
                 }
             }
-            if (status != Status.REJECTED && (state.askBackground || state.askTile)) Section("Finish setting up") {
+            if (!status.failed && (state.askBackground || state.askTile)) Section("Finish setting up") {
                 if (state.askBackground) Item(R.drawable.ic_bolt, "Stay connected",
                     "Run in the background") {
                     FilledTonalButton(actions::allowBackground) { Text("Allow") }
@@ -175,13 +178,15 @@ private fun StatusCard(status: Status, actions: Actions) {
             "Keep the pairing code open on the other device.")
         Status.REJECTED -> Triple(c.errorContainer, c.onErrorContainer,
             "This phone was removed. Pair it again to keep syncing.")
+        Status.BAD_CODE -> Triple(c.errorContainer, c.onErrorContainer,
+            "It was already used, replaced or older than five minutes. Show a new code on your computer.")
     }
     val background by animateColorAsState(back, label = "status")
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(background).padding(24.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(12.dp).clip(CircleShape).background(when (status) {
                 Status.CONNECTED -> Color(0xFF22A06B)
-                Status.REJECTED -> c.error
+                Status.REJECTED, Status.BAD_CODE -> c.error
                 else -> Color(0xFFE0A100)
             }))
             Spacer(Modifier.width(12.dp))
@@ -189,7 +194,7 @@ private fun StatusCard(status: Status, actions: Actions) {
         }
         Spacer(Modifier.height(6.dp))
         Text(hint, style = MaterialTheme.typography.bodyMedium, color = front.copy(alpha = 0.8f))
-        if (status == Status.REJECTED) {
+        if (status.failed) {
             Spacer(Modifier.height(16.dp))
             Button(actions::unpair) { Text("Pair again") }
         }

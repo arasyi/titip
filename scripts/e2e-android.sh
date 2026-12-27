@@ -3,7 +3,11 @@
 # Uses the CLI as the computer side. Only for emulators: it clears the app's data.
 set -u
 root=${0:A:h:h}; bin=$root/desktop/target/debug/titip
-adb=(${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}/platform-tools/adb -e)
+adb=(${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}/platform-tools/adb)
+# `adb -e` also matches a real phone connected over Wi-Fi, so name the emulator explicitly.
+serial=$($adb devices | awk '/^emulator-[0-9]+\tdevice$/{print $1; exit}')
+[[ -n $serial ]] || { echo "no emulator is running"; exit 1; }
+adb+=(-s $serial)
 relay=${1:?relay URL}; out=${2:-$(mktemp -d)}; mkdir -p $out
 export TITIP_HOME=$(mktemp -d); fail=0
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf $TITIP_HOME' EXIT
@@ -21,8 +25,16 @@ $adb shell pm grant id.titip.app android.permission.POST_NOTIFICATIONS
 $bin init $relay < $root/.relay-key >/dev/null || exit 1
 $bin pair > $TITIP_HOME/code 2>/dev/null & p=$!
 $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 2; shot 1-unpaired
+# The scanner itself needs a camera, but opening it already runs code that a release build can break.
+pid=$($adb shell pidof id.titip.app); tap "Scan pairing code"; sleep 3
+[[ -n $pid && $($adb shell pidof id.titip.app) == $pid ]] && echo "ok    opening the scanner does not crash" || { echo "FAIL  scanner crash"; fail=1; }
+has "Enter pairing code" || { $adb shell input keyevent BACK; sleep 1; }
 until [[ -s $TITIP_HOME/code ]]; do sleep .2; done
-tap "Enter pairing code"; $adb shell "input text '$(cat $TITIP_HOME/code)'"; tap Pair
+enter() { tap "Enter pairing code"; $adb shell "input text '$1'"; tap Pair; }
+enter "$(sed -E 's/invite=.{8}/invite=AAAAAAAA/' $TITIP_HOME/code)"
+expect "a wrong code is explained" 10 'has "Pairing code not valid"'; shot 1-bad-code
+tap "Pair again"; expect "and can be tried again" 5 'has "Enter pairing code"'
+enter "$(cat $TITIP_HOME/code)"
 expect "phone pairs" 15 '! kill -0 $p 2>/dev/null'; wait $p || fail=1
 expect "phone shows Connected" 8 'has Connected'; shot 2-paired
 $adb shell cmd uimode night yes; sleep 2; shot 2-paired-dark; $adb shell cmd uimode night no; sleep 1
@@ -44,7 +56,10 @@ expect "reconnects after losing the network" 25 'has "Connected"'
 $adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "after-airplane" -n id.titip.app/.ShareActivity >/dev/null
 expect "still syncs after that" 15 'grep -qx after-airplane $TITIP_HOME/got'
 kill $l; wait $l 2>/dev/null
+# A refused device must be able to start over without a crash.
 $bin remove $($bin devices | awk '!/this device/{print $1}')
 expect "removed phone says so" 10 'has "Not in a group"'; shot 3-removed
+sleep 2; tap "Pair again"
+expect "pair again returns to the start" 5 'has "Scan pairing code"'
 $adb logcat -d -b crash | grep -A15 id.titip.app && fail=1
 exit $fail

@@ -39,6 +39,18 @@ class TitipApp : Application() {
         explorer = device?.let { d -> remote?.let { Explorer(this, d, it) } }
     }
 
+    /** The open remote control. */
+    var control by mutableStateOf<Control?>(null)
+        private set
+
+    fun control(device: String?) {
+        control?.stop()
+        control = device?.let { d -> remote?.let { Control(d, it) } }
+    }
+
+    /** Devices that have keys to press. They say so when they answer. */
+    val computers get() = prefs.getStringSet("computers", null).orEmpty().toSet()
+
     /** A file that the user wants to see as soon as it is here. */
     var toOpen: Transfer? = null
 
@@ -156,6 +168,7 @@ class TitipApp : Application() {
         browse?.stop()
         browse = null
         explore(null)
+        control(null)
         remote?.stop()
         remote = null
         toOpen = null
@@ -185,7 +198,8 @@ class TitipApp : Application() {
                 .also { browse = it }
             Remote({ to, m ->
                 relay?.tellNear(to, m) { id, sealed, other ->
-                    f.askNear(to, id, sealed, { a -> relay?.open(to, a)?.let { answered(to, it) } ?: other() }, other)
+                    val quick = m.optJSONObject("ask")?.optString("what") == "control"
+                    f.askNear(to, id, sealed, quick, { a -> relay?.open(to, a)?.let { answered(to, it) } ?: other() }, other)
                 }
             }, { to, m -> relay?.tell(to, m) }, ::transferChanged).also { remote = it }
             relay = Relay(g, prefs.getString("last-seen", null), save, ::connectionChanged, ::receive, { from, m, again ->
@@ -198,7 +212,13 @@ class TitipApp : Application() {
                     "check" -> f.checkNear(from) { near ->
                         relay?.tell(from, JSONObject().put("kind", "route").put("lan", near).put("phone", true))
                     }
-                    "route" -> f.checkNear(from) { near -> setWay(from, if (near) Way.LAN else Way.RELAY) }
+                    "route" -> {
+                        if (m.optBoolean("control") != from in computers) {
+                            prefs.edit().putStringSet("computers", if (from in computers) computers - from else computers + from).apply()
+                            changed()
+                        }
+                        f.checkNear(from) { near -> setWay(from, if (near) Way.LAN else Way.RELAY) }
+                    }
                     "offer" -> if (accepts(from, m)) f.receiveDirectly(from, m, b.folder(from, m.optString("dir").takeIf { m.has("dir") })) { ok ->
                         relay?.tell(from, JSONObject().put("kind", "offered").put("file", m.getString("file")).put("ok", ok))
                     }

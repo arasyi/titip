@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -42,6 +43,8 @@ data class UiState(
     val ways: Map<String, TitipApp.Way> = emptyMap(),
     /** Devices that can look at files, but not change them. */
     val lookers: Set<String> = emptySet(),
+    /** Devices that have keys to press. */
+    val computers: Set<String> = emptySet(),
 )
 
 class MainActivity : ComponentActivity() {
@@ -61,16 +64,21 @@ class MainActivity : ComponentActivity() {
         setContent {
             val explorer = app.explorer
             val device = state.devices.find { it.id == explorer?.device }
+            val control = app.control
+            val controlled = state.devices.find { it.id == control?.device }
             if (explorer != null && device != null) ExplorerScreen(explorer, device.name, state.ways[device.id], { app.explore(null) }) {
                 fileTarget = device.id
                 fileDir = explorer.path
                 pickFiles.launch("*/*")
+            } else if (control != null && controlled != null) {
+                ControlScreen(control, controlled.name, state.ways[controlled.id]) { app.control(null) }
             } else TitipScreen(state, object : Actions {
                 override fun scan() = this@MainActivity.scan()
                 override fun pair(code: String) = this@MainActivity.pair(code)
                 override fun unpair() = app.unpair()
                 override fun sendFile(d: Device) { fileTarget = d.id; fileDir = null; pickFiles.launch("*/*") }
                 override fun browse(d: Device) = app.explore(d.id)
+                override fun control(d: Device) = app.control(d.id)
                 override fun setReadonly(d: Device, on: Boolean) = app.setReadonly(d.id, on)
                 override fun open(t: Transfer) = this@MainActivity.open(t)
                 override fun send() =
@@ -88,6 +96,15 @@ class MainActivity : ComponentActivity() {
                 override fun addTile() = this@MainActivity.addTile()
             })
         }
+    }
+
+    /** While the remote control is open, the volume buttons belong to it. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        val control = app.control
+        if (control == null || !(up || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN) control.volumeKey(up, event.repeatCount)
+        return true
     }
 
     override fun onResume() {
@@ -112,7 +129,7 @@ class MainActivity : ComponentActivity() {
             if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers,
             app.allowedBrowsers, Environment.isExternalStorageManager(), lanBlocked(), group.isGuest, group.me.clip,
             group.peers.associate { it.id to group.perm(it.id) },
-            if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap(), app.lookers)
+            if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap(), app.lookers, app.computers)
         app.toOpen?.let { app.toOpen = null; open(it) }
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&

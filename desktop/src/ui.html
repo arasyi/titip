@@ -259,6 +259,9 @@ function perms(d) {
     option("Exchange files", "Files can be sent from this computer to it, and the other way around", toggle("files", "Exchange files")),
     option("Browse this computer", d.browse ? "It can see the shared folders below" : s.shares.length ? "It cannot see any files here" : "Off. Choose a folder to share when you turn it on.", toggle("browse", "Browse this computer")),
     !d.browse ? null : option("Read-only", d.readonly ? "It can look and download, but not change anything" : "Off, so it can also add, change and delete files, without asking", toggle("readonly", "Read-only")),
+    option("Control this computer", !d.control ? "It cannot change slides, or control music and volume" : s.canPress ? "It can change slides, and control music and volume"
+      : "Turn on Titip under Accessibility first",
+      el("span", { style: "display:flex;gap:12px;align-items:center" }, d.control && !s.canPress ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : "", toggle("control", "Control this computer"))),
     s.me?.guest ? null : option("Remove this device", "It stops syncing at once, with all your devices", el("span", { style: "display:flex;gap:8px" }, ...confirmed(d.id, "Remove", "Remove", () => { opened = null; send("remove", { id: d.id }); }))));
 }
 const about = (d) => { const r = route(d); if (!d.guest) return r; if (!r) return text("Someone else's device"); r.textContent += ", someone else's device"; return r; };

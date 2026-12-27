@@ -194,9 +194,9 @@ class Files(
 
     /**
      * Asks a sealed question directly if the way there is known to work. Otherwise, or if there is
-     * no answer in time, calls [other].
+     * no answer in time, calls [other]. A [quick] question is not worth waiting long for.
      */
-    fun askNear(device: String, id: String, message: String, answer: (String) -> Unit, other: () -> Unit) {
+    fun askNear(device: String, id: String, message: String, quick: Boolean, answer: (String) -> Unit, other: () -> Unit) {
         val way = used[device]?.takeIf { SystemClock.elapsedRealtime() - it.at < 30_000 }?.route
         if (way == null) {
             other()
@@ -205,7 +205,8 @@ class Files(
         }
         questions.execute {
             try {
-                val a = askHttp.newCall(request(way, "POST", "ask/$id", message.toByteArray())).execute().use {
+                val a = askHttp.newCall(request(way, "POST", "ask/$id", message.toByteArray()))
+                    .apply { if (quick) timeout().timeout(1500, TimeUnit.MILLISECONDS) }.execute().use {
                     if (!it.isSuccessful) throw IOException("${it.code}")
                     it.body.string()
                 }

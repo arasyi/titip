@@ -1,6 +1,6 @@
 //! The Mac app: menu bar item, window, and clipboard watcher.
 use crate::{
-    clipboard::Clipboard,
+    clipboard::Clipboard, keys,
     config::{self, Config, Device, Perm},
     net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, Progress, Route, Transfer, now_ms},
     settings::{Settings, autostart},
@@ -63,6 +63,7 @@ enum Do {
     CopyCode,
     Remove { id: String },
     SendClipboard { to: Option<String> },
+    KeySettings,
     PickFiles { to: Option<String> },
     Target { to: Option<String> },
     Ask { on: String, req: String, ask: Value },
@@ -121,6 +122,8 @@ struct App {
     invite: Option<(String, Instant)>,
     invite_guest: bool,
     perms: HashMap<String, Perm>,
+    /// macOS lets Titip press keys.
+    can_press: bool,
     shares: Vec<PathBuf>,
     transfers: Vec<Transfer>,
     target: Option<String>,
@@ -160,7 +163,7 @@ pub fn run() -> Result<()> {
         phones: HashMap::new(),
         invite: None,
         invite_guest: false,
-        perms: HashMap::new(),
+        perms: HashMap::new(), can_press: keys::allowed(),
         shares: vec![],
         transfers: vec![],
         target: None,
@@ -426,7 +429,11 @@ impl App {
             Do::Role { id, guest } => self.command(Cmd::Role { id, guest }),
             // Without a folder there would be nothing to see.
             Do::Allow { what, on: true, .. } if what == "browse" && self.shares.is_empty() && !self.pick_share() => {}
-            Do::Allow { id, what, on } => self.command(Cmd::Allow { id, what, on }),
+            Do::Allow { id, what, on } => {
+                if on && what == "control" { keys::request() }
+                self.command(Cmd::Allow { id, what, on });
+            }
+            Do::KeySettings => keys::open_settings(),
             Do::Share => drop(self.pick_share()),
             Do::Unshare { path } => self.command(Cmd::Unshare(path)),
             Do::CancelInvite => self.cancel_invite(),
@@ -443,7 +450,11 @@ impl App {
                 }
             }
             // The page shows these by itself, so there is nothing to update.
-            Do::Check => return self.command(Cmd::Check),
+            Do::Check => {
+                self.command(Cmd::Check);
+                if self.can_press == keys::allowed() { return }
+                self.can_press = !self.can_press; // the user changed it in the system settings
+            }
             Do::Ask { on, req, ask } => return self.command(Cmd::Ask { on, req, ask }),
             Do::View { view, sort, reverse } => {
                 (self.settings.view, self.settings.sort, self.settings.reverse) = (view, sort, reverse);
@@ -647,10 +658,12 @@ impl App {
                     "guest": d.guest,
                     // Among my own devices, this is about the other one alone.
                     "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files,
-                    "browse": self.perms[&d.id].browse, "readonly": self.perms[&d.id].readonly})
+                    "browse": self.perms[&d.id].browse, "readonly": self.perms[&d.id].readonly,
+                    "control": self.perms[&d.id].control})
             }).collect::<Vec<_>>(),
             "server": self.server,
             "shares": self.shares,
+            "canPress": self.can_press,
             "invite": invite,
             "transfers": transfers,
             "target": self.target,

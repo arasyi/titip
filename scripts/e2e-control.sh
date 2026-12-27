@@ -1,0 +1,42 @@
+#!/bin/zsh
+# Controls a computer from the phone. The keys go to a file, not to the apps of this computer.
+# Usage: scripts/e2e-control.sh <relay URL> [folder for screenshots]
+source ${0:A:h}/android-lib.sh
+export TITIP_KEYS=$TITIP_HOME/keys; : >$TITIP_KEYS
+$adb shell pm clear id.titip.app >/dev/null
+[[ $TITIP_LAN == on ]] && $adb shell pm grant id.titip.app android.permission.ACCESS_LOCAL_NETWORK
+$adb shell pm grant id.titip.app android.permission.POST_NOTIFICATIONS
+$bin init $relay < $root/.relay-key >/dev/null || exit 1
+$bin pair > $TITIP_HOME/code 2>/dev/null & p=$!
+until [[ -s $TITIP_HOME/code ]]; do sleep .2; done
+$adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 2
+enter "$(cat $TITIP_HOME/code)"; wait $p || { echo "FAIL  pairing"; exit 1; }
+phone=$($bin devices | awk '!/this device/{print $1}'); l=
+mkdir $TITIP_HOME/in
+serve() { : >$TITIP_HOME/log; $bin listen $TITIP_HOME/in >>$TITIP_HOME/out 2>>$TITIP_HOME/log & l=$!; for i in {1..30}; do grep -q connected $TITIP_HOME/log && return; sleep .3; done; }
+stop() { kill $l; wait $l 2>/dev/null; }
+pressed() { [[ "$(tr '\n' ' ' <$TITIP_KEYS)" == "$1 " ]]; }
+key() { $adb shell input keyevent $1; }
+
+serve; expect "the computer can be controlled" 25 'has "Control "'; shot 8-home
+tap "Control .*"; expect "but not before it is allowed" 10 'has "may not control"'; shot 8-refused
+tap Next; sleep 2; [[ -s $TITIP_KEYS ]] && { echo "FAIL  a key was pressed"; fail=1; } || echo "ok    and no key is pressed"
+stop; $bin allow $phone control on; $bin devices | grep -q "can control" && echo "ok    it can be allowed" || { echo "FAIL  allow"; fail=1; }
+serve; expect "the app in front is shown" 15 'has "Test is in front"'
+expect "the refusal goes away" 5 '! has "may not control"'; shot 8-slides
+tap Next; tap Next; tap Previous; expect "slides change" 5 'pressed "next next previous"'
+: >$TITIP_KEYS; tap Start; tap Black; tap End; expect "a talk starts, goes black and ends" 5 'pressed "start black end"'
+expect "the timer runs" 5 'has "Reset timer"'
+: >$TITIP_KEYS; key VOLUME_DOWN; sleep 1; key VOLUME_UP; expect "the volume buttons change slides" 5 'pressed "next previous"'
+tap Media; shot 8-media; : >$TITIP_KEYS; tap "Play or pause"; tap "Next track"; tap "Previous track"; expect "music is controlled" 5 'pressed "play next-track previous-track"'
+: >$TITIP_KEYS; tap "Volume up"; tap "Volume down"; tap Mute; expect "and the volume" 5 'pressed "louder quieter mute"'
+: >$TITIP_KEYS; key VOLUME_UP; sleep 1; key VOLUME_DOWN; expect "also with the volume buttons" 5 'pressed "louder quieter"'
+: >$TITIP_KEYS; $adb shell "input keyevent VOLUME_UP VOLUME_UP VOLUME_UP VOLUME_UP VOLUME_UP VOLUME_UP VOLUME_UP VOLUME_UP"; sleep 3
+[[ $(grep -c louder $TITIP_KEYS) == 8 ]] && echo "ok    fast presses all arrive, once" || { echo "FAIL  $(grep -c louder $TITIP_KEYS) of 8 fast presses"; fail=1; }
+direct=$(grep -c 'answered directly' $TITIP_HOME/log); [[ $TITIP_LAN == on && $direct -eq 0 ]] && { echo "FAIL  no key went directly"; fail=1; } || echo "ok    $direct answers went directly, local network $TITIP_LAN"
+: >$TITIP_KEYS; stop; tap Mute; expect "a missing computer is noticed" 12 'has "does not answer"'; sleep 8
+serve; expect "and it works again" 20 '! has "does not answer"'
+[[ -s $TITIP_KEYS ]] && { echo "FAIL  an old key was pressed: $(cat $TITIP_KEYS)"; fail=1; } || echo "ok    without pressing old keys"
+$adb shell input keyevent BACK; expect "back leads home" 5 'has "Your devices"'
+$adb logcat -d -b crash | grep -A15 id.titip.app && fail=1
+exit $fail

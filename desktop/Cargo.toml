@@ -33,8 +33,8 @@ x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSProcessInfo"] }
-objc2-app-kit = { version = "0.3", features = ["NSPasteboard"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSProcessInfo", "NSDictionary", "NSValue", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSEvent", "NSGraphicsContext", "NSWorkspace", "NSRunningApplication"] }
 
 [profile.release]
 strip = true

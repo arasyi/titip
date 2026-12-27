@@ -57,9 +57,9 @@ class Remote(
     }
 
     /** [done] gets the answer, which has `error` if there is none. */
-    fun ask(on: String, ask: JSONObject, done: (JSONObject) -> Unit): String {
+    fun ask(on: String, ask: JSONObject, wait: Long = ANSWER_MS, done: (JSONObject) -> Unit): String {
         val req = randomBytes(16).toHex()
-        pending[req] = Pending(on, now + ANSWER_MS, done)
+        pending[req] = Pending(on, now + wait, done)
         question(on, JSONObject().put("kind", "ask").put("req", req).put("ts", now).put("ask", ask))
         check()
         return req

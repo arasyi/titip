@@ -9,8 +9,8 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 | Part | Folder | State |
 |---|---|---|
 | Relay (Cloudflare Worker) | `relay/` | deployed |
-| Mac app and CLI (Rust) | `desktop/` | text clipboard, files, browsing |
-| Android app (Kotlin, Android 13+) | `android/` | text clipboard, files, browsing |
+| Mac app and CLI (Rust) | `desktop/` | text clipboard, files, browsing, control |
+| Android app (Kotlin, Android 13+) | `android/` | text clipboard, files, browsing, control |
 | Presentation control, Windows, Linux | | planned, in that order |
 
 Each device has its own keys. A pairing code works for one device and expires after five minutes.
@@ -79,6 +79,18 @@ Files up to 200 MB can be downloaded to a phone, but not whole folders yet.
 
 What you delete stays in a trash folder on that device for a week. *Undo* brings it back, and *Empty Trash*, shown at the top level, removes it at once.
 
+## Control slides and music
+
+On the Mac, turn on *Control this computer* in the settings of the phone. It is off by default.
+macOS then asks you to turn on Titip under *Privacy & Security > Accessibility*, because it presses keys for you.
+On the phone, tap *Control* under the Mac:
+
+- *Slides* has next, previous, start, black screen, end, and a timer. The volume buttons of the phone change slides too. *Start* knows Keynote, PowerPoint and Google Slides.
+- *Media* has play, tracks and volume.
+
+The keys go to the app in front, which the phone shows at the top.
+macOS forgets the permission when a new build of Titip is installed. `scripts/install-mac.sh` then removes the old entry, so that macOS asks again.
+
 ## Test
 
 ```sh
@@ -93,5 +105,7 @@ scripts/e2e-folder.sh <relay URL>      # the same
 scripts/e2e-routes.sh <relay URL>      # two emulators with different routes
 scripts/e2e-guests.sh                 # what somebody else's device gets, without a phone
 scripts/e2e-perms.sh <relay URL>      # the same on an emulator
+scripts/e2e-explore.sh <relay URL>     # browses a computer from the phone
+scripts/e2e-control.sh <relay URL>     # controls a computer; the keys go to a file
 scripts/e2e-direct.sh <relay URL>      # loses the local network in the middle of a transfer
 ```

@@ -80,6 +80,9 @@ pub enum Plain {
         /// It can be browsed, if it allows that. Only old versions cannot.
         #[serde(default)]
         phone: bool,
+        /// It has keys that others can press, if it allows that.
+        #[serde(default)]
+        control: bool,
     },
     Refused { file: String, error: String },
     Roster {

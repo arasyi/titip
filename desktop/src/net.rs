@@ -1,7 +1,7 @@
 //! The relay connection: reconnects by itself, resends what was not accepted yet, and keeps
 //! the roster up to date.
 use crate::{
-    browse::{self, Shares},
+    keys, browse::{self, Shares},
     config::{Config, Device, Key32, Perm, random_hex},
     crypto::{self, Plain},
     files::{Gone, Http, Outgoing},
@@ -46,6 +46,8 @@ const ADDRESS_TTL_S: u64 = 24 * 3600;
 const SEEN: usize = 1000;
 /// How old a change may be when it arrives.
 const CHANGE_MS: u64 = 120_000;
+/// A key that arrives later than this would surprise everybody.
+const PRESS_MS: u64 = 10_000;
 const SILENT: &str = "The device does not answer. It may be offline, or need a newer Titip.";
 
 /// How files get to another device now.
@@ -576,6 +578,10 @@ impl Client {
     }
 
     fn on_ask(&mut self, from: &str, req: String, ts: u64, ask: Value, reply: Option<oneshot::Sender<String>>) {
+        if ask["what"] == "control" {
+            let answer = self.on_control(from, &req, ts, ask["key"].as_str().unwrap_or_default());
+            return self.give(from, req, answer, reply);
+        }
         if let Some(why) = self.refusal(from) {
             return self.give(from, req, json!({ "error": why }), reply);
         }
@@ -604,6 +610,28 @@ impl Client {
                 .unwrap_or_else(|_| json!({ "error": "This did not work" }));
             let _ = own.send(Cmd::Worked { req, answer });
         });
+    }
+
+    /// Presses a key for another device. The same press can arrive directly and through the relay.
+    fn on_control(&mut self, from: &str, req: &str, ts: u64, key: &str) -> Value {
+        if !self.cfg.perm(from).control {
+            let me = self.cfg.devices.iter().find(|d| d.id == self.cfg.device).map(|d| d.name.as_str()).unwrap_or_default();
+            return json!({ "error": format!("This device may not control “{me}” yet. Open Titip there, and turn on \
+                “Control this computer” in the settings of this device.") });
+        }
+        if let Some(a) = self.changed.iter().find(|c| c.0 == req).and_then(|c| c.1.clone()) {
+            return a;
+        }
+        if now_ms().abs_diff(ts) > PRESS_MS {
+            return json!({ "error": "The key came too late, so it was not pressed. If this happens every time, the clocks of the two devices differ." });
+        }
+        let answer = match keys::press(key) {
+            Ok(app) => json!({ "app": app }),
+            Err(e) => json!({ "error": e }),
+        };
+        self.changed.push_back((req.into(), Some(answer.clone())));
+        if self.changed.len() > SEEN { self.changed.pop_front(); }
+        answer
     }
 
     /// Answers a question, directly if the device still waits for that.
@@ -1218,8 +1246,8 @@ impl Client {
             }
             Plain::Lan { .. } => {}
             // This computer never connects to another device by itself.
-            Plain::Check {} => self.queue_live(format!("route-{from}"), from, &Plain::Route { lan: false, phone: true }),
-            Plain::Route { lan, phone } => {
+            Plain::Check {} => self.queue_live(format!("route-{from}"), from, &Plain::Route { lan: false, phone: true, control: true }),
+            Plain::Route { lan, phone, .. } => {
                 (self.emit)(Event::Phone { device: from.into(), phone });
                 self.set_route(from, if lan && self.lan.is_some() { Route::Lan } else { Route::Relay });
             }

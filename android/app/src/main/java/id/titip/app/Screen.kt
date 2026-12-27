@@ -40,6 +40,7 @@ interface Actions {
     fun remove(d: Device)
     fun sendFile(d: Device)
     fun browse(d: Device)
+    fun control(d: Device)
     fun setReadonly(d: Device, on: Boolean)
     fun open(t: Transfer)
     fun allowBrowsing(d: Device, on: Boolean)
@@ -155,19 +156,20 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             if (!status.failed && state.devices.isNotEmpty()) Section("Your devices") {
                 state.devices.forEach { d ->
                     val about = listOfNotNull(state.ways[d.id]?.text, "Someone else's".takeIf { d.guest })
+                    Column {
                     Item(R.drawable.ic_computer, d.name, about.joinToString(", ").ifEmpty { null }) {
-                        IconButton({ actions.browse(d) }) {
-                            Icon(painterResource(R.drawable.ic_folder), "Browse ${d.name}",
-                                Modifier.size(22.dp), MaterialTheme.colorScheme.primary)
-                        }
-                        if (state.perms[d.id]?.files == true) IconButton({ actions.sendFile(d) }) {
-                            Icon(painterResource(R.drawable.ic_file), "Send a file to ${d.name}",
-                                Modifier.size(22.dp), MaterialTheme.colorScheme.primary)
-                        }
                         IconButton({ managing = d.id }) {
                             Icon(painterResource(R.drawable.ic_tune), "Settings for ${d.name}",
                                 Modifier.size(22.dp), MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                    }
+                    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp), Arrangement.spacedBy(8.dp)) {
+                        Act(R.drawable.ic_folder, "Browse", "Browse ${d.name}") { actions.browse(d) }
+                        if (state.perms[d.id]?.files == true)
+                            Act(R.drawable.ic_file, "Send file", "Send a file to ${d.name}") { actions.sendFile(d) }
+                        if (d.id in state.computers) Act(R.drawable.ic_remote, "Control", "Control ${d.name}") { actions.control(d) }
+                    }
                     }
                 }
             }
@@ -338,6 +340,16 @@ private fun Item(@DrawableRes icon: Int, title: String, detail: String? = null, 
         colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
+
+/** What can be done with a device. */
+@Composable
+private fun RowScope.Act(@DrawableRes icon: Int, text: String, label: String, act: () -> Unit) =
+    FilledTonalButton(act, Modifier.weight(1f).semantics { contentDescription = label },
+        contentPadding = PaddingValues(horizontal = 6.dp)) {
+        Icon(painterResource(icon), null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 
 @Composable
 fun Confirm(title: String, text: String, yes: String, close: () -> Unit, act: () -> Unit) {

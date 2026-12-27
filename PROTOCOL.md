@@ -97,7 +97,7 @@ A phone that asks a computer does so with `POST .../files/ask/<id>`, with the sa
 If that fails, or takes more than 12 seconds, it asks the same question through the relay.
 Questions to a phone always go through the relay, because phones do not accept connections.
 
-`{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>}`, which says whether it can reach the asking device directly, and whether it can be browsed at all.
+`{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>,"control":<bool>}`, which says whether it can reach the asking device directly, whether it can be browsed at all, and whether it has keys to press.
 Both have no slot. The apps ask every 15 seconds, but only while their window shows the answer.
 `progress` messages can have `"lan":{id:<bool>}` for the files whose way is known.
 
@@ -133,6 +133,17 @@ The computer asks for a folder in bundles of about 48 MiB, two at a time, and as
 A change is made once per `req`, and refused if `ts` is more than two minutes off.
 Nothing is ever replaced: a taken name gets a number.
 Deleted files are kept in `.Titip Trash/<unix ms>/` for a week, on a computer in each shared folder.
+
+## Control
+
+A computer can let chosen devices press some of its keys. The question is an `ask` as under "Browsing", with:
+
+`{"what":"control","key":<name>}`
+
+The names are `next`, `previous`, `start`, `black` and `end` for slides, `play`, `next-track`, `previous-track`, `louder`, `quieter` and `mute` for media, and `hello`, which presses nothing.
+The answer is `{"app":<name of the app in front>}` or `{"error":<text>}`.
+A phone waits 1.5 seconds for a direct answer, and then sends the same question through the relay.
+The computer presses a key once for each `req`, and not at all if `ts` is more than 10 seconds away from its own time.
 
 ## Pairing
 

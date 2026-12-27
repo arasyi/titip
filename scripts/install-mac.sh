@@ -33,6 +33,9 @@ mkdir -p $HOME/Applications $HOME/Library/LaunchAgents $HOME/Library/Logs
 sleep 1
 # A copy that was opened by hand is not stopped by bootout, and keeps the new one from starting.
 old=$(pgrep -f "^$HOME/Applications/Titip.app/Contents/MacOS/titip\$" || true)
+# The permission to press keys belongs to one build. Its old entry would look on, but do nothing.
+cmp -s $app/Contents/MacOS/titip $HOME/Applications/Titip.app/Contents/MacOS/titip ||
+  tccutil reset Accessibility $id >/dev/null 2>&1 || true
 rm -rf $HOME/Applications/Titip.app && cp -R $app $HOME/Applications/
 $HOME/Applications/Titip.app/Contents/MacOS/titip autostart on
 # bootout finishes in the background, so the first bootstrap can be refused.

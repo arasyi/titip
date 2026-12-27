@@ -80,7 +80,7 @@ copy "after removal"
 expect "remaining devices still sync" 5 'grep -qx "after removal" $tmp/c.out'
 sleep 1
 got "after removal" && { echo "FAIL  removed device got text"; fail=1; } || echo "ok    removed device gets nothing"
-grep -q $b_id $A/config.json && { echo "FAIL  roster still lists it"; fail=1; } || echo "ok    the other roster dropped it"
+grep -q "\"id\": \"$b_id\"" $A/config.json && { echo "FAIL  roster still lists it"; fail=1; } || echo "ok    the other roster dropped it"
 kill -0 $app 2>/dev/null && echo "ok    app is still running" || { echo "FAIL  app died"; fail=1; }
 [[ $(stat -f %Lp $A/config.json) == 600 ]] && echo "ok    config is private" || { echo "FAIL  config mode"; fail=1; }
 kill $app; wait $app 2>/dev/null

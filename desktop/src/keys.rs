@@ -3,7 +3,7 @@
 use objc2::{encode::{Encoding, RefEncode}, msg_send, rc::Retained};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSWorkspace};
 use objc2_foundation::{NSDictionary, NSNumber, NSPoint, NSString};
-use std::{ffi::c_void, io::Write, process::Command, sync::atomic::{AtomicBool, Ordering}};
+use std::{ffi::c_void, io::Write, process::Command, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 
 #[repr(C)]
 struct CGEvent { _p: [u8; 0] }
@@ -23,6 +23,7 @@ unsafe extern "C" {
 }
 
 const NONE: u64 = 0;
+const SHIFT: u64 = 0x2_0000;
 const COMMAND: u64 = 0x10_0000;
 const OPTION: u64 = 0x8_0000;
 const ARROW: u64 = 0xA0_0000; // what a real arrow key has: on the number pad, with fn
@@ -35,13 +36,24 @@ enum Key {
     Media(isize),
 }
 
+const HOME: Key = Key::Plain(115, 0x80_0000);
+/// Keynote needs a moment before a show that has just started takes keys.
+const SHOW_STARTS: Duration = Duration::from_millis(1500);
+
+fn is_keynote(front: &str) -> bool {
+    front.starts_with("com.apple.") && front.contains("Keynote")
+}
+
 /// `front` is the bundle id of the app that gets the keys.
 fn key(name: &str, front: &str) -> Option<Key> {
     Some(match name {
         "next" => Key::Plain(124, ARROW),
         "previous" => Key::Plain(123, ARROW),
-        "start" if front.starts_with("com.apple.") && front.contains("Keynote") => Key::Plain(35, COMMAND | OPTION),
-        "start" => Key::Plain(36, COMMAND), // PowerPoint and Google Slides
+        // Keynote always plays from the chosen slide. For "start", `press` then goes to the first one.
+        "start" | "resume" if is_keynote(front) => Key::Plain(35, COMMAND | OPTION),
+        // PowerPoint and Google Slides
+        "start" => Key::Plain(36, COMMAND | SHIFT),
+        "resume" => Key::Plain(36, COMMAND),
         "end" => Key::Plain(53, NONE),
         "black" => Key::Plain(11, NONE), // B, in all of them
         "louder" => Key::Media(0),
@@ -133,7 +145,14 @@ pub fn press(name: &str) -> Result<String, String> {
         let done = std::fs::OpenOptions::new().append(true).create(true).open(f).and_then(|mut f| writeln!(f, "{name}"));
         return done.map(|_| app).map_err(|e| e.to_string());
     }
-    let done = objc2::rc::autoreleasepool(|_| event(k, true, true) && event(k, false, true));
+    let tap = |k| objc2::rc::autoreleasepool(|_| event(k, true, true) && event(k, false, true));
+    let done = tap(k);
+    if name == "start" && is_keynote(&id) {
+        std::thread::spawn(move || {
+            std::thread::sleep(SHOW_STARTS);
+            if is_keynote(&front().1) { tap(HOME); }
+        });
+    }
     if done { Ok(app) } else { Err("The key could not be pressed.".into()) }
 }
 
@@ -143,10 +162,12 @@ mod tests {
 
     #[test]
     fn every_key_can_be_made() {
-        for k in ["next", "previous", "start", "end", "black", "louder", "quieter", "mute", "play", "next-track", "previous-track"] {
+        for k in ["next", "previous", "start", "resume", "end", "black", "louder", "quieter", "mute", "play", "next-track", "previous-track"] {
             let k = key(k, "").unwrap();
             assert!(event(k, true, false) && event(k, false, false), "{k:?}"); // made, but not pressed
         }
+        assert!(event(HOME, true, false));
+        assert_ne!(key("start", ""), key("resume", ""));
         assert_eq!(key("start", "com.apple.iWork.Keynote"), Some(Key::Plain(35, COMMAND | OPTION)));
         assert_eq!(key("rm", ""), None);
     }

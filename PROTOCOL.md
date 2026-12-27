@@ -140,7 +140,7 @@ A computer can let chosen devices press some of its keys. The question is an `as
 
 `{"what":"control","key":<name>}`
 
-The names are `next`, `previous`, `start`, `black` and `end` for slides, `play`, `next-track`, `previous-track`, `louder`, `quieter` and `mute` for media, and `hello`, which presses nothing.
+The names are `next`, `previous`, `start` (at the first slide), `resume` (at the current one), `black` and `end` for slides, `play`, `next-track`, `previous-track`, `louder`, `quieter` and `mute` for media, and `hello`, which presses nothing.
 The answer is `{"app":<name of the app in front>}` or `{"error":<text>}`.
 A phone waits 1.5 seconds for a direct answer, and then sends the same question through the relay.
 The computer presses a key once for each `req`, and not at all if `ts` is more than 10 seconds away from its own time.

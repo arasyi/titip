@@ -24,7 +24,14 @@ cat > $app/Contents/Info.plist <<P
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P
-codesign --force --sign - $app
+# With the certificate of signing-cert.sh, macOS sees every build as the same app, and keeps its permissions.
+cert=$(security find-certificate -c "Titip Signing" -Z login.keychain-db 2>/dev/null | awk '/SHA-1/{print $NF}')
+if [[ -n $cert ]]; then
+  codesign --force --sign $cert -r="designated => identifier \"$id\" and certificate leaf = H\"$cert\"" $app
+else
+  codesign --force --sign - $app
+fi
+codesign --verify --strict $app
 [[ ${1:-} == --build-only ]] && { echo "Built $app"; exit 0; }
 
 agent=$HOME/Library/LaunchAgents/$id.plist
@@ -33,8 +40,9 @@ mkdir -p $HOME/Applications $HOME/Library/LaunchAgents $HOME/Library/Logs
 sleep 1
 # A copy that was opened by hand is not stopped by bootout, and keeps the new one from starting.
 old=$(pgrep -f "^$HOME/Applications/Titip.app/Contents/MacOS/titip\$" || true)
-# The permission to press keys belongs to one build. Its old entry would look on, but do nothing.
-cmp -s $app/Contents/MacOS/titip $HOME/Applications/Titip.app/Contents/MacOS/titip ||
+# The permission to press keys belongs to one signature. An entry for another one would look on, but do nothing.
+signature() { codesign -d -r- $1 2>/dev/null | grep designated || true; }
+[[ $(signature $app) == $(signature $HOME/Applications/Titip.app) ]] ||
   tccutil reset Accessibility $id >/dev/null 2>&1 || true
 rm -rf $HOME/Applications/Titip.app && cp -R $app $HOME/Applications/
 $HOME/Applications/Titip.app/Contents/MacOS/titip autostart on

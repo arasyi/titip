@@ -25,8 +25,8 @@ stop; $bin allow $phone control on; $bin devices | grep -q "can control" && echo
 serve; expect "the app in front is shown" 15 'has "Test is in front"'
 expect "the refusal goes away" 5 '! has "may not control"'; shot 8-slides
 tap Next; tap Next; tap Previous; expect "slides change" 5 'pressed "next next previous"'
-: >$TITIP_KEYS; tap Start; tap Black; tap End; expect "a talk starts, goes black and ends" 5 'pressed "start black end"'
-expect "the timer runs" 5 'has "Reset timer"'
+: >$TITIP_KEYS; tap Start; tap Black; tap End; tap Resume; expect "a talk starts, goes black, ends and resumes" 5 'pressed "start black end resume"'
+expect "the timer runs" 5 'has "Reset timer"'; shot 8-slides
 : >$TITIP_KEYS; key VOLUME_DOWN; sleep 1; key VOLUME_UP; expect "the volume buttons change slides" 5 'pressed "next previous"'
 tap Media; shot 8-media; : >$TITIP_KEYS; tap "Play or pause"; tap "Next track"; tap "Previous track"; expect "music is controlled" 5 'pressed "play next-track previous-track"'
 : >$TITIP_KEYS; tap "Volume up"; tap "Volume down"; tap Mute; expect "and the volume" 5 'pressed "louder quieter mute"'

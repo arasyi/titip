@@ -46,7 +46,7 @@ class Control(val device: String, private val remote: Remote) {
     fun stop() = main.removeCallbacksAndMessages(null)
 
     fun press(key: String) {
-        if (key == "start") began = SystemClock.elapsedRealtime()
+        if (key == "start" || (key == "resume" && began == null)) began = SystemClock.elapsedRealtime()
         remote.ask(device, JSONObject().put("what", "control").put("key", key), PRESS_MS) { a ->
             error = a.optString("error").ifEmpty { null }
             if (a.has("app")) app = a.getString("app").ifEmpty { null }
@@ -113,8 +113,8 @@ private fun ColumnScope.Slides(x: Control) {
     Clock(x)
     Key(x, "next", "Next", R.drawable.ic_right, Modifier.fillMaxWidth().weight(3f), true, 56.dp)
     Key(x, "previous", "Previous", R.drawable.ic_left, Modifier.fillMaxWidth().weight(1.2f), size = 36.dp)
-    Row(Modifier.fillMaxWidth().height(60.dp), Arrangement.spacedBy(12.dp)) {
-        for ((key, text) in listOf("start" to "Start", "black" to "Black", "end" to "End")) {
+    Row(Modifier.fillMaxWidth().height(60.dp), Arrangement.spacedBy(8.dp)) {
+        for ((key, text) in listOf("start" to "Start", "resume" to "Resume", "black" to "Black", "end" to "End")) {
             Key(x, key, text, null, Modifier.weight(1f).fillMaxHeight())
         }
     }
@@ -141,6 +141,7 @@ private fun Key(x: Control, key: String, text: String, @DrawableRes icon: Int?, 
     val c = MaterialTheme.colorScheme
     Button({ view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); x.press(key) },
         modifier.semantics { contentDescription = text }, shape = RoundedCornerShape(28.dp),
+        contentPadding = PaddingValues(4.dp),
         colors = if (strong) ButtonDefaults.buttonColors() else ButtonDefaults.buttonColors(c.secondaryContainer, c.onSecondaryContainer)) {
         if (icon != null) Icon(painterResource(icon), null, Modifier.size(size))
         else Text(text, style = MaterialTheme.typography.titleMedium, maxLines = 1)

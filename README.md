@@ -85,11 +85,13 @@ On the Mac, turn on *Control this computer* in the settings of the phone. It is 
 macOS then asks you to turn on Titip under *Privacy & Security > Accessibility*, because it presses keys for you.
 On the phone, tap *Control* under the Mac:
 
-- *Slides* has next, previous, start, black screen, end, and a timer. The volume buttons of the phone change slides too. *Start* knows Keynote, PowerPoint and Google Slides.
+- *Slides* has next, previous, start, resume, black screen, end, and a timer. The volume buttons of the phone change slides too. *Start* begins at the first slide and *Resume* at the current one, in Keynote, PowerPoint and Google Slides.
 - *Media* has play, tracks and volume.
 
 The keys go to the app in front, which the phone shows at the top.
-macOS forgets the permission when a new build of Titip is installed. `scripts/install-mac.sh` then removes the old entry, so that macOS asks again.
+
+macOS ties this permission to the signature of the app. Run `scripts/signing-cert.sh` once to make a certificate for Titip in your keychain, which `scripts/install-mac.sh` then uses, so the permission stays when you install a new build.
+Without it, macOS asks again after every update.
 
 ## Test
 

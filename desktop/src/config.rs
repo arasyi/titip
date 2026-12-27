@@ -257,14 +257,9 @@ impl Config {
             .unwrap_or(Perm { guest: d.guest, clipboard: !(d.guest && self.is_guest()), files: true })
     }
 
-    /// Turns the clipboard of a device on or off for the whole group. Turning it on includes this device.
+    /// Turns the clipboard of a device on or off for the whole group.
     fn share_clipboard(&mut self, id: &str, on: bool) {
-        let me = self.device.clone();
-        for x in [id, &me] {
-            if x == id || (on && !self.shares_clipboard()) {
-                self.edit(x, |d| d.clip = Some(on).filter(|&on| on == d.guest));
-            }
-        }
+        self.edit(id, |d| d.clip = Some(on).filter(|&on| on == d.guest));
     }
 
     /// Changes one entry of the roster. The others must be told.
@@ -321,6 +316,10 @@ impl Config {
 
     /// Returns whether there is such a device and permission.
     pub fn allow(&mut self, id: &str, what: &str, on: bool) -> bool {
+        if id == self.device && what == "clipboard" && !self.is_guest() {
+            self.share_clipboard(id, on);
+            return true;
+        }
         let Some(d) = self.peers().find(|d| d.id == id) else { return false };
         let mut p = self.choice(d);
         match what {
@@ -390,7 +389,9 @@ mod tests {
         let mut b = b;
         b.devices = a.devices.clone();
         assert!(!b.perm(&a.device).clipboard && b.allow(&a.device, "files", false));
-        assert!(b.allow(&a.device, "clipboard", true) && b.perm(&a.device).clipboard && b.perm(&c.device).clipboard);
+        assert!(b.allow(&a.device, "clipboard", true) && !b.perm(&a.device).clipboard); // b itself is still off
+        let me = b.device.clone();
+        assert!(b.allow(&me, "clipboard", true) && b.perm(&a.device).clipboard && b.perm(&c.device).clipboard);
         assert!(!b.perm(&a.device).files);
         // Files from before guests existed
         let old = r#"{"id":"1","name":"n","pub":"KEY"}"#.replace("KEY", &a.devices[0].public.text());

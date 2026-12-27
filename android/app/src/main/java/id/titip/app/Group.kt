@@ -80,11 +80,12 @@ class Group(
 
     /** Returns whether the others must be told. A guest only decides for itself. */
     fun shareClipboard(id: String, on: Boolean): Boolean {
-        val d = peers.find { it.id == id } ?: return false
-        perms = perms + (id to choice(d).copy(clipboard = on || !isGuest))
-        if (isGuest) return false
-        // Turning it on includes this phone.
-        if (on && !me.clip) edit(device) { it.copy(clip = true) }
+        val d = devices.find { it.id == id } ?: return false
+        if (isGuest) {
+            if (id != device) perms = perms + (id to choice(d).copy(clipboard = on))
+            return false
+        }
+        if (id != device) perms = perms + (id to choice(d).copy(clipboard = true))
         edit(id) { it.copy(clip = on) }
         return true
     }

@@ -17,7 +17,7 @@ Each device has its own keys. A pairing code works for one device and expires af
 Any of your devices can remove another one, for example a lost phone.
 A device can also belong to *someone else*: it then does not get your clipboard, and cannot add or remove devices.
 What is shared with each device can be changed in its settings, on the Mac and on the phone.
-Turning the clipboard off for a device applies on all your devices. Files and browsing are decided by each device for itself.
+A device that is not part of the shared clipboard shares no copied text with any of your devices. Any of them can change this, also for itself. Files and browsing are decided by each device for itself.
 A server can hold several independent groups, but a device is in one group only.
 
 ## Set up

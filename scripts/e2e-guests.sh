@@ -55,4 +55,8 @@ echo -n "from laptop" | as laptop send 2>/dev/null; kill $pid_laptop; wait $pid_
 echo -n "from laptop" | as laptop send 2>/dev/null; sleep 1; has guest "from laptop" && { echo "FAIL  it still sends"; fail=1; } || echo "ok    and none takes one from it"
 as fourth allow $(id laptop) clipboard on; : >$tmp/laptop.log; listen laptop
 echo -n "on again" | as mac send; expect "another device can turn it on again, for all" 5 'has laptop "on again"'
+kill $pid_laptop; wait $pid_laptop 2>/dev/null; as laptop allow $(id laptop) clipboard off; : >$tmp/laptop.log; listen laptop
+echo -n "after leaving" | as mac send; sleep 1; has laptop "after leaving" && { echo "FAIL  it still gets texts"; fail=1; } || echo "ok    a device can leave the clipboard by itself"
+kill $pid_laptop; wait $pid_laptop 2>/dev/null; as laptop allow $(id laptop) clipboard on; : >$tmp/laptop.log; listen laptop
+echo -n "back" | as mac send; expect "and come back" 5 'has laptop back'
 exit $fail

@@ -43,6 +43,7 @@ interface Actions {
     fun setGuest(d: Device, guest: Boolean)
     fun allowFiles(d: Device, on: Boolean)
     fun shareClipboard(d: Device, on: Boolean)
+    fun joinClipboard(on: Boolean)
     fun allowLan()
     fun allowBackground()
     fun addTile()
@@ -142,7 +143,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             StatusCard(status, actions)
             Spacer(Modifier.height(16.dp))
             Button(actions::send, Modifier.fillMaxWidth().height(64.dp),
-                enabled = !status.failed && state.devices.isNotEmpty(),
+                enabled = !status.failed && state.perms.values.any { it.clipboard },
                 shape = RoundedCornerShape(24.dp)) {
                 Icon(painterResource(R.drawable.ic_sync), null, Modifier.size(24.dp))
                 Spacer(Modifier.width(12.dp))
@@ -161,6 +162,12 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                                 Modifier.size(22.dp), MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+                }
+            }
+            if (!status.failed && state.devices.isNotEmpty() && !state.isGuest) Section("This phone") {
+                Item(R.drawable.ic_sync, "Part of the shared clipboard",
+                    if (state.clip) "Turn off to share no copied text" else "Off: no copied text is shared") {
+                    Toggle(state.clip, "This phone's clipboard") { actions.joinClipboard(it) }
                 }
             }
             if (!status.failed && (state.askBackground || state.askTile || state.askLan)) Section("Finish setting up") {
@@ -224,13 +231,13 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
                 }
             }
             Section("What is shared with it") {
-                Item(R.drawable.ic_sync, "Clipboard", when {
-                    !state.clip && state.isGuest -> "The group does not share its clipboard with this phone"
-                    !state.clip -> "Off for this phone. Turning it on includes this phone again."
-                    state.isGuest -> "Texts you send go to it, and its texts arrive here"
-                    else -> "Applies on all your devices"
+                Item(R.drawable.ic_sync, if (state.isGuest) "Clipboard" else "Part of the shared clipboard", when {
+                    !state.isGuest -> "When off, none of your devices share copied text with it"
+                    state.clip -> "Texts you send go to it, and its texts arrive here"
+                    else -> "The group does not share its clipboard with this phone"
                 }) {
-                    Toggle(perm.clipboard, "Clipboard for ${d.name}", state.clip || !state.isGuest) { actions.shareClipboard(d, it) }
+                    Toggle(if (state.isGuest) perm.clipboard else d.clip, "Clipboard for ${d.name}",
+                        state.clip || !state.isGuest) { actions.shareClipboard(d, it) }
                 }
                 Item(R.drawable.ic_file, "Files", "You can send files to each other") {
                     Toggle(perm.files, "Files for ${d.name}") { actions.allowFiles(d, it) }

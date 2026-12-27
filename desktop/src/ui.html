@@ -162,7 +162,9 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
         <p style="margin-top:12px"><button data-do="copyCode">Copy Code</button> <button class="quiet" data-do="cancelInvite">Cancel</button></p></div></div></div>
       <div class="card" id="list"></div>
       <h2>Clipboard</h2>
-      <div class="card"><div class="row"><div class="grow"><div class="name">Send what I copy automatically</div><div class="sub">Passwords marked as private are never sent</div></div>
+      <div class="card"><div class="row" id="partRow"><div class="grow"><div class="name">This computer is part of the shared clipboard</div><div class="sub">When off, your devices share no copied text with this computer</div></div>
+        <input type="checkbox" class="switch" id="part" aria-label="This computer is part of the shared clipboard"></div>
+        <div class="row"><div class="grow"><div class="name">Send what I copy automatically</div><div class="sub">Passwords marked as private are never sent</div></div>
         <input type="checkbox" class="switch" data-set="autoSend" aria-label="Send what I copy automatically"></div>
         <div class="row"><div class="grow"><div class="name">Send the clipboard now</div></div><button data-do="sendClipboard" data-needs-peer="clipboard">Send</button></div></div>
       </div>
@@ -249,8 +251,8 @@ function perms(d) {
   const toggle = (what, label) => { const x = el("input", { type: "checkbox", className: "switch", checked: d[what], onchange: () => send("allow", { id: d.id, what, on: x.checked }) }); x.ariaLabel = label; return x; };
   return el("div", { className: "perms" },
     s.me?.guest ? null : option("Whose device is it?", INFO[d.guest ? "guest" : "mine"], whose(d.guest ? "guest" : "mine", (guest) => send("role", { id: d.id, guest }))),
-    option("Share the clipboard", !s.me?.clip ? (s.me?.guest ? "This computer is a guest, and the group does not share its clipboard with it" : "Off for this computer. Turning it on includes this computer again.")
-      : s.me.guest ? "What you copy on this computer goes to it, and the other way around" : "Applies on all your devices: none of them sends it a copied text, or takes one from it", Object.assign(toggle("clipboard", "Share the clipboard"), { disabled: !!s.me?.guest && !s.me.clip })),
+    s.me?.guest ? option("Share the clipboard", s.me.clip ? "What you copy on this computer goes to it, and the other way around" : "This computer is a guest, and the group does not share its clipboard with it", Object.assign(toggle("clipboard", "Share the clipboard"), { disabled: !s.me.clip }))
+      : option("Part of the shared clipboard", "When off, none of your devices share copied text with it", toggle("clipboard", "Part of the shared clipboard")),
     option("Exchange files", "Files can be sent from this computer to it, and the other way around", toggle("files", "Exchange files")),
     s.me?.guest ? null : option("Remove this device", "It stops syncing at once, with all your devices", el("span", { style: "display:flex;gap:8px" }, ...confirmed(d.id, "Remove", "Remove", () => { opened = null; send("remove", { id: d.id }); }))));
 }
@@ -281,7 +283,7 @@ function draw() {
     $(`#${b.dataset.tab}-tab`).hidden = b.dataset.tab !== tab;
   }
   $("#state").className = "state " + s.status.kind; $("#state").lastChild.textContent = s.status.text;
-  for (const b of all("[data-needs-peer]")) b.disabled = !s.others.some((d) => d[b.dataset.needsPeer]);
+  for (const b of all("[data-needs-peer]")) b.disabled = !s.others.some((d) => d[b.dataset.needsPeer] && (b.dataset.needsPeer !== "clipboard" || s.me?.clip));
 
   check();
   $("#add").hidden = !!s.invite || !!s.me?.guest; $("#invite").hidden = !s.invite;
@@ -309,6 +311,7 @@ function draw() {
   drawBrowse();
 
   for (const c of all("[data-set]")) c.checked = s[c.dataset.set];
+  $("#partRow").hidden = !!s.me?.guest; $("#part").checked = !!s.me?.clip; $("[data-set=autoSend]").disabled = !s.me?.clip;
   if (document.activeElement !== $("#name")) $("#name").value = s.me?.name ?? "";
   $("#dir").textContent = s.dir; $("#server").textContent = s.server; $("#version").textContent = s.version;
   $("#leave").replaceChildren(...confirmed("leave", "Leave", "Leave Group", () => send("leave")));
@@ -625,6 +628,7 @@ for (const b of all("[data-tab]")) b.onclick = () => { tab = b.dataset.tab; aski
 for (const b of all("[data-step]")) b.onclick = () => { step = b.dataset.step; s.notice = ""; draw(); $(`#${step} :is(textarea,input)`)?.focus(); };
 $("#as").onchange = () => send("inviteAs", { guest: $("#as").value === "guest" });
 for (const b of all("[data-do]")) b.onclick = () => send(b.dataset.do);
+$("#part").onchange = () => send("allow", { id: s.me.id, what: "clipboard", on: $("#part").checked });
 for (const c of all("[data-set]")) c.onchange = () => send(c.dataset.set, { on: c.checked });
 for (const f of all("form")) f.onsubmit = (e) => { e.preventDefault(); send(f.id, Object.fromEntries(new FormData(f))); };
 $("#pick").onclick = () => send("pickFiles", { to: $("#target").value || null });

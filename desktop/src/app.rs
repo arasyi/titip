@@ -621,7 +621,9 @@ impl App {
                     Route::Offline => "offline",
                 });
                 json!({"id": d.id, "name": d.name, "route": route, "phone": self.phones.get(&d.id),
-                    "guest": d.guest, "clipboard": self.perms[&d.id].clipboard, "files": self.perms[&d.id].files})
+                    "guest": d.guest,
+                    // Among my own devices, this is about the other one alone.
+                    "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files})
             }).collect::<Vec<_>>(),
             "server": self.server,
             "invite": invite,

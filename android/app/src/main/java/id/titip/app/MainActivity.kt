@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
                 override fun allowBrowsing(d: Device, on: Boolean) = this@MainActivity.allowBrowsing(d, on)
                 override fun setGuest(d: Device, guest: Boolean) { app.relay?.setGuest(d.id, guest) }
                 override fun allowFiles(d: Device, on: Boolean) { app.relay?.allowFiles(d.id, on) }
+                override fun joinClipboard(on: Boolean) { app.group?.let { app.relay?.shareClipboard(it.device, on) } }
                 override fun shareClipboard(d: Device, on: Boolean) { app.relay?.shareClipboard(d.id, on) }
                 override fun allowLan() = this@MainActivity.allowLan()
                 override fun allowBackground() = this@MainActivity.allowBackground()

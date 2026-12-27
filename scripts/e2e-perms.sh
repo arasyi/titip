@@ -35,6 +35,11 @@ send=$($adb shell cmd package query-activities --brief -a android.intent.action.
 share secret $send; sleep 2; [[ -s $TITIP_HOME/clips ]] && { echo "FAIL  text was sent"; fail=1; } || echo "ok    no text is sent while the clipboard is off"
 $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; device_settings; tap "Clipboard for .*"; back
 share open $send; expect "and it is sent when it is on" 10 'grep -qx open $TITIP_HOME/clips'
+$adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; tap "This phone's clipboard"; shot 6-self
+expect "the phone can leave the clipboard by itself" 5 'has "Off: no copied text is shared"'
+share alone $send; sleep 2; grep -q alone $TITIP_HOME/clips && { echo "FAIL  it still sends"; fail=1; } || echo "ok    then it sends no text"
+$adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; tap "This phone's clipboard"
+share again $send; expect "and it can come back" 10 'grep -qx again $TITIP_HOME/clips'
 $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; device_settings; tap "Someone else owns .*"
 expect "the phone can make the computer a guest" 10 'has "Cannot add or remove devices"'; shot 6-other
 kill $l; wait $l 2>/dev/null

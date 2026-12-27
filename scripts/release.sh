@@ -38,4 +38,5 @@ jq -n --rawfile d $work/data --arg s "$(base64 < $work/sig)" '{data:$d,sig:$s}' 
 
 git commit -qam "Release $v"; git tag v$v; git push -q origin main v$v
 gh release create v$v --repo $repo --title "Titip $v" --notes $notes $out/$mac $out/$apk $out/latest.json
+gh workflow run page.yml --repo $repo --ref main
 echo "The page is updated in a minute or two: https://arasyi.github.io/titip/"

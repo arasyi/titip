@@ -88,6 +88,7 @@ class Relay(
                     status = if (group.invite == null) Status.CONNECTED else Status.JOINING
                     outbox.values.forEach { webSocket.send(it.text) }
                     askToJoin()
+                    if (group.invite == null && (group.untold.isNotEmpty() || group.told != group.roster)) tellChanges()
                 }
             }
 
@@ -122,45 +123,76 @@ class Relay(
         ws?.send("ping")
     }
 
+    /** The text that is being sent, and when. */
+    private class Clip(val at: Long, val text: String, val onSent: (Boolean) -> Unit)
+    private var clip: Clip? = null
+
+    private fun sendClip(c: Clip) {
+        val to = group.peers.map { it.id }.filter { group.perm(it).clipboard }
+        if (to.isEmpty()) return c.onSent(false)
+        sendMessage("clip", CLIP_TTL_S, JSONObject().put("kind", "clip").put("ts", c.at).put("text", c.text), {
+            clip = null
+            c.onSent(it)
+        }, to)
+    }
+
+    /** A text that has not been sent yet was encrypted for the devices that shared the clipboard before. */
+    private fun renewClip() {
+        if (outbox.remove("clip") != null) clip?.let(::sendClip)
+    }
+
     /** Only the newest unsent text is kept, as on the relay. */
     fun send(text: String, onSent: (Boolean) -> Unit) {
-        val to = group.peers.map { it.id }.filter { group.perm(it).clipboard }
-        sendMessage("clip", CLIP_TTL_S, JSONObject().put("kind", "clip")
-            .put("ts", System.currentTimeMillis()).put("text", text), onSent, to)
+        clip = Clip(System.currentTimeMillis(), text, onSent).also(::sendClip)
         check() // reconnects if the connection is down or dead
     }
 
     fun remove(id: String) {
-        if (group.isGuest) return
-        group.devices = group.devices.filter { it.id != id }
-        group.version++
-        save()
-        outbox.remove("clip") // was also encrypted for the removed device
-        queue("remove-$id", JSONObject().put("t", "remove").put("device", id))
-        sendRoster()
-        onChange()
+        if (group.isGuest || group.peers.none { it.id == id }) return
+        group.remove(id)
+        tellChanges()
     }
 
-    private fun sendRoster() = sendMessage("roster-${group.device}", ROSTER_TTL_S, JSONObject().put("kind", "roster")
-        .put("v", group.version).put("devices", group.devicesJson()))
+    private fun sendRoster() {
+        val roster = group.roster
+        sendMessage("roster-${group.device}", ROSTER_TTL_S, JSONObject().put("kind", "roster")
+            .put("v", group.version).put("devices", group.devicesJson()).put("removed", JSONArray(group.removed)),
+            { ok -> if (ok) { group.told = roster; save() } })
+    }
+
+    /** Tells the relay and the others what has changed. Repeated after a restart until it is confirmed. */
+    private fun tellChanges() {
+        save()
+        renewClip()
+        if (!group.isGuest) for (id in group.untold) {
+            val d = group.devices.find { it.id == id }
+            // Refused changes are not tried again either.
+            val done = { _: Boolean -> group.untold -= id; save() }
+            outbox.remove("approve-$id")
+            if (d == null) queue("remove-$id", JSONObject().put("t", "remove").put("device", id), done = done)
+            else queue("approve-$id", JSONObject().put("t", "approve").put("device", id)
+                .put("guest", d.guest).put("clip", d.clip), done = done)
+        }
+        if (group.told != group.roster) sendRoster()
+        onChange()
+    }
 
     /** Changes whether a device belongs to somebody else. */
     fun setGuest(id: String, guest: Boolean) {
         if (group.isGuest || group.peers.none { it.id == id && it.guest != guest }) return
-        group.devices = group.devices.map { if (it.id == id) it.copy(guest = guest) else it }
-        group.version++
+        group.edit(id) { it.copy(guest = guest, clip = !guest) }
+        tellChanges()
+    }
+
+    fun allowFiles(id: String, on: Boolean) {
+        group.allowFiles(id, on)
         save()
-        outbox.remove("clip") // may be encrypted for it
-        queue("approve-$id", JSONObject().put("t", "approve").put("device", id).put("guest", guest))
-        sendRoster()
         onChange()
     }
 
-    fun setPerm(id: String, perm: Perm) {
-        group.perms = group.perms + (id to perm)
-        save()
-        outbox.remove("clip")
-        onChange()
+    fun shareClipboard(id: String, on: Boolean) {
+        group.shareClipboard(id, on)
+        tellChanges()
     }
 
     /** Announces a file that has been uploaded. */
@@ -193,7 +225,8 @@ class Relay(
         outbox.clear()
         val rest = JSONArray(group.peers.map { it.json() })
         sendMessage("roster-${group.device}", ROSTER_TTL_S, JSONObject().put("kind", "roster")
-            .put("v", group.version + 1).put("devices", rest))
+            .put("v", group.version + 1).put("devices", rest)
+            .put("removed", JSONArray(group.removed + group.device)))
         queue("leave", JSONObject().put("t", "remove").put("device", group.device))
         main.postDelayed({ left?.let { left = null; it() } }, 3000)
     }
@@ -288,20 +321,46 @@ class Relay(
         if (group.peers.any { it.id == from && it.guest }) {
             // A guest only speaks for itself: it can leave, or change its name.
             val new = devices.find { it.id == from }
-            group.devices = group.devices.mapNotNull {
-                if (it.id != from) it
-                else new?.let { n -> it.copy(name = n.name.filter { c -> !c.isISOControl() }.take(40).trim()) }
+            if (new == null) group.merge(emptyList(), setOf(from))
+            else {
+                val name = new.name.filter { !it.isISOControl() }.take(40).trim()
+                // Every member does the same, so the entries stay equal.
+                group.devices = group.devices.map {
+                    if (it.id == from && it.name != name && new.rev > it.rev) it.copy(name = name, rev = it.rev + 1) else it
+                }
             }
             save()
             return onChange()
         }
-        // A roster without this device means it was removed; the relay reports that.
-        if (p.getLong("v") <= group.version || devices.none { it.id == group.device }) return
-        group.version = p.getLong("v")
-        group.devices = devices
-        group.invite = null
+        if (group.invite != null) {
+            // The first one replaces the little that is known about the inviting device.
+            if (devices.none { it.id == group.device }) return
+            group.version = p.getLong("v")
+            group.devices = devices
+            group.removed = Group.strings(p.optJSONArray("removed"))
+            group.told = group.roster
+            group.invite = null
+            save()
+            main.removeCallbacks(join)
+            status = Status.CONNECTED
+            return
+        }
+        val removed = when {
+            p.has("removed") -> Group.strings(p.getJSONArray("removed"))
+            p.getLong("v") <= group.version -> return
+            else -> group.peers.map { it.id }.toSet() - devices.map { it.id }.toSet() // from before rosters were merged
+        }
+        val before = group.roster
+        val theirs = Group.rosterId(devices, removed)
+        group.merge(devices, removed)
+        group.version = maxOf(group.version, p.getLong("v"))
+        val now = group.roster
+        if (now == theirs) group.told = now // the sender has told everybody
+        else if (now != group.told && !group.isGuest) sendRoster() // the sender did not know everything
         save()
-        main.removeCallbacks(join)
-        status = Status.CONNECTED
+        if (now != before) {
+            renewClip()
+            onChange()
+        }
     }
 }

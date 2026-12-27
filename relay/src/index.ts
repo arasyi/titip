@@ -275,6 +275,11 @@ export class Room extends DurableObject<RelayEnv> {
         // Also changes later whether it is a guest.
         this.sql.exec("UPDATE devices SET approved = 1, guest = ? WHERE id = ?", f.guest ? 1 : 0, String(f.device));
         if (f.guest) this.sql.exec("DELETE FROM slots WHERE slot = ?", "roster-" + String(f.device));
+        // A text that still waits for it must not arrive after the clipboard was turned off.
+        if (f.clip === false && DEVICE.test(f.device)) {
+          this.sql.exec("DELETE FROM slots WHERE slot LIKE 'clip%' AND sender = ?", f.device);
+          this.sql.exec("UPDATE slots SET keys = json_remove(keys, ?) WHERE slot LIKE 'clip%'", `$."${f.device}"`);
+        }
         return;
       case "remove":
         if (typeof f.device !== "string" || !DEVICE.test(f.device)) return "bad_device";

@@ -1,10 +1,10 @@
 #!/bin/zsh
 # What somebody else's device gets and may do. Only the CLI and a local relay. Usage: scripts/e2e-guests.sh [port]
-set -u; pid_laptop=; pid_guest=
+set -u; pid_laptop=; pid_guest=; pid_fourth=
 root=${0:A:h:h}; bin=$root/desktop/target/debug/titip; port=${1:-8797}; tmp=$(mktemp -d); fail=0
 (cd $root/relay && exec npx wrangler dev --port $port --var RELAY_KEY:k --persist-to $tmp/state) >$tmp/relay.log 2>&1 & relay=$!
 killtree() { for c in $(pgrep -P $1); do killtree $c; done; kill $1 2>/dev/null; }
-trap 'killtree $relay; kill $pid_laptop $pid_guest $(jobs -p) 2>/dev/null; rm -rf $tmp' EXIT
+trap 'killtree $relay; kill $pid_laptop $pid_guest $pid_fourth $(jobs -p) 2>/dev/null; rm -rf $tmp' EXIT
 for i in {1..60}; do curl -sf localhost:$port/health >/dev/null && break; sleep .5; (( i < 60 )) || { echo "the relay did not start"; exit 1; }; done
 as() { local h=$1; shift; TITIP_HOME=$tmp/$h $bin "$@"; }
 expect() { for i in {1..$(( $2 * 5 ))}; do eval $3 && { echo "ok    $1"; return; }; sleep .2; done; echo "FAIL  $1"; fail=1; }
@@ -27,8 +27,7 @@ expect "the guest gets files" 10 '[[ -f $tmp/in-guest/a.txt ]]'
 kill $pid_guest; wait $pid_guest 2>/dev/null
 echo theirs > $tmp/b.txt; as guest send-file $tmp/b.txt 2>/dev/null
 expect "and can send some" 10 '[[ -f $tmp/in-laptop/b.txt ]]'
-as guest allow $(id mac) clipboard on; as guest allow $(id laptop) clipboard on
-echo -n "guest text" | as guest send; sleep 2; has laptop "guest text" && { echo "FAIL  unwanted text"; fail=1; } || echo "ok    its texts are ignored"
+echo -n "guest text" | as guest send 2>/dev/null; sleep 2; has laptop "guest text" && { echo "FAIL  unwanted text"; fail=1; } || echo "ok    its texts are ignored"
 no "a guest cannot invite" as guest pair
 no "nor remove" as guest remove $(id mac)
 no "nor change whose device another one is" as guest role $(id laptop) guest
@@ -43,4 +42,17 @@ as mac role $(id guest) mine; sleep 1
 echo -n family | as mac send; expect "it can become one of my devices" 5 'has guest family'
 kill $pid_guest; wait $pid_guest 2>/dev/null
 join guest fourth "" && echo "ok    which can invite"
+
+# Turning the clipboard off for one device holds for all of them. The laptop is turned off by the Mac.
+listen fourth
+as mac allow $(id laptop) clipboard off
+expect "another device learns it" 5 'as fourth devices | grep -q "laptop.*no clipboard\|$(id laptop).*no clipboard"'
+kill $pid_fourth; wait $pid_fourth 2>/dev/null
+echo -n "from fourth" | as fourth send; echo -n "from mac" | as mac send; : >$tmp/guest.log; listen guest
+expect "a device that is on still gets texts" 5 'has guest "from mac"'
+has laptop "from fourth" || has laptop "from mac" && { echo "FAIL  the laptop got a text"; fail=1; } || echo "ok    no device sends it texts any more"
+echo -n "from laptop" | as laptop send 2>/dev/null; kill $pid_laptop; wait $pid_laptop 2>/dev/null
+echo -n "from laptop" | as laptop send 2>/dev/null; sleep 1; has guest "from laptop" && { echo "FAIL  it still sends"; fail=1; } || echo "ok    and none takes one from it"
+as fourth allow $(id laptop) clipboard on; : >$tmp/laptop.log; listen laptop
+echo -n "on again" | as mac send; expect "another device can turn it on again, for all" 5 'has laptop "on again"'
 exit $fail

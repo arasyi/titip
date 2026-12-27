@@ -41,7 +41,8 @@ interface Actions {
     fun open(t: Transfer)
     fun allowBrowsing(d: Device, on: Boolean)
     fun setGuest(d: Device, guest: Boolean)
-    fun setPerm(d: Device, perm: Perm)
+    fun allowFiles(d: Device, on: Boolean)
+    fun shareClipboard(d: Device, on: Boolean)
     fun allowLan()
     fun allowBackground()
     fun addTile()
@@ -222,12 +223,17 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
                     Toggle(d.guest, "Someone else owns ${d.name}") { actions.setGuest(d, it) }
                 }
             }
-            Section("What this phone shares with it") {
-                Item(R.drawable.ic_sync, "Clipboard", "Texts you send go to it, and its texts arrive here") {
-                    Toggle(perm.clipboard, "Clipboard for ${d.name}") { actions.setPerm(d, perm.copy(clipboard = it)) }
+            Section("What is shared with it") {
+                Item(R.drawable.ic_sync, "Clipboard", when {
+                    !state.clip && state.isGuest -> "The group does not share its clipboard with this phone"
+                    !state.clip -> "Off for this phone. Turning it on includes this phone again."
+                    state.isGuest -> "Texts you send go to it, and its texts arrive here"
+                    else -> "Applies on all your devices"
+                }) {
+                    Toggle(perm.clipboard, "Clipboard for ${d.name}", state.clip || !state.isGuest) { actions.shareClipboard(d, it) }
                 }
                 Item(R.drawable.ic_file, "Files", "You can send files to each other") {
-                    Toggle(perm.files, "Files for ${d.name}") { actions.setPerm(d, perm.copy(files = it)) }
+                    Toggle(perm.files, "Files for ${d.name}") { actions.allowFiles(d, it) }
                 }
                 val chosen = d.id in state.browsers
                 Item(R.drawable.ic_folder, "File access", when {
@@ -248,8 +254,8 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
 }
 
 @Composable
-private fun Toggle(on: Boolean, label: String, set: (Boolean) -> Unit) =
-    Switch(on, set, Modifier.semantics { contentDescription = label })
+private fun Toggle(on: Boolean, label: String, enabled: Boolean = true, set: (Boolean) -> Unit) =
+    Switch(on, set, Modifier.semantics { contentDescription = label }, enabled = enabled)
 
 private fun via(t: Transfer) = when (t.direct) {
     null -> ""

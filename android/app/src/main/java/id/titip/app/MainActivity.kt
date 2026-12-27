@@ -36,6 +36,8 @@ data class UiState(
     val filesAllowed: Boolean = false,
     val askLan: Boolean = false,
     val isGuest: Boolean = false,
+    /** Whether this phone takes part in the shared clipboard. */
+    val clip: Boolean = true,
     val perms: Map<String, Perm> = emptyMap(),
     val ways: Map<String, TitipApp.Way> = emptyMap(),
 )
@@ -65,7 +67,8 @@ class MainActivity : ComponentActivity() {
                 override fun remove(d: Device) { app.relay?.remove(d.id) }
                 override fun allowBrowsing(d: Device, on: Boolean) = this@MainActivity.allowBrowsing(d, on)
                 override fun setGuest(d: Device, guest: Boolean) { app.relay?.setGuest(d.id, guest) }
-                override fun setPerm(d: Device, perm: Perm) { app.relay?.setPerm(d.id, perm) }
+                override fun allowFiles(d: Device, on: Boolean) { app.relay?.allowFiles(d.id, on) }
+                override fun shareClipboard(d: Device, on: Boolean) { app.relay?.shareClipboard(d.id, on) }
                 override fun allowLan() = this@MainActivity.allowLan()
                 override fun allowBackground() = this@MainActivity.allowBackground()
                 override fun addTile() = this@MainActivity.addTile()
@@ -93,7 +96,7 @@ class MainActivity : ComponentActivity() {
         state = if (group == null) UiState(null) else UiState(
             app.relay?.status ?: Status.CONNECTING,
             if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers,
-            app.allowedBrowsers, Environment.isExternalStorageManager(), lanBlocked(), group.isGuest,
+            app.allowedBrowsers, Environment.isExternalStorageManager(), lanBlocked(), group.isGuest, group.me.clip,
             group.peers.associate { it.id to group.perm(it.id) },
             if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap())
         // The connection's notification only matters once there is a connection.

@@ -14,7 +14,7 @@ expect "the phone is a guest" 5 '$bin devices | grep -q "(guest), no clipboard"'
 back() { $adb shell input keyevent BACK; sleep 1; }
 hasnt() { local u=$(ui); [[ $u == *"$1"* && $u != *"$2"* ]]; }
 expect "a device is listed" 10 'has "Settings for"'
-device_settings; expect "a guest cannot manage devices" 5 'hasnt "What this phone shares" "Remove " && hasnt "What this phone shares" "Whose device"'; shot 6-guest
+device_settings; expect "a guest cannot manage devices" 5 'hasnt "What is shared" "Remove " && hasnt "What is shared" "Whose device"'; shot 6-guest
 back
 file() { echo $1 > $TITIP_HOME/perm-$1.txt; $bin send-file $TITIP_HOME/perm-$1.txt 2>/dev/null; }
 there() { $adb shell "[ -e /sdcard/Download/perm-$1.txt ]"; }
@@ -26,7 +26,8 @@ is() { ui | tr '>' '\n' | grep "content-desc=\"$1 for " | grep -q "checked=\"$2\
 tap "Files for .*"; expect "files can be turned off" 5 'is Files false'
 file two; sleep 6; there two && { echo "FAIL  an unwanted file arrived"; fail=1; } || echo "ok    then none arrive"
 tap "Files for .*"; file three; expect "and on again" 15 'there three'
-tap "Clipboard for .*"; back; tap "Send clipboard"; sleep 1
+tap "Clipboard for .*"; back
+expect "turning the clipboard off on the phone reaches the computer" 10 '{ $bin ls $phone; echo x | $bin send; } >/dev/null 2>$TITIP_HOME/off; grep -q "shares the clipboard" $TITIP_HOME/off'
 $bin listen > $TITIP_HOME/clips 2>$TITIP_HOME/listen.log & l=$!
 expect "the computer listens" 10 'grep -q connected $TITIP_HOME/listen.log'
 share() { $adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT $1 -n id.titip.app/.$2 >/dev/null; sleep 2; }

@@ -16,7 +16,8 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 Each device has its own keys. A pairing code works for one device and expires after five minutes.
 Any of your devices can remove another one, for example a lost phone.
 A device can also belong to *someone else*: it then does not get your clipboard, and cannot add or remove devices.
-What is shared with each device can be changed in its settings, on the Mac and on the phone. Each device decides this for itself.
+What is shared with each device can be changed in its settings, on the Mac and on the phone.
+Turning the clipboard off for a device applies on all your devices. Files and browsing are decided by each device for itself.
 A server can hold several independent groups, but a device is in one group only.
 
 ## Set up

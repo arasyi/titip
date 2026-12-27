@@ -171,6 +171,15 @@ test("a guest cannot invite, approve or remove others, nor replace what they sto
   assert.equal(await g.closed, 4001);
 });
 
+test("a waiting text is withdrawn when the clipboard is turned off for a device", async () => {
+  const { room, a, b } = await pair(), c = await add(room, a);
+  b.ws.close(); c.ws.close();
+  await a.ask({ t: "msg", slot: "clip", ttl: 60, body: "x", keys: { [b.device]: "k", [c.device]: "k" } });
+  await a.ask({ t: "approve", device: b.device, clip: false });
+  await quiet(await connect(room, b));
+  assert.equal((await (await connect(room, c)).next()).body, "x");
+});
+
 test("a reconnect replaces the old connection; both kinds of ping are answered", async () => {
   const room = hex(16), a = await connect(room, { key: KEY }), a2 = await connect(room, a);
   assert.equal(await a.closed, 4000);

@@ -76,7 +76,13 @@ pub enum Plain {
         phone: bool,
     },
     Refused { file: String, error: String },
-    Roster { v: u64, devices: Vec<Device> },
+    Roster {
+        v: u64,
+        devices: Vec<Device>,
+        /// Missing in rosters from before they were merged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        removed: Option<Vec<String>>,
+    },
     Join {
         name: String,
         #[serde(rename = "pub")]

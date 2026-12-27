@@ -594,7 +594,7 @@ impl App {
     }
 
     fn state(&self) -> Value {
-        let device = |d: &Device| json!({ "id": d.id, "name": d.name, "guest": d.guest });
+        let device = |d: &Device| json!({ "id": d.id, "name": d.name, "guest": d.guest, "clip": d.clip() });
         let invite = self.invite.as_ref().map(|(code, at)| {
             let svg = qrcode::QrCode::new(code).map(|q| q.render::<qrcode::render::svg::Color>()
                 .min_dimensions(240, 240).build()).unwrap_or_default();

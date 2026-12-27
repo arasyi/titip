@@ -249,7 +249,8 @@ function perms(d) {
   const toggle = (what, label) => { const x = el("input", { type: "checkbox", className: "switch", checked: d[what], onchange: () => send("allow", { id: d.id, what, on: x.checked }) }); x.ariaLabel = label; return x; };
   return el("div", { className: "perms" },
     s.me?.guest ? null : option("Whose device is it?", INFO[d.guest ? "guest" : "mine"], whose(d.guest ? "guest" : "mine", (guest) => send("role", { id: d.id, guest }))),
-    option("Share the clipboard", "What you copy on this computer goes to it, and the other way around", toggle("clipboard", "Share the clipboard")),
+    option("Share the clipboard", !s.me?.clip ? (s.me?.guest ? "This computer is a guest, and the group does not share its clipboard with it" : "Off for this computer. Turning it on includes this computer again.")
+      : s.me.guest ? "What you copy on this computer goes to it, and the other way around" : "Applies on all your devices: none of them sends it a copied text, or takes one from it", Object.assign(toggle("clipboard", "Share the clipboard"), { disabled: !!s.me?.guest && !s.me.clip })),
     option("Exchange files", "Files can be sent from this computer to it, and the other way around", toggle("files", "Exchange files")),
     s.me?.guest ? null : option("Remove this device", "It stops syncing at once, with all your devices", el("span", { style: "display:flex;gap:8px" }, ...confirmed(d.id, "Remove", "Remove", () => { opened = null; send("remove", { id: d.id }); }))));
 }

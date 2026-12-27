@@ -184,6 +184,10 @@ pub struct Client {
     lan: Option<Lan>,
     /// The addresses the others know, and since when.
     published: Option<(Vec<String>, u64)>,
+    /// The text that is being sent, and when it was copied.
+    clip: Option<(u64, String)>,
+    /// The roster that was sent last.
+    telling: String,
     /// How each device is connected, and since when it has not answered a check.
     routes: HashMap<String, (Option<Route>, Option<u64>)>,
     /// The answer that is being handled came over the local network.
@@ -216,6 +220,8 @@ impl Client {
             lan: None,
             published: None,
             routes: HashMap::new(),
+            clip: None,
+            telling: String::new(),
             near_answer: false,
             offers: Arc::new(Semaphore::new(2)),
             dir,
@@ -229,6 +235,10 @@ impl Client {
     /// Runs until `Cmd::Finish`, or until the sender from `new` is dropped.
     pub async fn run(mut self) {
         let mut cmds = self.cmds.take().expect("run is called once");
+        if self.cfg.create.is_none() && self.cfg.invite.is_none()
+            && (!self.cfg.untold.is_empty() || self.cfg.told != self.cfg.roster()) {
+            self.tell_changes();
+        }
         self.emit_devices();
         let mut failures = 0u32;
         loop {
@@ -504,8 +514,48 @@ impl Client {
         });
     }
 
+    /// Tells the relay and the others what has changed. Repeated after a restart until it is confirmed.
+    fn tell_changes(&mut self) {
+        self.save();
+        self.renew_clip();
+        for id in self.cfg.untold.clone() {
+            if self.cfg.is_guest() || id == self.cfg.device && self.cfg.removed.contains(&id) {
+                continue;
+            }
+            self.outbox.remove(&format!("approve-{id}"));
+            if let Some(d) = self.cfg.devices.iter().find(|d| d.id == id) {
+                let frame = json!({"t": "approve", "device": id, "guest": d.guest, "clip": d.clip()});
+                self.queue(format!("approve-{id}"), random_hex::<16>(), frame);
+            } else {
+                self.queue(format!("remove-{id}"), random_hex::<16>(), json!({"t": "remove", "device": id}));
+            }
+        }
+        if self.cfg.told != self.cfg.roster() {
+            self.queue_roster();
+        }
+        self.emit_devices();
+    }
+
+    fn queue_clip(&mut self, ts: u64, text: String) {
+        let to: Vec<_> = self.cfg.peers().map(|d| d.id.clone())
+            .filter(|d| self.cfg.perm(d).clipboard).collect();
+        if !to.is_empty() {
+            self.queue_message("clip".into(), CLIP_TTL_S, &Plain::Clip { ts, text: text.clone() }, Some(&to));
+            self.clip = Some((ts, text));
+        }
+    }
+
+    /// A text that has not been sent yet was encrypted for the devices that shared the clipboard before.
+    fn renew_clip(&mut self) {
+        if let (Some(_), Some((ts, text))) = (self.outbox.remove("clip"), self.clip.take()) {
+            self.queue_clip(ts, text);
+        }
+    }
+
     fn queue_roster(&mut self) {
-        let p = Plain::Roster { v: self.cfg.version, devices: self.cfg.devices.clone() };
+        let p = Plain::Roster { v: self.cfg.version, devices: self.cfg.devices.clone(),
+            removed: Some(self.cfg.removed.clone()) };
+        self.telling = self.cfg.roster();
         self.queue_message(format!("roster-{}", self.cfg.device), ROSTER_TTL_S, &p, None);
     }
 
@@ -545,22 +595,19 @@ impl Client {
             }
             Cmd::Rename(name) => {
                 let name = clean_name(&name);
-                let me = self.cfg.devices.iter_mut().find(|d| d.id == self.cfg.device);
-                if let Some(me) = me.filter(|m| !name.is_empty() && m.name != name) {
-                    me.name = name;
-                    if !me.guest {
-                        self.cfg.version += 1; // others only take the name from a guest
-                    }
-                    self.save();
-                    self.queue_roster();
-                    self.emit_devices();
+                let me = self.cfg.device.clone();
+                if !name.is_empty() && self.cfg.devices.iter().any(|d| d.id == me && d.name != name) {
+                    self.cfg.edit(&me, |d| d.name = name);
+                    self.tell_changes();
                 }
             }
             Cmd::Leave => {
                 self.leaving = true;
                 self.outbox.clear();
                 let rest = self.cfg.peers().cloned().collect();
-                let p = Plain::Roster { v: self.cfg.version + 1, devices: rest };
+                let mut removed = self.cfg.removed.clone();
+                removed.push(self.cfg.device.clone());
+                let p = Plain::Roster { v: self.cfg.version + 1, devices: rest, removed: Some(removed) };
                 self.queue_message(format!("roster-{}", self.cfg.device), ROSTER_TTL_S, &p, None);
                 // Sent after the roster, because the outbox is in order of purpose.
                 self.queue("~leave".into(), random_hex::<16>(),
@@ -631,11 +678,8 @@ impl Client {
                 }
             }
             Cmd::Clip(text) => {
-                let to: Vec<_> = self.cfg.peers().map(|d| d.id.clone())
-                    .filter(|d| self.cfg.perm(d).clipboard).collect();
-                if !to.is_empty() {
-                    self.queue_message("clip".into(), CLIP_TTL_S, &Plain::Clip { ts: now_ms(), text }, Some(&to));
-                }
+                self.outbox.remove("clip");
+                self.queue_clip(now_ms(), text);
             }
             Cmd::InviteAs(guest) => {
                 if let Some(i) = &mut self.invite {
@@ -644,24 +688,14 @@ impl Client {
             }
             Cmd::Invite(_) | Cmd::Remove(_) | Cmd::Role { .. } if self.cfg.is_guest() => {}
             Cmd::Role { id, guest } => {
-                let Some(d) = self.cfg.devices.iter_mut().find(|d| d.id == id && d.id != self.cfg.device) else { return };
-                if d.guest == guest {
-                    return;
+                if self.cfg.peers().any(|d| d.id == id && d.guest != guest) {
+                    self.cfg.edit(&id, |d| (d.guest, d.clip) = (guest, None));
+                    self.tell_changes();
                 }
-                d.guest = guest;
-                self.cfg.version += 1;
-                self.save();
-                self.outbox.remove("clip"); // may be encrypted for it
-                self.queue(format!("approve-{id}"), random_hex::<16>(),
-                    json!({"t": "approve", "device": id, "guest": guest}));
-                self.queue_roster();
-                self.emit_devices();
             }
             Cmd::Allow { id, what, on } => {
                 if self.cfg.allow(&id, &what, on) {
-                    self.save();
-                    self.outbox.remove("clip");
-                    self.emit_devices();
+                    self.tell_changes();
                 }
             }
             Cmd::Invite(guest) => {
@@ -684,16 +718,8 @@ impl Client {
                 if id == self.cfg.device || !self.cfg.devices.iter().any(|d| d.id == id) {
                     return;
                 }
-                self.cfg.devices.retain(|d| d.id != id);
-                self.cfg.version += 1;
-                self.save();
-                // Whatever is still waiting was also encrypted for the removed device.
-                self.outbox.remove("clip");
-                self.outbox.remove(&format!("approve-{id}"));
-                self.queue(format!("remove-{id}"), random_hex::<16>(),
-                    json!({"t": "remove", "device": id}));
-                self.queue_roster();
-                self.emit_devices();
+                self.cfg.remove(&id);
+                self.tell_changes();
             }
         }
     }
@@ -890,9 +916,18 @@ impl Client {
                     self.outbox.iter().find(|(_, (i, _))| i == id).map(|(p, _)| p.clone())
                 else { return };
                 self.outbox.remove(&purpose);
+                // Refused changes are not tried again either.
+                if let Some(d) = purpose.strip_prefix("approve-").or(purpose.strip_prefix("remove-")) {
+                    self.cfg.untold.retain(|x| x != d);
+                    self.save();
+                } else if t == "ack" && purpose.starts_with("roster-") && !self.leaving {
+                    self.cfg.told = self.telling.clone();
+                    self.save();
+                }
                 if t == "err" {
                     eprintln!("relay refused {purpose}: {}", s("code"));
                 } else if purpose == "clip" {
+                    self.clip = None;
                     (self.emit)(Event::Sent);
                 }
                 if self.outbox.is_empty() {
@@ -959,29 +994,51 @@ impl Client {
             // A guest only speaks for itself: it can leave, or change its name.
             Plain::Roster { devices, .. } if self.cfg.peers().any(|d| d.id == from && d.guest) => {
                 match devices.iter().find(|d| d.id == from) {
-                    None => self.cfg.devices.retain(|d| d.id != from),
+                    None => self.cfg.merge(vec![], vec![from.into()]),
                     Some(new) => {
-                        let name = clean_name(&new.name);
-                        let Some(d) = self.cfg.devices.iter_mut().find(|d| d.id == from && d.name != name) else { return };
-                        d.name = name;
+                        // Every member does the same, so the entries stay equal.
+                        let (name, rev) = (clean_name(&new.name), new.rev);
+                        let Some(d) = self.cfg.devices.iter_mut()
+                            .find(|d| d.id == from && d.name != name && rev > d.rev) else { return };
+                        (d.name, d.rev) = (name, d.rev + 1);
                     }
                 }
                 self.save();
                 self.emit_devices();
             }
-            Plain::Roster { v, devices } => {
-                // A roster without this device means it was removed; the relay reports that.
-                if v <= self.cfg.version || !devices.iter().any(|d| d.id == self.cfg.device) {
-                    return;
-                }
-                self.cfg.version = v;
-                self.cfg.devices = devices;
-                let joined = self.cfg.invite.take().is_some();
-                self.save();
-                self.emit_devices();
-                if joined {
+            Plain::Roster { v, devices, removed } => {
+                if self.cfg.invite.is_some() {
+                    // The first one replaces the little that is known about the inviting device.
+                    if !devices.iter().any(|d| d.id == self.cfg.device) {
+                        return;
+                    }
+                    self.cfg.invite = None;
+                    self.cfg.told = Config::roster_id(&devices, removed.as_deref().unwrap_or_default());
+                    (self.cfg.version, self.cfg.devices, self.cfg.removed) = (v, devices, removed.unwrap_or_default());
+                    self.save();
+                    self.emit_devices();
                     let name = self.cfg.peers().next().map(|d| d.name.clone());
-                    (self.emit)(Event::Joined(name.unwrap_or_default()));
+                    return (self.emit)(Event::Joined(name.unwrap_or_default()));
+                }
+                let removed = match removed {
+                    Some(r) => r,
+                    None if v <= self.cfg.version => return,
+                    None => self.cfg.peers().map(|d| d.id.clone())
+                        .filter(|id| !devices.iter().any(|d| d.id == *id)).collect(),
+                };
+                let (theirs, before) = (Config::roster_id(&devices, &removed), self.cfg.roster());
+                self.cfg.merge(devices, removed);
+                self.cfg.version = self.cfg.version.max(v);
+                let now = self.cfg.roster();
+                if now == theirs {
+                    self.cfg.told = now.clone(); // the sender has told everybody
+                } else if now != self.cfg.told && !self.cfg.is_guest() {
+                    self.queue_roster(); // the sender did not know everything
+                }
+                self.save();
+                if now != before {
+                    self.renew_clip();
+                    self.emit_devices();
                 }
             }
             Plain::Answer { req, done, answer } => {
@@ -1044,7 +1101,7 @@ impl Client {
             let i = self.invite.as_mut().unwrap();
             i.used_by = Some(from.into());
             let guest = i.guest;
-            self.cfg.devices.push(Device { id: from.into(), name: name.clone(), public, guest });
+            self.cfg.devices.push(Device { id: from.into(), name: name.clone(), public, guest, clip: None, rev: 0 });
             self.cfg.version += 1;
             self.save();
             self.queue(format!("approve-{from}"), random_hex::<16>(),

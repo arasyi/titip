@@ -128,7 +128,11 @@ fn main() -> Result<()> {
             if !c.allow(id, what, on == "on") {
                 bail!("use `titip allow <device id> clipboard|files on|off`");
             }
-            c.save()
+            if what == "files" || c.is_guest() {
+                return c.save();
+            }
+            let cmd = Cmd::Allow { id: id.into(), what: what.into(), on: on == "on" };
+            drive(Config::load()?, Some(cmd), 30, |e| matches!(e, Event::Idle).then_some(()))
         }
         ["send"] => {
             let _lock = config::lock()?;

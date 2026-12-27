@@ -34,7 +34,7 @@ Client to relay. Each has a random `id` (32 hex) and is answered with `{"t":"ack
 |---|---|
 | `{"t":"msg","body":...,"keys":{<device>:<key>},"slot":...,"ttl":<s>}` | Deliver `body` to the devices in `keys`. With `slot`, also store it for `ttl` seconds, replacing the stored message in that slot. Without `slot`, only devices connected now get it. |
 | `{"t":"invite","hash":<SHA-256 of the invite token, hex>,"ttl":<s>}` | Allow one new device. Replaces the previous invite and forgets devices that were never approved. |
-| `{"t":"approve","device":...,"guest":<bool>}` | Make a registered device a member, or change whether a member is a guest. |
+| `{"t":"approve","device":...,"guest":<bool>,"clip":<bool>}` | Make a registered device a member, or change its role. With `"clip":false`, a stored text that waits for it is withdrawn. |
 | `{"t":"remove","device":...}` | Disconnect and forget a device, and delete what it stored. |
 
 A device that is not approved yet can only send messages without a slot.
@@ -52,7 +52,7 @@ The sender picks a random content key for each message:
 Receivers ignore senders that are not in their roster. The JSON is one of:
 
 - `{"kind":"clip","ts":<unix ms>,"text":...}`, slot `clip`, one hour. Receivers drop older clips. Text is limited to 256 KiB of UTF-8.
-- `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...,"guest":<bool>}]}`, slot `roster-<sender>`, 90 days. Receivers adopt it if `v` is higher than their own, unless the sender is a guest.
+- `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...,"guest":<bool>,"clip":<bool>,"rev":<n>}],"removed":[<device id>]}`, slot `roster-<sender>`, 90 days. See *Changing the roster*.
 
 - `{"kind":"file","file":<file id>,"name":...,"size":<bytes>,"key":<file key>}`, slot `file-<first 27 characters of the file id>`, 24 hours. With `"dir":<path>`, a phone saves it in that folder if the sender may browse it, and otherwise in Downloads.
 - The messages under "Browsing", without a slot.
@@ -142,12 +142,23 @@ A member sends `remove` to the relay, and everyone else a roster without the dev
 The relay stops serving the device at once, and members stop encrypting for it when they get the roster.
 Any member that is not a guest can do this, so remove a lost device before someone else can use it.
 
+## Changing the roster
+
+Two members can change the roster at the same time, or while one of them is offline, so receivers merge rosters:
+
+- `rev` counts the changes of an entry, and the entry with the higher one wins. For the same `rev`, that is the guest, then the one without the clipboard, then the one with the higher name.
+- A device in `removed` is no longer a member, whatever other rosters say. Device ids are never used again.
+- A member that is not a guest sends its own roster if the merged one says more than the one it received, and it has not sent that yet.
+
+`clip` says whether a device takes part in the shared clipboard. It is missing if that is the default, which is yes, except for guests.
+All members obey it, so turning it off on one device is enough. A device that is off for the clipboard gets no texts, and none are taken from it.
+Changes that the relay has not confirmed are sent again after a restart.
+
 ## Guests
 
 A *guest* is a member that belongs to somebody else. The roster and the relay both say which devices are guests.
 The relay refuses `invite`, `approve` and `remove` from a guest, except that it can remove itself, and a guest cannot replace stored messages of others.
 From a roster that a guest sends, receivers only take its own new name, or that it has left.
 
-Apart from that, each device decides for itself what it shares with another one: the clipboard, files, and access to its files.
-Without the clipboard, a text is not encrypted for that device, and texts from it are ignored. This is the default for guests.
+Each device decides for itself whether it exchanges files with another one, and lets it browse its own files. A guest can also stop sharing its clipboard with a device.
 Without files, files from it are not fetched, except those that were asked for.

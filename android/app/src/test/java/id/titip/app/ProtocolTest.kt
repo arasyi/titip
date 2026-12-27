@@ -132,11 +132,37 @@ class ProtocolTest {
         assertTrue(g.perm("a").clipboard && g.perm("a").files)
         assertTrue(!g.perm("b").clipboard && g.perm("b").files)
         assertTrue(!g.perm("unknown").clipboard && !g.perm("unknown").files)
-        g.perms = mapOf("a" to g.perm("a").copy(files = false), "b" to g.perm("b").copy(clipboard = true))
+        g.allowFiles("a", false)
+        assertTrue(g.shareClipboard("b", true) && g.version == 2L)
         val same = Group.parse(g.json())
-        assertTrue(same.devices[2].guest && same.perm("b").clipboard && !same.perm("a").files)
-        // A choice ends when the device changes hands.
-        same.devices = same.devices.map { it.copy(guest = it.id == "a") }
-        assertTrue(!same.perm("a").clipboard && same.perm("a").files && same.perm("b").clipboard)
+        assertTrue(same.devices[2].guest && same.perm("b").clipboard && !same.perm("a").files && same.perm("a").clipboard)
+        // Turning the clipboard off is for all devices, so it is in the roster.
+        assertTrue(same.shareClipboard("a", false) && !same.perm("a").clipboard)
+        val other = Group("https://x", "r", "b", "t", key, null, 1, Group.parseDevices(same.devicesJson()))
+        assertTrue(!other.perm("a").clipboard && other.perm("me").clipboard)
+        // A guest only decides for itself.
+        assertTrue(!other.shareClipboard("me", false) && !other.perm("me").clipboard && other.devices[0].clip)
+    }
+
+    @Test
+    fun changesMadeAtTheSameTimeAreMerged() {
+        val key = ByteArray(32) { 1 }
+        val all = listOf("a", "b", "c").map { Device(it, it, key) }
+        val a = Group("https://x", "r", "a", "t", key, null, 1, all)
+        val b = Group("https://x", "r", "b", "t", key, null, 1, all + Device("d", "d", key))
+        a.shareClipboard("c", false)
+        b.edit("c") { it.copy(guest = true, clip = false) }
+        val old = a.devices
+        a.merge(b.devices, b.removed)
+        b.merge(old, emptySet())
+        assertEquals(a.roster, b.roster)
+        assertTrue(a.devices.size == 4 && a.devices[2].guest && !b.perm("c").clipboard)
+        // An old roster does not bring a removed device back.
+        b.remove("c")
+        b.merge(old, emptySet())
+        a.merge(b.devices, b.removed)
+        assertEquals(a.roster, b.roster)
+        val saved = Group.parse(a.json())
+        assertTrue(saved.devices.size == 3 && saved.roster == a.roster && saved.untold == setOf("c"))
     }
 }

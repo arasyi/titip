@@ -143,7 +143,7 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
 <div id="app" hidden>
   <aside><div class="brand"><div class="logo"><svg class="i"><use href="#sync"/></svg></div>Titip</div>
     <nav><button data-tab="devices"><svg class="i"><use href="#devices"/></svg>Devices</button>
-      <button data-tab="browse"><svg class="i"><use href="#folder"/></svg>Browse Phone</button>
+      <button data-tab="browse"><svg class="i"><use href="#folder"/></svg>Browse</button>
       <div class="places" id="places" hidden></div>
       <button data-tab="files"><svg class="i"><use href="#file"/></svg>Files</button>
       <button data-tab="settings"><svg class="i"><use href="#gear"/></svg>Settings</button></nav>
@@ -167,10 +167,12 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
         <div class="row"><div class="grow"><div class="name">Send what I copy automatically</div><div class="sub">Passwords marked as private are never sent</div></div>
         <input type="checkbox" class="switch" data-set="autoSend" aria-label="Send what I copy automatically"></div>
         <div class="row"><div class="grow"><div class="name">Send the clipboard now</div></div><button data-do="sendClipboard" data-needs-peer="clipboard">Send</button></div></div>
+      <h2>Shared folders</h2>
+      <div class="card" id="shares"></div>
       </div>
     </section>
     <section id="browse-tab" hidden>
-      <div class="head"><div class="title grow"><select id="on" aria-label="Phone"></select><div class="crumbs" id="crumbs"></div></div>
+      <div class="head"><div class="title grow"><select id="on" aria-label="Device"></select><div class="crumbs" id="crumbs"></div></div>
         <span class="tools"><span id="route" hidden></span><button class="icon" id="mkdir" aria-label="New folder" title="New folder"><svg class="i"><use href="#newfolder"/></svg></button><button class="main" id="upload">Add Files…</button></span></div>
       <div class="bar"><div class="search"><svg class="i"><use href="#find-i"/></svg><input type="text" id="find" placeholder="Search this folder" aria-label="Search this folder and the folders in it" spellcheck="false" autocomplete="off"></div>
         <select id="sort" aria-label="Sort files"><option value="time">Newest</option><option value="name">Name</option><option value="size">Largest</option></select>
@@ -194,7 +196,7 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
       <div class="card">
         <div class="row"><div class="grow"><div class="name">Name of this computer</div></div><input type="text" id="name" maxlength="40" style="width:230px" aria-label="Name of this computer"></div>
         <div class="row"><div class="grow"><div class="name">Open at login</div></div><input type="checkbox" class="switch" data-set="login" aria-label="Open at login"></div>
-        <div class="row"><div class="grow"><div class="name">Use the local network</div><div class="sub">Faster file transfers with your phone when both are on the same network</div></div><input type="checkbox" class="switch" data-set="lan" aria-label="Use the local network"></div>
+        <div class="row"><div class="grow"><div class="name">Use the local network</div><div class="sub">Faster with your phone when both are on the same network</div></div><input type="checkbox" class="switch" data-set="lan" aria-label="Use the local network"></div>
         <div class="row"><div class="grow"><div class="name">Save received files in</div><div class="sub" id="dir"></div></div><button data-do="pickDir">Change…</button></div></div>
       <h2>Server</h2>
       <div class="card"><div class="row"><div class="grow"><div class="name" id="server" style="user-select:text;-webkit-user-select:text"></div>
@@ -254,6 +256,8 @@ function perms(d) {
     s.me?.guest ? option("Share the clipboard", s.me.clip ? "What you copy on this computer goes to it, and the other way around" : "This computer is a guest, and the group does not share its clipboard with it", Object.assign(toggle("clipboard", "Share the clipboard"), { disabled: !s.me.clip }))
       : option("Part of the shared clipboard", "When off, none of your devices share copied text with it", toggle("clipboard", "Part of the shared clipboard")),
     option("Exchange files", "Files can be sent from this computer to it, and the other way around", toggle("files", "Exchange files")),
+    option("Browse this computer", d.browse ? "It can see the shared folders below" : s.shares.length ? "It cannot see any files here" : "Off. Choose a folder to share when you turn it on.", toggle("browse", "Browse this computer")),
+    !d.browse ? null : option("Read-only", d.readonly ? "It can look and download, but not change anything" : "Off, so it can also add, change and delete files, without asking", toggle("readonly", "Read-only")),
     s.me?.guest ? null : option("Remove this device", "It stops syncing at once, with all your devices", el("span", { style: "display:flex;gap:8px" }, ...confirmed(d.id, "Remove", "Remove", () => { opened = null; send("remove", { id: d.id }); }))));
 }
 const about = (d) => { const r = route(d); if (!d.guest) return r; if (!r) return text("Someone else's device"); r.textContent += ", someone else's device"; return r; };
@@ -298,11 +302,15 @@ function draw() {
       opened === d.id ? perms(d) : ""]),
     s.others.length || s.invite ? "" : el("div", { className: "row dim", textContent: "No other device yet. Add your phone to start syncing." }));
 
+  const may = s.others.filter((d) => d.browse).map((d) => d.name);
+  $("#shares").replaceChildren(...s.shares.map((p) => row("folder", base(p), text(p), el("button", { className: "quiet", textContent: "Stop Sharing", onclick: () => send("unshare", { path: p }) }))),
+    option(s.shares.length ? "Share another folder" : "No folder is shared", may.length ? `${new Intl.ListFormat("en").format(may)} can browse ${s.shares.length === 1 ? "this folder" : "these folders"}` : "No device can browse them. Allow it in the settings of a device above.", el("button", { textContent: "Add Folder…", onclick: () => send("share") })));
+
   const t = $("#target");
   t.replaceChildren(el("option", { value: "", textContent: "All devices" }), ...s.others.filter((d) => d.files).map((d) => el("option", { value: d.id, textContent: d.name + (ROUTES[d.route] ? ` (${ROUTES[d.route][0]})` : "") })));
   t.value = s.target ?? "";
   $("#transfers").replaceChildren(...s.transfers.map((f) => row(f.incoming ? "down" : "up", f.name,
-    f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the phone${via(f)}, ${size(f.done)} of ${size(f.size)}` : "Waiting for the phone"), el("progress", { max: f.size || 1, value: f.done }))
+    f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the other device${via(f)}, ${size(f.done)} of ${size(f.size)}` : "Waiting for the other device"), el("progress", { max: f.size || 1, value: f.done }))
       : f.state === "active" ? el("div", {}, text(`${f.incoming ? "Receiving" : "Sending"}${via(f)}, ${size(f.done)} of ${size(f.size)}`), el("progress", { max: f.size || 1, value: f.done }))
       : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}${via(f)}, ${size(f.size)}${f.note ? ". " + f.note : ""}`) : f.why === "cancelled" ? text("Cancelled") : text("Failed: " + f.why, "sub bad"),
     f.path && f.state === "done" ? el("button", { textContent: "Show in Finder", onclick: () => send("show", { id: f.id }) }) : f.canCancel ? el("button", { textContent: "Cancel", onclick: () => send("cancel", { id: f.id }) }) : null)));
@@ -317,8 +325,9 @@ function draw() {
   $("#leave").replaceChildren(...confirmed("leave", "Leave", "Leave Group", () => send("leave")));
 }
 
-// ---- The files of a phone. Kept apart from the state above, which arrives with every change.
-const b = { on: "", path: "", find: "", entries: [], total: 0, places: [], trash: 0, picked: new Set(), cursor: -1, busy: false, error: null, req: "" };
+// ---- The files of another device. Kept apart from the state above, which arrives with every change.
+const b = { on: "", path: "", find: "", entries: [], total: 0, places: [], trash: 0, picked: new Set(), cursor: -1, busy: false, error: null, req: "", readonly: false };
+const who = () => s.others.find((d) => d.id === b.on)?.name ?? "the other device";
 let dropAt = "null", held = null, foot = null, looking = -1, sentUp = new Set();
 const full = (e) => b.path ? b.path + "/" + e.name : e.name;
 const base = (p) => p.slice(p.lastIndexOf("/") + 1);
@@ -327,7 +336,7 @@ const type = (e) => e.dir ? "folder" : Object.keys(TYPES).find((t) => TYPES[t].s
 const count = (n, one = "item") => `${n.toLocaleString()} ${one}${n === 1 ? "" : "s"}`;
 
 const waiting = new Map();
-/** Asks the phone. Resolves with its answer, which has `error` if there is none. */
+/** Asks the device. Resolves with its answer, which has `error` if there is none. */
 function ask(what, args) {
   const req = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
   send("ask", { on: b.on, req, ask: { what, ...args } });
@@ -345,10 +354,10 @@ function drawBrowse() {
   if (tab === "browse" && !b.on) phones.length ? go(phones[0].id, "") : drawEntries();
   const way = route(s.others.find((d) => d.id === b.on), ""); $("#route").hidden = !way; $("#route").replaceChildren(way ?? "");
   $("#places").hidden = tab !== "browse" || !b.places.length;
-  // The phone needs a moment to fetch what was added; then show it.
+  // The other device needs a moment to fetch what was added; then show it.
   for (const f of s.transfers) if (!f.incoming && f.state === "done" && sentUp.delete(f.name)) for (const t of [2000, 6000]) setTimeout(() => tab === "browse" && refresh(), t);
     else if (!f.incoming && f.state === "active" && dropAt !== "null") sentUp.add(f.name);
-  const at = tab === "browse" && b.on && !b.error ? [b.on, b.path] : null;
+  const at = tab === "browse" && b.on && !b.error && !b.readonly ? [b.on, b.path] : null;
   if (JSON.stringify(at) !== dropAt) { dropAt = JSON.stringify(at); send("dropInto", { at }); }
   drawFoot();
 }
@@ -357,7 +366,7 @@ const folders = new Map(), FRESH_MS = 10000;
 const folderKey = () => JSON.stringify([b.on, b.path, b.find, $("#sort").value, !!b.reverse]);
 function remember() {
   const k = folderKey(); folders.delete(k);
-  folders.set(k, { at: Date.now(), entries: b.entries, total: b.total });
+  folders.set(k, { at: Date.now(), entries: b.entries, total: b.total, readonly: b.readonly });
   if (folders.size > 40) folders.delete(folders.keys().next().value);
 }
 
@@ -365,9 +374,9 @@ function go(on, path, find = "") {
   Object.assign(b, { on, path, find, entries: [], total: 0, picked: new Set(), cursor: -1, error: null, busy: true });
   if ($("#find").value.trim() !== find) $("#find").value = find;
   foot = foot?.undo || foot?.bad ? foot : null; queue.length = 0;
-  // Show a folder that was open before at once, and only ask the phone if that was a while ago.
+  // Show a folder that was open before at once, and only ask the device if that was a while ago.
   const old = folders.get(folderKey());
-  if (old) Object.assign(b, { entries: old.entries, total: old.total, busy: false });
+  if (old) Object.assign(b, { entries: old.entries, total: old.total, readonly: old.readonly, busy: false });
   if (old && Date.now() - old.at < FRESH_MS) b.req = ""; else load(0, !!old);
   drawEntries(); draw(); $("#entries").scrollTop = 0;
 }
@@ -379,9 +388,10 @@ async function load(from, quiet) {
   const a = await q;
   if (b.req !== q.req) return; // another folder was opened in the meantime
   const names = quiet && new Set([...b.picked].map((i) => b.entries[i].name)), top = $("#entries").scrollTop;
-  b.busy = false; b.error = a.error ?? null;
+  const only = b.readonly;
+  b.busy = false; b.error = a.error ?? null; b.readonly = !!a.readonly;
   // Nothing new: leave everything as it is.
-  const same = quiet && !a.error && a.total === b.total && JSON.stringify(a.entries) === JSON.stringify(b.entries.slice(0, a.entries.length));
+  const same = quiet && !a.error && only === b.readonly && a.total === b.total && JSON.stringify(a.entries) === JSON.stringify(b.entries.slice(0, a.entries.length));
   if (same) { b.places = a.places; b.trash = a.trash ?? 0; remember(); return drawFoot(); }
   if (!a.error) {
     b.entries = from ? [...b.entries, ...a.entries] : a.entries;
@@ -402,12 +412,12 @@ const whenExactly = (t) => t ? when(t) + ", " + new Date(t).toLocaleTimeString(u
 
 function drawEntries(from = 0) {
   const parts = b.path ? b.path.split("/") : [], crumbs = [];
-  ["Phone", ...parts].forEach((p, i) => { if (i) crumbs.push(el("span", { textContent: "›" }));
+  ["Files", ...parts].forEach((p, i) => { if (i) crumbs.push(el("span", { textContent: "›" }));
     crumbs.push(i === parts.length ? el("b", { textContent: p }) : el("button", { textContent: p, onclick: () => go(b.on, parts.slice(0, i).join("/")) })); });
   $("#crumbs").replaceChildren(...crumbs);
   $("#places").replaceChildren(...b.places.map(([n, p]) => el("button", { textContent: n, className: p === b.path ? "here" : "", onclick: () => go(b.on, p) })));
   for (const x of all("[data-view]")) x.setAttribute("aria-pressed", x.dataset.view === b.view);
-  for (const x of ["#upload", "#mkdir", "#find", "#reload", "#sort"]) $(x).disabled = !b.on || (!!b.error && x !== "#reload");
+  for (const x of ["#upload", "#mkdir", "#find", "#reload", "#sort"]) $(x).disabled = !b.on || (!!b.error && x !== "#reload") || (b.readonly && (x === "#upload" || x === "#mkdir"));
   $("#cols").hidden = b.view !== "list" || !b.on || !!b.error; $("#sort").hidden = b.view === "list";
   for (const x of all("[data-sort]")) {
     const now = x.dataset.sort === $("#sort").value, up = (x.dataset.sort === "name") !== !!b.reverse;
@@ -415,10 +425,10 @@ function drawEntries(from = 0) {
   }
   const list = $("#entries"), empty = (...k) => list.replaceChildren(el("div", { className: "empty" }, ...k));
   list.className = b.view ?? "icons";
-  if (!b.on) empty("Add your phone on the Devices page first.");
+  if (!b.on) empty("Add another device on the Devices page first.");
   else if (b.error) empty(el("p", { textContent: b.error }), el("button", { style: "margin-top:12px", textContent: "Try Again", onclick: () => go(b.on, b.path, b.find) }));
-  else if (b.busy && !b.entries.length) empty(b.find ? "Searching the phone…" : "Asking the phone…");
-  else if (!b.entries.length) empty(b.find ? `Nothing here has “${b.find}” in its name.` : "This folder is empty. Drop files here to add them.");
+  else if (b.busy && !b.entries.length) empty(b.find ? "Searching…" : `Asking ${who()}…`);
+  else if (!b.entries.length) empty(b.find ? `Nothing here has “${b.find}” in its name.` : "This folder is empty." + (b.readonly ? "" : " Drop files here to add them."));
   else {
     if (!from) list.replaceChildren();
     list.append(...b.entries.slice(from).map((e, k) => tile(e, from + k)));
@@ -506,7 +516,7 @@ function drawFoot() {
   const say = (t, bad) => el("span", { className: bad ? "grow bad" : "grow", textContent: t, role: "status" }), btn = (t, onclick, c = "", o = {}) => el("button", { textContent: t, onclick, className: c, ...o });
   const n = b.picked.size, sel = chosen(), files = sel.filter((e) => !e.dir), back = () => { foot = null; drawFoot(); };
   if (!b.on || b.error) return f.replaceChildren(say(""));
-  if (foot?.ask === "delete") return f.replaceChildren(say(`Delete ${n === 1 ? `“${base(sel[0].name)}”` : count(n)} from the phone?`), btn("Cancel", back), btn("Delete", remove, "bad"));
+  if (foot?.ask === "delete") return f.replaceChildren(say(`Delete ${n === 1 ? `“${base(sel[0].name)}”` : count(n)} from ${who()}?`), btn("Cancel", back), btn("Delete", remove, "bad"));
   if (foot?.ask === "name") {
     const i = el("input", { type: "text", value: foot.value, ariaLabel: "Name" }), ok = () => { const v = i.value; i.blur(); foot.act(v); };
     i.onkeydown = (e) => { if (e.key === "Enter") ok(); if (e.key === "Escape") { i.blur(); back(); } e.stopPropagation(); };
@@ -515,9 +525,9 @@ function drawFoot() {
   }
   if (foot?.text) return f.replaceChildren(say(foot.text, foot.bad), foot.undo ? btn("Undo", foot.undo) : null, foot.working ? null : btn("OK", back)), [...f.childNodes].forEach((x) => x.nodeType === 3 && x.remove());
   if (held && held.on === b.on && !n) return f.replaceChildren(say(`${held.op === "move" ? "Move" : "Copy"} ${held.paths.length === 1 ? `“${base(held.paths[0])}”` : count(held.paths.length)} to this folder?`), btn("Cancel", () => { held = null; drawEntries(); }),
-    btn(held.op === "move" ? "Move Here" : "Copy Here", paste, "main", { disabled: !!b.find }));
+    btn(held.op === "move" ? "Move Here" : "Copy Here", paste, "main", { disabled: !!b.find || b.readonly }));
   if (n) return f.replaceChildren(say(n === 1 ? (files[0] ? size(files[0].size) + ", " + when(files[0].time) : base(sel[0].name)) : `${count(n)} selected` + (files.length ? `, ${size(files.reduce((x, e) => x + e.size, 0))}` : "")),
-    btn("Download", download, "main"), btn("Rename", rename, "", { disabled: n > 1 }), btn("Copy", () => hold("copy")), btn("Move", () => hold("move")), btn("Delete", askDelete, "bad"));
+    btn("Download", download, "main"), ...(b.readonly ? [] : [btn("Rename", rename, "", { disabled: n > 1 }), btn("Copy", () => hold("copy")), btn("Move", () => hold("move")), btn("Delete", askDelete, "bad")]));
   const busy = s.transfers.filter((x) => x.state === "active" || x.state === "waiting").length;
   f.replaceChildren(say(b.busy ? "Loading…" : b.find ? `${count(b.total)} found` : count(b.total)));
   if (busy) f.append(btn(`${count(busy, "file")} on the way`, () => { tab = "files"; draw(); }, "quiet"));
@@ -537,18 +547,18 @@ function download() {
   send("fetch", { on: b.on, files: f.map((e) => ({ path: full(e), dir: e.dir, size: e.size, time: e.time })) });
   foot = { text: `Downloading ${f.length === 1 ? `“${base(f[0].name)}”` : count(f.length)} to ${base(s.dir)}` }; drawFoot();
 }
-function askDelete() { if (b.picked.size) { foot = { ask: "delete" }; drawFoot(); } }
-function remove() { const paths = chosen().map(full); b.picked.clear(); change("delete", { paths }, "Deleting…", (a) => ({ text: `${count(a.done)} deleted. The phone keeps ${a.done === 1 ? "it" : "them"} in its trash for a week.` })); }
+function askDelete() { if (b.picked.size && !b.readonly) { foot = { ask: "delete" }; drawFoot(); } }
+function remove() { const paths = chosen().map(full); b.picked.clear(); change("delete", { paths }, "Deleting…", (a) => ({ text: `${count(a.done)} deleted. ${who()} keeps ${a.done === 1 ? "it" : "them"} in a trash folder for a week.` })); }
 function rename() {
-  const [e] = chosen(); if (!e || b.picked.size > 1) return;
+  const [e] = chosen(); if (!e || b.picked.size > 1 || b.readonly) return;
   const old = base(e.name), p = full(e);
   foot = { ask: "name", label: "New name", value: old, yes: "Rename", dir: e.dir, act: (name) => name === old ? (foot = null, drawFoot()) : change("rename", { paths: [p], name }, "Renaming…", (a) => ({ text: `Renamed to “${a.name}”` })) }; drawFoot();
 }
 function makeFolder() { foot = { ask: "name", label: "New folder", value: "New folder", yes: "Create", dir: true, act: (name) => change("folder", { to: b.path, name }, "Creating…", (a) => ({ text: `“${a.name}” created` })) }; drawFoot(); }
-function hold(op) { if (!b.picked.size) return; held = { op, on: b.on, paths: chosen().map(full) }; b.picked.clear(); foot = null; drawEntries(); }
-function paste() { if (!held || held.on !== b.on || b.find) return; const { op, paths } = held; held = null; drawEntries();
+function hold(op) { if (!b.picked.size || b.readonly) return; held = { op, on: b.on, paths: chosen().map(full) }; b.picked.clear(); foot = null; drawEntries(); }
+function paste() { if (!held || held.on !== b.on || b.find || b.readonly) return; const { op, paths } = held; held = null; drawEntries();
   change(op, { paths, to: b.path }, op === "move" ? "Moving…" : "Copying…", (a) => ({ text: `${count(a.done)} ${op === "move" ? "moved" : "copied"}` })); }
-function emptyTrash() { foot = { text: "Delete what is in the phone's trash for good?", undo: null }; drawFoot();
+function emptyTrash() { foot = { text: "Delete what is in this trash for good?", undo: null }; drawFoot();
   $("#foot").replaceChildren(el("span", { className: "grow", textContent: foot.text }), el("button", { textContent: "Cancel", onclick: () => { foot = null; drawFoot(); } }),
     el("button", { className: "bad", textContent: "Empty Trash", onclick: () => change("empty", {}, "Emptying…", () => ({ text: "The trash is empty" })) })); }
 
@@ -559,9 +569,9 @@ function context(i, ev) {
   if (!b.on || b.error) return;
   const n = b.picked.size, sel = chosen(), m = $("#ctx");
   const item = (t, act, off) => el("button", { textContent: t, disabled: !!off, role: "menuitem", onclick: () => { hideMenu(); act(); } });
-  const pasteItem = item(held?.op === "move" ? "Move Here" : "Paste", paste, !held || held.on !== b.on || b.find);
-  m.replaceChildren(...(n ? [item("Open", () => open([...b.picked][0]), n > 1), item("Download", download), el("hr"), item("Rename…", rename, n > 1), item("Copy", () => hold("copy")), item("Move", () => hold("move")), pasteItem, el("hr"), item("Delete", askDelete)]
-    : [item("New Folder…", makeFolder, b.find), item("Add Files…", () => $("#upload").click(), b.find), pasteItem, item("Refresh", refresh)]));
+  const pasteItem = item(held?.op === "move" ? "Move Here" : "Paste", paste, !held || held.on !== b.on || b.find || b.readonly);
+  m.replaceChildren(...(n ? [item("Open", () => open([...b.picked][0]), n > 1), item("Download", download), ...(b.readonly ? [] : [el("hr"), item("Rename…", rename, n > 1), item("Copy", () => hold("copy")), item("Move", () => hold("move")), pasteItem, el("hr"), item("Delete", askDelete)])]
+    : [item("New Folder…", makeFolder, b.find || b.readonly), item("Add Files…", () => $("#upload").click(), b.find || b.readonly), pasteItem, item("Refresh", refresh)]));
   m.hidden = false; m.style.left = Math.min(ev.clientX, innerWidth - m.offsetWidth - 6) + "px"; m.style.top = Math.min(ev.clientY, innerHeight - m.offsetHeight - 6) + "px";
 }
 const hideMenu = () => { $("#ctx").hidden = true; };
@@ -617,7 +627,7 @@ for (const x of all("[data-sort]")) x.onclick = () => {
 $("#sort").onchange = () => { b.reverse = false; saveView(); go(b.on, b.path, b.find); };
 $("#upload").onclick = () => send("upload", { to: b.on, dir: b.path });
 $("#mkdir").onclick = makeFolder; $("#reload").onclick = () => b.error ? (folders.clear(), go)(b.on, b.path, b.find) : refresh();
-$("#on").onchange = () => { b.places = []; held = null; go($("#on").value, ""); };
+$("#on").onchange = () => { b.places = []; b.readonly = false; held = null; go($("#on").value, ""); };
 
 function tick() {
   const n = Math.max(0, Math.round((deadline - Date.now()) / 1000));

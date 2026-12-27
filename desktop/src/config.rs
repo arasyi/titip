@@ -80,6 +80,16 @@ pub struct Perm {
     pub guest: bool,
     pub clipboard: bool,
     pub files: bool,
+    /// It may see the folders that this computer shares.
+    #[serde(default)]
+    pub browse: bool,
+    /// But not change anything in them.
+    #[serde(default = "yes")]
+    pub readonly: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,6 +105,9 @@ pub struct Config {
     /// Invite, kept only until the inviting device has sent a roster.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<Key32>,
+    /// The folders that others can browse, if they may.
+    #[serde(default)]
+    pub shares: Vec<PathBuf>,
     pub version: u64,
     /// All members, including this device.
     pub devices: Vec<Device>,
@@ -176,6 +189,7 @@ impl Config {
             removed: vec![],
             told: String::new(),
             untold: vec![],
+            shares: vec![],
             perms: BTreeMap::new(),
             device,
             private,
@@ -239,7 +253,7 @@ impl Config {
     pub fn perm(&self, id: &str) -> Perm {
         // Unknown devices get nothing.
         let Some(d) = self.peers().find(|d| d.id == id) else {
-            return Perm { guest: true, clipboard: false, files: false };
+            return Perm { guest: true, clipboard: false, files: false, browse: false, readonly: true };
         };
         let mut p = self.choice(d);
         p.clipboard &= d.clip() && self.shares_clipboard();
@@ -254,7 +268,8 @@ impl Config {
     /// What was chosen here, apart from what the whole group knows.
     fn choice(&self, d: &Device) -> Perm {
         self.perms.get(&d.id).copied().filter(|p| p.guest == d.guest)
-            .unwrap_or(Perm { guest: d.guest, clipboard: !(d.guest && self.is_guest()), files: true })
+            .unwrap_or(Perm { guest: d.guest, clipboard: !(d.guest && self.is_guest()), files: true,
+                browse: false, readonly: d.guest })
     }
 
     /// Turns the clipboard of a device on or off for the whole group.
@@ -329,6 +344,8 @@ impl Config {
                 self.share_clipboard(id, on);
             }
             "files" => p.files = on,
+            "browse" => p.browse = on,
+            "readonly" => p.readonly = on,
             _ => return false,
         }
         self.perms.insert(id.into(), p);

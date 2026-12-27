@@ -235,6 +235,8 @@ pub struct Outgoing {
     pub size: u64,
     pub id: String,
     pub key: Key32,
+    /// A temporary file with parts of others.
+    pub bundle: bool,
 }
 
 impl Outgoing {
@@ -247,7 +249,7 @@ impl Outgoing {
         if meta.len() > MAX_FILE {
             bail!("{name} is larger than 200 MB");
         }
-        Ok(Outgoing { path, name, size: meta.len(), id: random_hex::<16>(), key: Key32::random() })
+        Ok(Outgoing { path, name, size: meta.len(), id: random_hex::<16>(), key: Key32::random(), bundle: false })
     }
 }
 

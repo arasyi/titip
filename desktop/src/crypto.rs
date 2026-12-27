@@ -25,7 +25,7 @@ pub enum Plain {
         name: String,
         size: u64,
         key: Key32,
-        /// The folder on the phone to save it in, instead of Downloads.
+        /// The folder of the receiver to save it in, instead of the usual one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
         /// Parts of files that were asked for together.
@@ -48,9 +48,9 @@ pub enum Plain {
     },
     /// Whether the file was fetched. If not, the sender uses the relay.
     Offered { file: String, ok: bool },
-    /// A question about the files of a phone. The page and the phone know what is in it.
+    /// A question about the files of a device. `browse` knows what is in it.
     Ask { req: String, ts: u64, ask: Value },
-    /// Without `done`, the phone is still working on it.
+    /// Without `done`, the device is still working on it.
     Answer { req: String, done: bool, #[serde(default)] answer: Value },
     /// Asks for a file, to be sent under this file id.
     /// With `items`, for a bundle of parts of files in the folder `path`.
@@ -71,7 +71,7 @@ pub enum Plain {
     Check {},
     Route {
         lan: bool,
-        /// Phones have files to browse.
+        /// It can be browsed, if it allows that. Only old versions cannot.
         #[serde(default)]
         phone: bool,
     },

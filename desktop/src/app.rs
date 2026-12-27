@@ -57,6 +57,8 @@ enum Do {
     InviteAs { guest: bool },
     Role { id: String, guest: bool },
     Allow { id: String, what: String, on: bool },
+    Share,
+    Unshare { path: PathBuf },
     CancelInvite,
     CopyCode,
     Remove { id: String },
@@ -68,7 +70,7 @@ enum Do {
     Fetch { on: String, files: Vec<Wanted> },
     Cancel { id: String },
     Upload { to: String, dir: String },
-    /// Files dropped on the window go to this phone folder.
+    /// Files dropped on the window go to this folder of another device.
     DropInto { at: Option<(String, String)> },
     Show { id: String },
     AutoSend { on: bool },
@@ -119,6 +121,7 @@ struct App {
     invite: Option<(String, Instant)>,
     invite_guest: bool,
     perms: HashMap<String, Perm>,
+    shares: Vec<PathBuf>,
     transfers: Vec<Transfer>,
     target: Option<String>,
     drop_into: Option<(String, String)>,
@@ -158,6 +161,7 @@ pub fn run() -> Result<()> {
         invite: None,
         invite_guest: false,
         perms: HashMap::new(),
+        shares: vec![],
         transfers: vec![],
         target: None,
         drop_into: None,
@@ -300,7 +304,8 @@ impl App {
                 self.status = (Status::On, "Connected".into());
                 self.notice = format!("Paired with {name}");
             }
-            Event::Devices { me, others } => {
+            Event::Devices { me, others, shares } => {
+                self.shares = shares;
                 if self.target.as_ref().is_some_and(|t| !others.iter().any(|(d, p)| d.id == *t && p.files)) {
                     self.target = None;
                 }
@@ -419,7 +424,11 @@ impl App {
                 self.command(Cmd::InviteAs(guest));
             }
             Do::Role { id, guest } => self.command(Cmd::Role { id, guest }),
+            // Without a folder there would be nothing to see.
+            Do::Allow { what, on: true, .. } if what == "browse" && self.shares.is_empty() && !self.pick_share() => {}
             Do::Allow { id, what, on } => self.command(Cmd::Allow { id, what, on }),
+            Do::Share => drop(self.pick_share()),
+            Do::Unshare { path } => self.command(Cmd::Unshare(path)),
             Do::CancelInvite => self.cancel_invite(),
             Do::Remove { id } => self.command(Cmd::Remove(id)),
             Do::SendClipboard => self.send_clipboard(),
@@ -429,7 +438,7 @@ impl App {
                 }
             }
             Do::Upload { to, dir } => {
-                if let Some(files) = rfd::FileDialog::new().set_title("Add Files to the Phone").pick_files() {
+                if let Some(files) = rfd::FileDialog::new().set_title("Add Files").pick_files() {
                     self.send_files(files, Some(to), Some(dir));
                 }
             }
@@ -487,6 +496,20 @@ impl App {
             }
         }
         self.show_status();
+    }
+
+    /// Lets the user choose a folder for others. Returns whether that worked.
+    fn pick_share(&mut self) -> bool {
+        let dialog = rfd::FileDialog::new().set_title("Share a Folder").set_directory(&self.settings.receive_dir);
+        let Some(f) = dialog.pick_folder() else { return false };
+        match crate::browse::can_share(&f) {
+            Ok(f) => self.command(Cmd::Share(f)),
+            Err(e) => {
+                self.notice = format!("This folder is not shared: {e:#}");
+                return false;
+            }
+        }
+        true
     }
 
     fn save_settings(&mut self) {
@@ -623,9 +646,11 @@ impl App {
                 json!({"id": d.id, "name": d.name, "route": route, "phone": self.phones.get(&d.id),
                     "guest": d.guest,
                     // Among my own devices, this is about the other one alone.
-                    "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files})
+                    "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files,
+                    "browse": self.perms[&d.id].browse, "readonly": self.perms[&d.id].readonly})
             }).collect::<Vec<_>>(),
             "server": self.server,
+            "shares": self.shares,
             "invite": invite,
             "transfers": transfers,
             "target": self.target,

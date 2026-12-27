@@ -1,6 +1,7 @@
 //! The relay connection: reconnects by itself, resends what was not accepted yet, and keeps
 //! the roster up to date.
 use crate::{
+    browse::{self, Shares},
     config::{Config, Device, Key32, Perm, random_hex},
     crypto::{self, Plain},
     files::{Gone, Http, Outgoing},
@@ -14,10 +15,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::{sync::Semaphore, sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel}, time::timeout};
+use tokio::{sync::{Semaphore, oneshot}, sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel}, time::timeout};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest},
@@ -43,6 +44,8 @@ const OFFER_STALL: Duration = Duration::from_secs(12);
 const CHECK_MS: u64 = 8000;
 const ADDRESS_TTL_S: u64 = 24 * 3600;
 const SEEN: usize = 1000;
+/// How old a change may be when it arrives.
+const CHANGE_MS: u64 = 120_000;
 const SILENT: &str = "The device does not answer. It may be offline, or need a newer Titip.";
 
 /// How files get to another device now.
@@ -62,13 +65,16 @@ pub enum Cmd {
     CancelInvite,
     Remove(String),
     Role { id: String, guest: bool },
-    /// What this device shares with another one: "clipboard" or "files".
+    /// What this device shares with another one: "clipboard", "files", "browse" or "readonly".
     Allow { id: String, what: String, on: bool },
     /// Stop once the relay has accepted everything.
     Finish,
-    /// Send a file to one device, or to all others. A phone can save it in the folder `dir`.
+    /// Let the devices that may browse this computer see a folder, or not any more.
+    Share(PathBuf),
+    Unshare(PathBuf),
+    /// Send a file to one device, or to all others. A device that can be browsed saves it in `dir`.
     SendFile { path: PathBuf, to: Option<String>, dir: Option<String> },
-    /// Ask a phone about its files. Answered with `Event::Answer`.
+    /// Ask a device about its files. Answered with `Event::Answer`.
     Ask { on: String, req: String, ask: Value },
     /// Get a file from another device.
     Fetch { on: String, path: String, size: u64, time: u64 },
@@ -84,6 +90,8 @@ pub enum Cmd {
     Leave,
     /// From a device on the local network.
     Message { from: String, id: String, text: String },
+    /// The same, for something that is answered at once.
+    Question { from: String, id: String, text: String, reply: oneshot::Sender<String> },
     /// Find out how each device is connected.
     Check,
     /// Use the local network when possible.
@@ -94,6 +102,9 @@ pub enum Cmd {
     Downloaded { message: String, done: bool },
     BundleProgress { file: String, bytes: u64 },
     Unpacked { file: String, got: Result<Vec<usize>, String> },
+    Worked { req: String, answer: Value },
+    /// A file that another device asked for can be sent, or not.
+    Serve { to: String, file: String, got: Result<Outgoing, String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,7 +148,7 @@ pub enum Event {
     /// Another device joined through this one, or this device was accepted by the group.
     Joined(String),
     /// All members, after any change.
-    Devices { me: Device, others: Vec<(Device, Perm)> },
+    Devices { me: Device, others: Vec<(Device, Perm)>, shares: Vec<PathBuf> },
     /// How files reach a device now. Only sent when it changes.
     Route { device: String, route: Route },
     /// A device can be browsed, or not.
@@ -163,6 +174,20 @@ struct Invite {
     used_by: Option<String>,
     /// For a device of somebody else.
     guest: bool,
+}
+
+/// A question that is being worked on.
+struct Working {
+    by: String,
+    /// Open while the device waits for the answer on the local network.
+    reply: Option<oneshot::Sender<String>>,
+}
+
+/// A file on its way to a device that asked for it.
+struct Serving {
+    by: String,
+    done: u64,
+    direct: Option<bool>,
 }
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
@@ -193,6 +218,13 @@ pub struct Client {
     /// The answer that is being handled came over the local network.
     near_answer: bool,
     offers: Arc<Semaphore>, // the phone takes two files at a time
+    shares: Arc<Shares>,
+    working: HashMap<String, Working>,
+    /// Changes that must not be made twice, with their answers.
+    changed: VecDeque<(String, Option<Value>)>,
+    serving: Arc<Mutex<HashMap<String, Serving>>>,
+    serves: Arc<Semaphore>,
+    pictures: Arc<Semaphore>,
     dir: PathBuf,
     cmds: Option<UnboundedReceiver<Cmd>>,
     own: WeakUnboundedSender<Cmd>,
@@ -206,6 +238,12 @@ impl Client {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (tx, rx) = unbounded_channel();
         let client = Client {
+            shares: Arc::new(Shares::new(&cfg.shares)),
+            working: HashMap::new(),
+            changed: VecDeque::new(),
+            serving: Arc::default(),
+            serves: Arc::new(Semaphore::new(3)),
+            pictures: Arc::new(Semaphore::new(4)),
             cfg,
             outbox: BTreeMap::new(),
             invite: None,
@@ -235,6 +273,7 @@ impl Client {
     /// Runs until `Cmd::Finish`, or until the sender from `new` is dropped.
     pub async fn run(mut self) {
         let mut cmds = self.cmds.take().expect("run is called once");
+        browse::clean();
         if self.cfg.create.is_none() && self.cfg.invite.is_none()
             && (!self.cfg.untold.is_empty() || self.cfg.told != self.cfg.roster()) {
             self.tell_changes();
@@ -336,7 +375,8 @@ impl Client {
         }
         let Some(me) = self.cfg.devices.iter().find(|d| d.id == self.cfg.device) else { return };
         (self.emit)(Event::Devices { me: me.clone(),
-            others: self.cfg.peers().map(|d| (d.clone(), self.cfg.perm(&d.id))).collect() });
+            others: self.cfg.peers().map(|d| (d.clone(), self.cfg.perm(&d.id))).collect(),
+            shares: self.cfg.shares.clone() });
     }
 
     fn save(&self) {
@@ -514,6 +554,106 @@ impl Client {
         });
     }
 
+    /// Where a device may save a file that is meant for a folder of this computer.
+    fn folder_for(&self, from: &str, dir: Option<&str>) -> Option<PathBuf> {
+        let p = self.cfg.perm(from);
+        dir.filter(|_| p.browse && !p.readonly).and_then(|d| self.shares.folder(d))
+    }
+
+    /// Why a device cannot see the files here, if so.
+    fn refusal(&self, from: &str) -> Option<String> {
+        let me = self.cfg.devices.iter().find(|d| d.id == self.cfg.device).map(|d| d.name.as_str()).unwrap_or_default();
+        if !self.cfg.perm(from).browse {
+            Some(format!("This device may not see the files on “{me}” yet. Open Titip there, and turn on \
+                “Browse this computer” in the settings of this device."))
+        } else if self.shares.is_empty() {
+            Some(format!("“{me}” shares no folders yet. Open Titip there, and add one under Shared folders."))
+        } else {
+            None
+        }
+    }
+
+    fn on_ask(&mut self, from: &str, req: String, ts: u64, ask: Value, reply: Option<oneshot::Sender<String>>) {
+        if let Some(why) = self.refusal(from) {
+            return self.give(from, req, json!({ "error": why }), reply);
+        }
+        if ask["what"] == "change" {
+            // It can arrive again, and deleting twice can hit a newer file.
+            if let Some((_, answer)) = self.changed.iter().find(|c| c.0 == req) {
+                if let Some(a) = answer.clone() {
+                    self.give(from, req, a, reply);
+                }
+                return;
+            }
+            if now_ms().abs_diff(ts) > CHANGE_MS {
+                let why = "Nothing was changed, because the clocks of the two devices differ.";
+                return self.give(from, req, json!({ "error": why }), reply);
+            }
+            self.changed.push_back((req.clone(), None));
+            if self.changed.len() > SEEN { self.changed.pop_front(); }
+        }
+        let Some(own) = self.own.upgrade() else { return };
+        self.working.insert(req.clone(), Working { by: from.into(), reply });
+        let (shares, readonly) = (self.shares.clone(), self.cfg.perm(from).readonly);
+        let turn = (ask["what"] == "pictures").then(|| self.pictures.clone());
+        tokio::spawn(async move {
+            let _turn = match turn { Some(t) => t.acquire_owned().await.ok(), None => None };
+            let answer = tokio::task::spawn_blocking(move || shares.answer(&ask, readonly)).await
+                .unwrap_or_else(|_| json!({ "error": "This did not work" }));
+            let _ = own.send(Cmd::Worked { req, answer });
+        });
+    }
+
+    /// Answers a question, directly if the device still waits for that.
+    fn give(&mut self, to: &str, req: String, answer: Value, reply: Option<oneshot::Sender<String>>) {
+        let p = Plain::Answer { req: req.clone(), done: true, answer };
+        if let Some(reply) = reply {
+            let id = random_hex::<16>();
+            let (body, keys) = crypto::seal_message(&self.cfg, &id, &p, Some(&[to.to_owned()]));
+            if reply.send(json!({ "id": id, "body": body, "key": keys.get(to) }).to_string()).is_ok() {
+                return;
+            }
+        }
+        self.queue_live(format!("answer-{req}"), to, &p);
+    }
+
+    fn on_fetch(&mut self, from: &str, file: String, path: String, items: Option<folder::Wanted>) {
+        // The id becomes part of a path and a URL.
+        if file.len() != 32 || !file.bytes().all(|b| b.is_ascii_hexdigit()) || self.serving.lock().unwrap().contains_key(&file) {
+            return;
+        }
+        if let Some(error) = self.refusal(from) {
+            return self.queue_live(format!("refused-{file}"), from, &Plain::Refused { file, error });
+        }
+        let Some(own) = self.own.upgrade() else { return };
+        self.serving.lock().unwrap().insert(file.clone(), Serving { by: from.into(), done: 0, direct: None });
+        let (shares, to) = (self.shares.clone(), from.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let got = match items {
+                Some(items) => shares.bundle(&path, &items, &file),
+                None => shares.file(&path, &file),
+            }.map_err(|e| e.to_string());
+            let _ = own.send(Cmd::Serve { to, file, got });
+        });
+    }
+
+    /// Says how far everything is that others wait for. What waits for its turn must not look lost.
+    fn tell_progress(&mut self) {
+        let mut news: BTreeMap<String, (BTreeMap<String, u64>, BTreeMap<String, bool>)> = BTreeMap::new();
+        for (file, s) in self.serving.lock().unwrap().iter() {
+            let n = news.entry(s.by.clone()).or_default();
+            n.0.insert(file.clone(), s.done);
+            if let Some(d) = s.direct { n.1.insert(file.clone(), d); }
+        }
+        for (by, (files, lan)) in news {
+            self.queue_live(format!("progress-{by}"), &by, &Plain::Progress { files, lan });
+        }
+        let working: Vec<_> = self.working.iter().map(|(r, w)| (r.clone(), w.by.clone())).collect();
+        for (req, by) in working {
+            self.queue_live(format!("working-{req}"), &by, &Plain::Answer { req, done: false, answer: Value::Null });
+        }
+    }
+
     /// Tells the relay and the others what has changed. Repeated after a restart until it is confirmed.
     fn tell_changes(&mut self) {
         self.save();
@@ -559,6 +699,12 @@ impl Client {
         self.queue_message(format!("roster-{}", self.cfg.device), ROSTER_TTL_S, &p, None);
     }
 
+    fn shares_changed(&mut self) {
+        self.shares = Arc::new(Shares::new(&self.cfg.shares));
+        self.save();
+        self.emit_devices();
+    }
+
     fn command(&mut self, c: Cmd) {
         match c {
             Cmd::Finish => self.finish = true,
@@ -577,6 +723,42 @@ impl Client {
                     Ok(_) => {}
                     Err(e) => eprintln!("ignored a message: {e:#}"),
                 }
+            }
+            Cmd::Question { from, id, text, reply } => {
+                let v: Value = serde_json::from_str(&text).unwrap_or_default();
+                let s = |k: &str| v[k].as_str().unwrap_or_default();
+                match crypto::open_message(&self.cfg, &id, &from, s("body"), s("key")) {
+                    Ok(Plain::Ask { req, ts, ask }) => self.on_ask(&from, req, ts, ask, Some(reply)),
+                    Ok(_) => {}
+                    Err(e) => eprintln!("ignored a question: {e:#}"),
+                }
+            }
+            Cmd::Worked { req, answer } => {
+                let Some(w) = self.working.remove(&req) else { return };
+                self.outbox.remove(&format!("working-{req}"));
+                if let Some(c) = self.changed.iter_mut().find(|c| c.0 == req) {
+                    c.1 = Some(answer.clone());
+                }
+                self.give(&w.by, req, answer, w.reply);
+            }
+            Cmd::Serve { to, file, got } => match got {
+                Ok(f) => self.deliver(Arc::new(f), vec![to], None, true),
+                Err(error) => {
+                    self.serving.lock().unwrap().remove(&file);
+                    self.queue_live(format!("refused-{file}"), &to, &Plain::Refused { file, error });
+                }
+            },
+            Cmd::Share(f) => {
+                match browse::can_share(&f) {
+                    Ok(f) if !self.cfg.shares.contains(&f) => self.cfg.shares.push(f),
+                    Ok(_) => return,
+                    Err(e) => return eprintln!("not shared: {e:#}"),
+                }
+                self.shares_changed();
+            }
+            Cmd::Unshare(f) => {
+                self.cfg.shares.retain(|x| *x != f);
+                self.shares_changed();
             }
             Cmd::Lan(on) => {
                 self.lan = None;
@@ -666,7 +848,7 @@ impl Client {
                 if let Some((f, to, dir)) = ok.filter(|x| !x.1.is_empty()) {
                     let slot = format!("file-{}", &f.id[..27]);
                     let p = Plain::File { file: f.id.clone(), name: f.name.clone(), size: f.size, key: f.key, dir,
-                        bundle: false, lan: false };
+                        bundle: f.bundle, lan: false };
                     self.queue_message(slot, FILE_TTL_S, &p, Some(&to));
                 }
             }
@@ -795,6 +977,7 @@ impl Client {
                     last_tick = now;
                     self.ask_to_join();
                     self.check_answers();
+                    self.tell_progress();
                     self.publish_addresses();
                 }
             }
@@ -829,17 +1012,32 @@ impl Client {
         if to.is_empty() {
             return (self.emit)(Event::Transfer(failed("no device exchanges files with this one".into())));
         }
-        let (f, http) = match Outgoing::new(path.clone()).and_then(|f| Ok((Arc::new(f), Http::new(&self.cfg)?))) {
-            Ok(x) => x,
-            Err(e) => return (self.emit)(Event::Transfer(failed(format!("{e:#}")))),
-        };
-        let Some(own) = self.own.upgrade() else { return };
-        let offer = self.lan.as_ref().map(|l| (l.offer(f.clone(), &to), self.offers.clone()));
-        let report = self.transfer(Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
+        match Outgoing::new(path.clone()) {
+            Ok(f) => self.deliver(Arc::new(f), to, dir, false),
+            Err(e) => (self.emit)(Event::Transfer(failed(format!("{e:#}")))),
+        }
+    }
+
+    /// Sends a file: `asked` if the other device has asked for it.
+    fn deliver(&mut self, f: Arc<Outgoing>, to: Vec<String>, dir: Option<String>, asked: bool) {
+        let (Some(own), Ok(http)) = (self.own.upgrade(), Http::new(&self.cfg)) else { return };
+        // Only a computer asks for bundles, and computers do not take offers.
+        let offer = self.lan.as_ref().filter(|_| !f.bundle)
+            .map(|l| (l.offer(f.clone(), &to), self.offers.clone()));
+        let show = (!f.bundle).then(|| self.transfer(Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
             size: f.size, done: 0, state: Progress::Active, path: Some(f.path.clone()),
-            note: String::new(), can_cancel: false, direct: None });
+            note: String::new(), can_cancel: false, direct: None }));
+        let (serving, id) = (self.serving.clone(), f.id.clone());
+        let report = move |r: Result<(u64, bool), Result<(Option<PathBuf>, bool), String>>| {
+            if let (Ok((done, direct)), Some(s)) = (&r, serving.lock().unwrap().get_mut(&id)) {
+                (s.done, s.direct) = (*done, Some(*direct));
+            }
+            if let Some(show) = &show { show(r) }
+        };
+        let (serving, turns) = (self.serving.clone(), asked.then(|| self.serves.clone()));
         self.active += 1;
         tokio::spawn(async move {
+            let _turn = match turns { Some(t) => t.acquire_owned().await.ok(), None => None };
             // First directly, then through the relay for those that did not take it.
             let mut to = to;
             if let Some((offer, turn)) = offer {
@@ -867,11 +1065,20 @@ impl Client {
                 http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok((n, false)))).await
             };
             report(Err(r.as_ref().map(|()| (Some(f.path.clone()), direct)).map_err(|e| format!("{e:#}"))));
+            if f.bundle {
+                let _ = std::fs::remove_file(&f.path);
+            }
+            if let (true, Err(e), Some(d)) = (asked, &r, to.first()) {
+                let _ = own.send(Cmd::Serve { to: d.clone(), file: f.id.clone(), got: Err(format!("{e:#}")) });
+            }
+            serving.lock().unwrap().remove(&f.id);
             let _ = own.send(Cmd::Uploaded { ok: r.is_ok().then_some((f, to, dir)) });
         });
     }
 
-    fn receive_file(&mut self, message: &str, file: String, name: String, size: u64, key: Key32, direct: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn receive_file(&mut self, message: &str, file: String, name: String, size: u64, key: Key32, direct: bool,
+        dir: Option<PathBuf>) {
         // The id becomes part of a path and a URL.
         if file.len() != 32 || !file.bytes().all(|b| b.is_ascii_hexdigit()) {
             return;
@@ -880,7 +1087,7 @@ impl Client {
         self.fetching.remove(&file);
         let report = self.transfer(Transfer { id: file.clone(), name: name.clone(), incoming: true,
             size, done: 0, state: Progress::Active, path: None, note: String::new(), can_cancel: false, direct: None });
-        let (dir, message) = (self.dir.clone(), message.to_owned());
+        let (dir, message) = (dir.unwrap_or_else(|| self.dir.clone()), message.to_owned());
         let relay = self.announced(direct);
         self.active += 1;
         tokio::spawn(async move {
@@ -967,14 +1174,18 @@ impl Client {
                 }
             }
             // What was asked for is always welcome.
-            Plain::File { file, lan, .. } if !self.cfg.perm(from).files && !self.fetching.contains_key(&file)
+            Plain::File { file, lan, dir, .. } if !self.cfg.perm(from).files && !self.fetching.contains_key(&file)
+                && self.folder_for(from, dir.as_deref()).is_none()
                 && !self.jobs.iter().any(|j| j.has(&file)) => {
                 if let Ok(http) = self.source(lan) {
                     tokio::spawn(async move { http.drop_file(&file).await });
                 }
             }
             Plain::File { file, size, key, bundle: true, lan, .. } => self.receive_bundle(from, file, size, key, lan),
-            Plain::File { file, name, size, key, lan, .. } => self.receive_file(id, file, name, size, key, lan),
+            Plain::File { file, name, size, key, lan, dir, .. } => {
+                let dir = self.folder_for(from, dir.as_deref());
+                self.receive_file(id, file, name, size, key, lan, dir);
+            }
             Plain::Offered { file, ok } => {
                 if let Some(l) = &self.lan {
                     l.answered(&file, from, ok);
@@ -986,7 +1197,7 @@ impl Client {
             }
             Plain::Lan { .. } => {}
             // This computer never connects to another device by itself.
-            Plain::Check {} => self.queue_live(format!("route-{from}"), from, &Plain::Route { lan: false, phone: false }),
+            Plain::Check {} => self.queue_live(format!("route-{from}"), from, &Plain::Route { lan: false, phone: true }),
             Plain::Route { lan, phone } => {
                 (self.emit)(Event::Phone { device: from.into(), phone });
                 self.set_route(from, if lan && self.lan.is_some() { Route::Lan } else { Route::Relay });
@@ -1073,15 +1284,8 @@ impl Client {
                     (self.emit)(Event::Transfer(t));
                 }
             }
-            // Only phones let others see their files.
-            Plain::Ask { req, .. } => {
-                let answer = json!({"error": "This device does not share its files."});
-                self.queue_live(format!("answer-{req}"), from, &Plain::Answer { req, done: true, answer });
-            }
-            Plain::Fetch { file, .. } => {
-                let error = "This device does not share its files.".into();
-                self.queue_live(format!("refused-{file}"), from, &Plain::Refused { file, error });
-            }
+            Plain::Ask { req, ts, ask } => self.on_ask(from, req, ts, ask, None),
+            Plain::Fetch { file, path, items } => self.on_fetch(from, file, path, items),
             Plain::Join { .. } => {}
         }
     }

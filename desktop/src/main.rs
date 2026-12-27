@@ -2,6 +2,7 @@
 mod app;
 #[cfg(target_os = "macos")]
 mod clipboard;
+mod browse;
 mod config;
 mod crypto;
 mod files;
@@ -32,16 +33,18 @@ Titip: clipboard sync between your own devices
   titip devices                  list the devices in the group
   titip remove <device id>       remove a device from the group
   titip send                     send stdin as a clipboard text
-  titip send-file <path> [<device id> [<phone folder>]]
+  titip send-file <path> [<device id> [<its folder>]]
                                  send a file
-  titip ls <device id> [folder]  list a folder of a phone that allows it
+  titip ls <device id> [folder]  list a folder of a device that allows it
   titip pair guest               the same for a device of somebody else
   titip role <device id> mine|guest
-  titip allow <device id> clipboard|files on|off
+  titip allow <device id> clipboard|files|browse|readonly on|off
+  titip share [<folder>]         share a folder with devices that may browse, or list them
+  titip unshare <folder>
   titip routes                   how each device is connected now
   titip ask <device id> <json>   anything else about its files; see PROTOCOL.md
   titip get <device id> <path> [folder]
-                                 get a file from a phone that allows it
+                                 get a file from a device that allows it
   titip get-folder <device id> <path> [folder]
   titip listen [folder]          print clipboard texts, and save files in the folder
   titip autostart on|off         start the app at login
@@ -93,10 +96,11 @@ fn main() -> Result<()> {
             let c = Config::load()?;
             for d in &c.devices {
                 let p = c.perm(&d.id);
-                println!("{}  {}{}{}{}{}", d.id, d.name, if d.id == c.device { " (this device)" } else { "" },
+                println!("{}  {}{}{}{}{}{}", d.id, d.name, if d.id == c.device { " (this device)" } else { "" },
                     if d.guest { " (guest)" } else { "" },
                     if d.id != c.device && !p.clipboard { ", no clipboard" } else { "" },
-                    if d.id != c.device && !p.files { ", no files" } else { "" });
+                    if d.id != c.device && !p.files { ", no files" } else { "" },
+                    match p { _ if !p.browse => "", _ if p.readonly => ", can look at my files", _ => ", can change my files" });
             }
             Ok(())
         }
@@ -126,13 +130,33 @@ fn main() -> Result<()> {
             let _lock = config::lock()?;
             let mut c = Config::load()?;
             if !c.allow(id, what, on == "on") {
-                bail!("use `titip allow <device id> clipboard|files on|off`");
+                bail!("use `titip allow <device id> clipboard|files|browse|readonly on|off`");
             }
-            if what == "files" || c.is_guest() {
+            if what != "clipboard" || c.is_guest() {
                 return c.save();
             }
             let cmd = Cmd::Allow { id: id.into(), what: what.into(), on: on == "on" };
             drive(Config::load()?, Some(cmd), 30, |e| matches!(e, Event::Idle).then_some(()))
+        }
+        ["share"] => {
+            for f in Config::load()?.shares {
+                println!("{}", f.display());
+            }
+            Ok(())
+        }
+        [what @ ("share" | "unshare"), folder] => {
+            let _lock = config::lock()?;
+            let mut c = Config::load()?;
+            if what == "unshare" {
+                let f = std::path::absolute(folder)?;
+                c.shares.retain(|x| *x != f && Some(x) != f.canonicalize().as_ref().ok());
+            } else {
+                let f = browse::can_share(folder.as_ref())?;
+                if !c.shares.contains(&f) {
+                    c.shares.push(f);
+                }
+            }
+            c.save()
         }
         ["send"] => {
             let _lock = config::lock()?;
@@ -273,7 +297,7 @@ fn stdin() -> Result<String> {
     Ok(s)
 }
 
-/// Asks a phone about its files.
+/// Asks a device about its files.
 fn ask(on: &str, ask: Value) -> Result<Value> {
     let _lock = config::lock()?;
     let req = config::random_hex::<16>();

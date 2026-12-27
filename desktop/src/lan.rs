@@ -25,6 +25,8 @@ const KEEP: Duration = Duration::from_secs(24 * 3600);
 const MAX_WAITING: usize = 64;
 const MAX_CONNECTIONS: usize = 64;
 const MAX_MESSAGE: usize = 1_000_000;
+/// After this, an answer goes through the relay.
+const ANSWER: Duration = Duration::from_secs(20);
 
 /// Proves that a request comes from a device in the group, without showing the key.
 pub fn token(pair: &Key32, method: &str, path: &str) -> String {
@@ -142,7 +144,7 @@ impl Lan {
         let mut s = self.state.lock().unwrap();
         s.room = cfg.room.clone();
         s.me = cfg.device.clone();
-        s.keys = cfg.peers().filter(|d| cfg.perm(&d.id).files).map(|d| (d.id.clone(), pair_key(&cfg.private, &d.public))).collect();
+        s.keys = cfg.peers().filter(|d| cfg.perm(&d.id).files || cfg.perm(&d.id).browse).map(|d| (d.id.clone(), pair_key(&cfg.private, &d.public))).collect();
         s.keys.insert(cfg.device.clone(), self.own);
     }
 
@@ -215,14 +217,23 @@ async fn handle(state: &Mutex<State>, r: Request<Incoming>) -> Result<(StatusCod
         // Shows the other device that this is really the one it knows.
         return Ok((StatusCode::OK, token(&key, "PONG", rest).into_bytes()));
     }
-    if id == "message" && method == Method::POST {
+    if (id == "message" || id == "ask") && method == Method::POST {
         let text = Limited::new(r.into_body(), MAX_MESSAGE).collect().await
             .map_err(|e| anyhow::anyhow!("{e}"))?.to_bytes();
         let news = state.lock().unwrap().news.as_ref().and_then(|n| n.upgrade());
         let Some(news) = news else { return no(StatusCode::NOT_FOUND) };
         let text = String::from_utf8(text.to_vec())?;
-        let _ = news.send(Cmd::Message { from: device, id: rest.to_owned(), text });
-        return no(StatusCode::OK);
+        if id == "message" {
+            let _ = news.send(Cmd::Message { from: device, id: rest.to_owned(), text });
+            return no(StatusCode::OK);
+        }
+        // Answers a question at once, instead of through the relay.
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let _ = news.send(Cmd::Question { from: device, id: rest.to_owned(), text, reply });
+        return match tokio::time::timeout(ANSWER, answer).await {
+            Ok(Ok(a)) => Ok((StatusCode::OK, a.into_bytes())),
+            _ => no(StatusCode::NOT_FOUND),
+        };
     }
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return no(StatusCode::BAD_REQUEST);

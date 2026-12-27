@@ -21,7 +21,7 @@ says() { local o; o=$(eval $2 2>&1); [[ $o == *$3* ]] && echo "ok    $1" || { ec
 says "nothing is shown before it is allowed" '$bin ls $phone' "may not see"
 says "and no file is sent" '$bin get $phone "Pictures/e2e/foto é 1.jpg" $TITIP_HOME/in' "may not see"
 shot 5-access-off
-tap "File access for .*"; expect "allowing asks first" 5 'has "see your files?"'; shot 5-ask
+device_settings; tap "File access for .*"; expect "allowing asks first" 5 'has "see your files?"'; shot 5-ask
 tap Allow; expect "and opens the system permission" 8 'has "all files" || has "All files"'; shot 5-system
 $adb shell appops set id.titip.app MANAGE_EXTERNAL_STORAGE allow
 $adb shell input keyevent BACK; sleep 1 # from the settings back to Titip

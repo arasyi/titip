@@ -35,6 +35,8 @@ data class UiState(
     val browsers: Set<String> = emptySet(),
     val filesAllowed: Boolean = false,
     val askLan: Boolean = false,
+    val isGuest: Boolean = false,
+    val perms: Map<String, Perm> = emptyMap(),
     val ways: Map<String, TitipApp.Way> = emptyMap(),
 )
 
@@ -62,6 +64,8 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(this@MainActivity, SendActivity::class.java))
                 override fun remove(d: Device) { app.relay?.remove(d.id) }
                 override fun allowBrowsing(d: Device, on: Boolean) = this@MainActivity.allowBrowsing(d, on)
+                override fun setGuest(d: Device, guest: Boolean) { app.relay?.setGuest(d.id, guest) }
+                override fun setPerm(d: Device, perm: Perm) { app.relay?.setPerm(d.id, perm) }
                 override fun allowLan() = this@MainActivity.allowLan()
                 override fun allowBackground() = this@MainActivity.allowBackground()
                 override fun addTile() = this@MainActivity.addTile()
@@ -89,7 +93,8 @@ class MainActivity : ComponentActivity() {
         state = if (group == null) UiState(null) else UiState(
             app.relay?.status ?: Status.CONNECTING,
             if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers,
-            app.browsers, Environment.isExternalStorageManager(), lanBlocked(),
+            app.allowedBrowsers, Environment.isExternalStorageManager(), lanBlocked(), group.isGuest,
+            group.peers.associate { it.id to group.perm(it.id) },
             if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap())
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&
@@ -138,7 +143,7 @@ class MainActivity : ComponentActivity() {
     private fun allowLan() = requestLan.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
 
     private fun allowBrowsing(d: Device, on: Boolean) {
-        app.browsers = if (on) app.browsers + d.id else app.browsers - d.id
+        app.allowBrowsing(d.id, on)
         if (on && !Environment.isExternalStorageManager()) startActivity(
             Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
     }

@@ -1,7 +1,7 @@
 //! The Mac app: menu bar item, window, and clipboard watcher.
 use crate::{
     clipboard::Clipboard,
-    config::{self, Config, Device},
+    config::{self, Config, Device, Perm},
     net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, Progress, Route, Transfer, now_ms},
     settings::{Settings, autostart},
 };
@@ -54,6 +54,9 @@ enum Do {
     Join { code: String, name: String },
     CancelSetup,
     Invite,
+    InviteAs { guest: bool },
+    Role { id: String, guest: bool },
+    Allow { id: String, what: String, on: bool },
     CancelInvite,
     CopyCode,
     Remove { id: String },
@@ -114,6 +117,8 @@ struct App {
     routes: HashMap<String, Route>,
     phones: HashMap<String, bool>,
     invite: Option<(String, Instant)>,
+    invite_guest: bool,
+    perms: HashMap<String, Perm>,
     transfers: Vec<Transfer>,
     target: Option<String>,
     drop_into: Option<(String, String)>,
@@ -151,6 +156,8 @@ pub fn run() -> Result<()> {
         routes: HashMap::new(),
         phones: HashMap::new(),
         invite: None,
+        invite_guest: false,
+        perms: HashMap::new(),
         transfers: vec![],
         target: None,
         drop_into: None,
@@ -194,7 +201,8 @@ pub fn run() -> Result<()> {
                 "pause" => app.set_auto_send(!app.settings.auto_send),
                 "add" => {
                     app.open(target);
-                    app.command(Cmd::Invite);
+                    app.invite_guest = false;
+                    app.command(Cmd::Invite(false));
                 }
                 _ => {}
             },
@@ -293,11 +301,12 @@ impl App {
                 self.notice = format!("Paired with {name}");
             }
             Event::Devices { me, others } => {
-                if self.target.as_ref().is_some_and(|t| others.iter().all(|d| d.id != *t)) {
+                if self.target.as_ref().is_some_and(|t| !others.iter().any(|(d, p)| d.id == *t && p.files)) {
                     self.target = None;
                 }
                 self.me = Some(me);
-                self.others = others;
+                self.perms = others.iter().map(|(d, p)| (d.id.clone(), *p)).collect();
+                self.others = others.into_iter().map(|(d, _)| d).collect();
             }
             Event::Route { device, route } => {
                 self.routes.insert(device, route);
@@ -401,7 +410,16 @@ impl App {
             Do::Create { .. } | Do::Join { .. } => {}
             Do::CancelSetup if !self.ready => self.setup_failed(String::new()),
             Do::CancelSetup => {}
-            Do::Invite => self.command(Cmd::Invite),
+            Do::Invite => {
+                self.invite_guest = false;
+                self.command(Cmd::Invite(false));
+            }
+            Do::InviteAs { guest } => {
+                self.invite_guest = guest;
+                self.command(Cmd::InviteAs(guest));
+            }
+            Do::Role { id, guest } => self.command(Cmd::Role { id, guest }),
+            Do::Allow { id, what, on } => self.command(Cmd::Allow { id, what, on }),
             Do::CancelInvite => self.cancel_invite(),
             Do::Remove { id } => self.command(Cmd::Remove(id)),
             Do::SendClipboard => self.send_clipboard(),
@@ -576,11 +594,11 @@ impl App {
     }
 
     fn state(&self) -> Value {
-        let device = |d: &Device| json!({ "id": d.id, "name": d.name });
+        let device = |d: &Device| json!({ "id": d.id, "name": d.name, "guest": d.guest });
         let invite = self.invite.as_ref().map(|(code, at)| {
             let svg = qrcode::QrCode::new(code).map(|q| q.render::<qrcode::render::svg::Color>()
                 .min_dimensions(240, 240).build()).unwrap_or_default();
-            json!({ "svg": svg, "left": INVITE_TTL_S.saturating_sub(at.elapsed().as_secs()) })
+            json!({ "svg": svg, "guest": self.invite_guest, "left": INVITE_TTL_S.saturating_sub(at.elapsed().as_secs()) })
         });
         let transfers: Vec<_> = self.transfers.iter().map(|t| json!({
             "id": t.id, "name": t.name, "incoming": t.incoming, "size": t.size, "done": t.done,
@@ -602,7 +620,8 @@ impl App {
                     Route::Relay => "relay",
                     Route::Offline => "offline",
                 });
-                json!({"id": d.id, "name": d.name, "route": route, "phone": self.phones.get(&d.id)})
+                json!({"id": d.id, "name": d.name, "route": route, "phone": self.phones.get(&d.id),
+                    "guest": d.guest, "clipboard": self.perms[&d.id].clipboard, "files": self.perms[&d.id].files})
             }).collect::<Vec<_>>(),
             "server": self.server,
             "invite": invite,

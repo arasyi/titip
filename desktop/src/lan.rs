@@ -142,7 +142,7 @@ impl Lan {
         let mut s = self.state.lock().unwrap();
         s.room = cfg.room.clone();
         s.me = cfg.device.clone();
-        s.keys = cfg.peers().map(|d| (d.id.clone(), pair_key(&cfg.private, &d.public))).collect();
+        s.keys = cfg.peers().filter(|d| cfg.perm(&d.id).files).map(|d| (d.id.clone(), pair_key(&cfg.private, &d.public))).collect();
         s.keys.insert(cfg.device.clone(), self.own);
     }
 

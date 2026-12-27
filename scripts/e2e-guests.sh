@@ -1,0 +1,46 @@
+#!/bin/zsh
+# What somebody else's device gets and may do. Only the CLI and a local relay. Usage: scripts/e2e-guests.sh [port]
+set -u
+root=${0:A:h:h}; bin=$root/desktop/target/debug/titip; port=${1:-8797}; tmp=$(mktemp -d); fail=0
+(cd $root/relay && exec npx wrangler dev --port $port --var RELAY_KEY:k --persist-to $tmp/state) >$tmp/relay.log 2>&1 & relay=$!
+killtree() { for c in $(pgrep -P $1); do killtree $c; done; kill $1 2>/dev/null; }
+trap 'killtree $relay; kill $(jobs -p) 2>/dev/null; rm -rf $tmp' EXIT
+for i in {1..60}; do curl -sf localhost:$port/health >/dev/null && break; sleep .5; (( i < 60 )) || { echo "the relay did not start"; exit 1; }; done
+as() { local h=$1; shift; TITIP_HOME=$tmp/$h $bin "$@"; }
+expect() { for i in {1..$(( $2 * 5 ))}; do eval $3 && { echo "ok    $1"; return; }; sleep .2; done; echo "FAIL  $1"; fail=1; }
+no() { local n=$1; shift; "$@" >/dev/null 2>$tmp/err; [[ $? -ne 0 && $(<$tmp/err) == *guest* ]] && echo "ok    $n" || { echo "FAIL  $n: $(<$tmp/err)"; fail=1; }; }
+join() { # inviting home, new home, how
+  : >$tmp/code; as $1 pair $=3 >$tmp/code 2>/dev/null & local p=$!
+  until [[ -s $tmp/code ]]; do sleep .1; done; as $2 join <$tmp/code >/dev/null && wait $p || { echo "FAIL  pairing $2"; exit 1; }; }
+id() { as $1 devices | awk '/this device/{print $1}'; }
+listen() { mkdir -p $tmp/in-$1; TITIP_HOME=$tmp/$1 $bin listen $tmp/in-$1 >>$tmp/$1.out 2>>$tmp/$1.log & eval pid_$1=$!; expect "$1 is connected" 10 "grep -q connected $tmp/$1.log"; }
+has() { grep -qx -- "$2" $tmp/$1.out; }
+
+echo k | as mac init http://127.0.0.1:$port >/dev/null; join mac laptop ""; join mac guest guest
+listen laptop; listen guest; sleep 1
+as laptop devices | grep -q "guest.*no clipboard" && echo "ok    all devices learn that it is a guest" || { echo "FAIL  roster"; as laptop devices; fail=1; }
+echo -n mine | as mac send
+expect "my own device gets the clipboard" 5 'has laptop mine'
+sleep 1; has guest mine && { echo "FAIL  the guest got it"; fail=1; } || echo "ok    the guest does not"
+echo hello > $tmp/a.txt; as mac send-file $tmp/a.txt 2>/dev/null
+expect "the guest gets files" 10 '[[ -f $tmp/in-guest/a.txt ]]'
+kill $pid_guest; wait $pid_guest 2>/dev/null
+echo theirs > $tmp/b.txt; as guest send-file $tmp/b.txt 2>/dev/null
+expect "and can send some" 10 '[[ -f $tmp/in-laptop/b.txt ]]'
+as guest allow $(id mac) clipboard on; as guest allow $(id laptop) clipboard on
+echo -n "guest text" | as guest send; sleep 2; has laptop "guest text" && { echo "FAIL  unwanted text"; fail=1; } || echo "ok    its texts are ignored"
+no "a guest cannot invite" as guest pair
+no "nor remove" as guest remove $(id mac)
+no "nor change whose device another one is" as guest role $(id laptop) guest
+
+kill $pid_laptop; wait $pid_laptop 2>/dev/null
+as laptop allow $(id guest) files off; : >$tmp/laptop.log; listen laptop
+echo again > $tmp/c.txt; as guest send-file $tmp/c.txt 2>/dev/null; sleep 3
+[[ -f $tmp/in-laptop/c.txt ]] && { echo "FAIL  unwanted file"; fail=1; } || echo "ok    a device can refuse its files"
+as mac allow $(id guest) clipboard on; : >$tmp/guest.log; listen guest
+echo -n shared | as mac send; expect "the clipboard can be allowed for it" 5 'has guest shared'
+as mac role $(id guest) mine; sleep 1
+echo -n family | as mac send; expect "it can become one of my devices" 5 'has guest family'
+kill $pid_guest; wait $pid_guest 2>/dev/null
+join guest fourth "" && echo "ok    which can invite"
+exit $fail

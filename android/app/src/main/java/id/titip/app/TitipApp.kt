@@ -31,6 +31,27 @@ class TitipApp : Application() {
         get() = prefs.getStringSet("browsers", null).orEmpty().toSet()
         set(v) { prefs.edit().putStringSet("browsers", v).apply(); changed() }
 
+    /** Allowing it ends when the device turns out to belong to somebody else. */
+    private fun mayBrowse(device: String) =
+        device in browsers && prefs.getStringSet("guests", null).orEmpty().contains(device) == isGuest(device)
+
+    private fun isGuest(device: String) = group?.peers?.any { it.id == device && it.guest } == true
+
+    fun allowBrowsing(device: String, on: Boolean) {
+        val guests = prefs.getStringSet("guests", null).orEmpty()
+        prefs.edit().putStringSet("guests", if (isGuest(device)) guests + device else guests - device).apply()
+        browsers = if (on) browsers + device else browsers - device
+    }
+
+    val allowedBrowsers get() = browsers.filter(::mayBrowse).toSet()
+
+    /** A device that manages this phone's files can always add some. */
+    private fun accepts(from: String, m: JSONObject) =
+        group?.perm(from)?.files == true || (m.has("dir") && mayBrowse(from))
+
+    /** The devices that files can be sent to. */
+    val fileTargets get() = group?.takeIf { it.invite == null }?.let { g -> g.peers.filter { g.perm(it.id).files } }.orEmpty()
+
     /** How files get to another device now. */
     enum class Way(val text: String) { LAN("Local network"), RELAY("Cloudflare"), OFFLINE("Not connected") }
 
@@ -121,14 +142,15 @@ class TitipApp : Application() {
         if (relay == null) {
             val save = { prefs.edit().putString("group", g.json()).apply() }
             val f = Files(this, g, ::transferChanged).also { files = it }
-            val b = Browse(this, f, { it in browsers }, { to, m ->
+            val b = Browse(this, f, ::mayBrowse, { to, m ->
                 if (m.getString("kind") == "answer" && m.optBoolean("done")) {
                     relay?.tellNear(to, m) { id, sealed, other -> f.sendNear(to, id, sealed, other) }
                 } else relay?.tell(to, m)
             }, { m, ids -> relay?.sendFile(m, ids) })
                 .also { browse = it }
             relay = Relay(g, prefs.getString("last-seen", null), save, ::connectionChanged, ::receive, { from, m, again ->
-                f.receive(m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), again)
+                if (!accepts(from, m)) f.discard(m.getString("file"))
+                else f.receive(m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), again)
             }, { from, m ->
                 when (m.getString("kind")) {
                     "lan" -> m.getJSONArray("urls").let { a -> f.setAddresses(from, List(a.length()) { a.getString(it) }) }
@@ -137,7 +159,7 @@ class TitipApp : Application() {
                         relay?.tell(from, JSONObject().put("kind", "route").put("lan", near).put("phone", true))
                     }
                     "route" -> f.checkNear(from) { near -> setWay(from, if (near) Way.LAN else Way.RELAY) }
-                    "offer" -> f.receiveDirectly(from, m, b.folder(from, m.optString("dir").takeIf { m.has("dir") })) { ok ->
+                    "offer" -> if (accepts(from, m)) f.receiveDirectly(from, m, b.folder(from, m.optString("dir").takeIf { m.has("dir") })) { ok ->
                         relay?.tell(from, JSONObject().put("kind", "offered").put("file", m.getString("file")).put("ok", ok))
                     }
                     else -> b.receive(from, m)
@@ -172,10 +194,10 @@ class TitipApp : Application() {
     fun sendFiles(uris: List<Uri>, to: String?, opened: () -> Unit = {}) {
         start()
         val f = files
-        val targets = group?.takeIf { it.invite == null }?.peers.orEmpty().map { it.id }
+        val targets = fileTargets.map { it.id }
             .filter { to == null || it == to }
         if (f == null || targets.isEmpty() || uris.isEmpty()) {
-            toast(if (uris.isEmpty()) "Nothing to send" else "Pair Titip with your computer first")
+            toast(if (uris.isEmpty()) "Nothing to send" else "No device to send to")
             return opened()
         }
         var left = uris.size
@@ -187,6 +209,7 @@ class TitipApp : Application() {
         if (text.toByteArray().size > MAX_TEXT_BYTES) return toast("Too large to send")
         start()
         val r = relay ?: return toast("Pair Titip with your computer first")
+        if (group?.let { g -> g.peers.any { g.perm(it.id).clipboard } } != true) return toast("No device shares the clipboard with this phone")
         val slow = Runnable { toast("Offline: will send when connected") }
         main.postDelayed(slow, 4000)
         r.send(text) { ok ->

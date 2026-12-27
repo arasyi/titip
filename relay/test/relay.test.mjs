@@ -150,6 +150,27 @@ test("a removed device is cut off and its stored messages are gone", async () =>
   await quiet(await connect(room, c));
 });
 
+test("a guest cannot invite, approve or remove others, nor replace what they stored", async () => {
+  const { room, a, b } = await pair(), g = await add(room, a);
+  assert.equal(await a.ask({ t: "approve", device: g.device, guest: true }), "ack");
+  for (const f of [{ t: "invite", hash: sha("x"), ttl: 9 }, { t: "approve", device: g.device },
+    { t: "remove", device: b.device }]) assert.equal(await g.ask(f), "guest");
+  const store = (c, slot, body) => c.ask({ t: "msg", slot, ttl: 60, body, keys: { [b.device]: "k" } });
+  b.ws.close();
+  await store(a, "clip", "mine");
+  await store(a, "roster-1", "roster");
+  assert.equal(await store(g, "clip", "theirs"), "ack");
+  assert.equal(await store(g, "roster-1", "evil"), "slot_taken");
+  const b2 = await connect(room, b);
+  assert.deepEqual([await b2.next(), await b2.next(), await b2.next()].map((m) => m.body), ["mine", "roster", "theirs"]);
+  // It can become a full member again, or leave.
+  assert.equal(await a.ask({ t: "approve", device: g.device, guest: false }), "ack");
+  assert.equal(await g.ask({ t: "invite", hash: sha("x"), ttl: 9 }), "ack");
+  await a.ask({ t: "approve", device: g.device, guest: true });
+  await g.ask({ t: "remove", device: g.device }).catch(() => {});
+  assert.equal(await g.closed, 4001);
+});
+
 test("a reconnect replaces the old connection; both kinds of ping are answered", async () => {
   const room = hex(16), a = await connect(room, { key: KEY }), a2 = await connect(room, a);
   assert.equal(await a.closed, 4000);

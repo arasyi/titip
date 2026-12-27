@@ -27,12 +27,8 @@ for k in 1 2; do
   enter "$(cat $TITIP_HOME/code)"; wait $p || { echo "FAIL  pairing $k"; exit 1; }
   ids+=($($bin devices | awk "/Phone$k/{print \$1}"))
   sleep 2 # until the list of devices has arrived
-  expect "phone $k is listed" 10 'has "File access"'
-  $adb shell input swipe 500 1800 500 600; sleep 1
-  local_switch=$(ui | tr '>' '\n' | grep -c 'File access for'); (( local_switch )) || $adb shell input swipe 500 1800 500 600
-  # Phone 2 lists phone 1, too; the computer comes first in the group.
-  b=($(ui | tr '>' '\n' | grep 'File access for' | head -1 | grep -oE '\[[0-9]+,[0-9]+\]' | tr -d '[]' | tr ',\n' '  '))
-  $adb shell input tap $(( (b[1]+b[3])/2 )) $(( (b[2]+b[4])/2 )); sleep 1; tap Allow; $adb shell input swipe 500 600 500 2000
+  expect "phone $k is listed" 10 'has "Settings for"'
+  allow_files
 done
 [[ $#ids -eq 2 && $ids[1] != $ids[2] ]] || { echo "FAIL  ids $ids"; exit 1; }
 

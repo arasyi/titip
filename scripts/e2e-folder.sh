@@ -19,7 +19,7 @@ $adb shell pm grant id.titip.app android.permission.POST_NOTIFICATIONS
 $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 2
 enter "$(cat $TITIP_HOME/code)"; wait $p || { echo "FAIL  pairing"; exit 1; }
 phone=$($bin devices | awk '!/this device/{print $1}')
-tap "File access for .*"; tap Allow; expect "file access is on" 5 'has "Can browse this phone"'
+allow_files
 check() { [[ -z $(eval $2 2>&1) ]] && echo "ok    $1" || { echo "FAIL  $1: $(eval $2 2>&1 | head -5)"; fail=1; }; }
 
 s=$SECONDS; $bin get-folder $phone Pictures/f $TITIP_HOME/in 2>$TITIP_HOME/how || fail=1; echo "      $((SECONDS-s)) s for 2103 files"

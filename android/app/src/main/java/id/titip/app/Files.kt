@@ -222,6 +222,11 @@ class Files(
         try { call(route, "DELETE", id) } catch (e: Exception) { Log.i("Titip", "cannot delete a file: $e") }
     }
 
+    /** Lets the relay forget a file that this phone does not want. */
+    fun discard(id: String) {
+        if (id.matches(Regex("[0-9a-f]{32}"))) run { delete(relay, id) }
+    }
+
     /** Runs a few requests at once and returns their results in order. */
     private fun <T> together(jobs: List<() -> T>): List<T> {
         val running = jobs.map { parts.submit(Callable { it() }) }

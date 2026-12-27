@@ -40,6 +40,8 @@ interface Actions {
     fun sendFile(d: Device)
     fun open(t: Transfer)
     fun allowBrowsing(d: Device, on: Boolean)
+    fun setGuest(d: Device, guest: Boolean)
+    fun setPerm(d: Device, perm: Perm)
     fun allowLan()
     fun allowBackground()
     fun addTile()
@@ -115,6 +117,7 @@ private fun Welcome(actions: Actions) {
 @Composable
 private fun Home(state: UiState, status: Status, actions: Actions) {
     var removing by remember { mutableStateOf<Device?>(null) }
+    var managing by remember { mutableStateOf<String?>(null) }
     var sharing by remember { mutableStateOf<Device?>(null) }
     var unpairing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
@@ -146,14 +149,15 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             }
             if (!status.failed && state.devices.isNotEmpty()) Section("Your devices") {
                 state.devices.forEach { d ->
-                    Item(R.drawable.ic_computer, d.name, state.ways[d.id]?.text) {
-                        IconButton({ actions.sendFile(d) }) {
+                    val about = listOfNotNull(state.ways[d.id]?.text, "Someone else's".takeIf { d.guest })
+                    Item(R.drawable.ic_computer, d.name, about.joinToString(", ").ifEmpty { null }) {
+                        if (state.perms[d.id]?.files == true) IconButton({ actions.sendFile(d) }) {
                             Icon(painterResource(R.drawable.ic_file), "Send a file to ${d.name}",
                                 Modifier.size(22.dp), MaterialTheme.colorScheme.primary)
                         }
-                        IconButton({ removing = d }) {
-                            Icon(painterResource(R.drawable.ic_close), "Remove ${d.name}",
-                                Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+                        IconButton({ managing = d.id }) {
+                            Icon(painterResource(R.drawable.ic_tune), "Settings for ${d.name}",
+                                Modifier.size(22.dp), MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -172,21 +176,6 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                     FilledTonalButton(actions::addTile) { Text("Add") }
                 }
             }
-            if (!status.failed && state.devices.isNotEmpty()) Section("File access") {
-                state.devices.forEach { d ->
-                    val chosen = d.id in state.browsers
-                    val detail = when {
-                        !chosen -> "Cannot see this phone's files"
-                        state.filesAllowed -> "Can browse this phone's files"
-                        else -> "Needs the All files access permission"
-                    }
-                    Item(R.drawable.ic_folder, d.name, detail) {
-                        Switch(chosen && state.filesAllowed,
-                            { if (it) sharing = d else actions.allowBrowsing(d, false) },
-                            Modifier.semantics { contentDescription = "File access for ${d.name}" })
-                    }
-                }
-            }
             if (state.transfers.isNotEmpty()) Section("Recent files") {
                 state.transfers.forEach { t ->
                     val detail = when {
@@ -203,9 +192,12 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             Spacer(Modifier.height(24.dp))
         }
     }
+    state.devices.find { it.id == managing }?.let { d ->
+        DeviceSheet(d, state, actions, { sharing = d }, { removing = d }) { managing = null }
+    }
     removing?.let { d ->
         Confirm("Remove “${d.name}”?", "It stops syncing at once. To use it again, pair it again.",
-            "Remove", { removing = null }) { actions.remove(d) }
+            "Remove", { removing = null }) { managing = null; actions.remove(d) }
     }
     sharing?.let { d ->
         Confirm("Let “${d.name}” see your files?", "It can open, add, change and delete files in this phone's storage at any time, " +
@@ -215,6 +207,49 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
     if (unpairing) Confirm("Unpair this phone?", "It stops syncing until you pair it again.",
         "Unpair", { unpairing = false }, actions::unpair)
 }
+
+/** What this phone shares with a device. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -> Unit, remove: () -> Unit, close: () -> Unit) {
+    val perm = state.perms[d.id] ?: return
+    ModalBottomSheet(close, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+            Text(d.name, Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
+            if (!state.isGuest) Section("Whose device is it?") {
+                Item(R.drawable.ic_computer, "Someone else's device", if (d.guest) "Cannot add or remove devices"
+                    else "Yours. It can add and remove devices.") {
+                    Toggle(d.guest, "Someone else's device") { actions.setGuest(d, it) }
+                }
+            }
+            Section("What this phone shares with it") {
+                Item(R.drawable.ic_sync, "Clipboard", "Texts you send go to it, and its texts arrive here") {
+                    Toggle(perm.clipboard, "Clipboard") { actions.setPerm(d, perm.copy(clipboard = it)) }
+                }
+                Item(R.drawable.ic_file, "Files", "You can send files to each other") {
+                    Toggle(perm.files, "Files") { actions.setPerm(d, perm.copy(files = it)) }
+                }
+                val chosen = d.id in state.browsers
+                Item(R.drawable.ic_folder, "File access", when {
+                    !chosen -> "Cannot see this phone's files"
+                    state.filesAllowed -> "Can browse this phone's files"
+                    else -> "Needs the All files access permission"
+                }) {
+                    Toggle(chosen && state.filesAllowed, "File access for ${d.name}") {
+                        if (it) share() else actions.allowBrowsing(d, false)
+                    }
+                }
+            }
+            if (!state.isGuest) TextButton(remove, Modifier.padding(top = 16.dp)) {
+                Text("Remove ${d.name}", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Toggle(on: Boolean, label: String, set: (Boolean) -> Unit) =
+    Switch(on, set, Modifier.semantics { contentDescription = label })
 
 private fun via(t: Transfer) = when (t.direct) {
     null -> ""

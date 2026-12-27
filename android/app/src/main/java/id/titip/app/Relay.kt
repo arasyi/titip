@@ -124,19 +124,42 @@ class Relay(
 
     /** Only the newest unsent text is kept, as on the relay. */
     fun send(text: String, onSent: (Boolean) -> Unit) {
+        val to = group.peers.map { it.id }.filter { group.perm(it).clipboard }
         sendMessage("clip", CLIP_TTL_S, JSONObject().put("kind", "clip")
-            .put("ts", System.currentTimeMillis()).put("text", text), onSent)
+            .put("ts", System.currentTimeMillis()).put("text", text), onSent, to)
         check() // reconnects if the connection is down or dead
     }
 
     fun remove(id: String) {
+        if (group.isGuest) return
         group.devices = group.devices.filter { it.id != id }
         group.version++
         save()
         outbox.remove("clip") // was also encrypted for the removed device
         queue("remove-$id", JSONObject().put("t", "remove").put("device", id))
-        sendMessage("roster-${group.device}", ROSTER_TTL_S, JSONObject().put("kind", "roster")
-            .put("v", group.version).put("devices", group.devicesJson()))
+        sendRoster()
+        onChange()
+    }
+
+    private fun sendRoster() = sendMessage("roster-${group.device}", ROSTER_TTL_S, JSONObject().put("kind", "roster")
+        .put("v", group.version).put("devices", group.devicesJson()))
+
+    /** Changes whether a device belongs to somebody else. */
+    fun setGuest(id: String, guest: Boolean) {
+        if (group.isGuest || group.peers.none { it.id == id && it.guest != guest }) return
+        group.devices = group.devices.map { if (it.id == id) it.copy(guest = guest) else it }
+        group.version++
+        save()
+        outbox.remove("clip") // may be encrypted for it
+        queue("approve-$id", JSONObject().put("t", "approve").put("device", id).put("guest", guest))
+        sendRoster()
+        onChange()
+    }
+
+    fun setPerm(id: String, perm: Perm) {
+        group.perms = group.perms + (id to perm)
+        save()
+        outbox.remove("clip")
         onChange()
     }
 
@@ -247,11 +270,11 @@ class Relay(
                     when (p.getString("kind")) {
                         "clip" -> {
                             val age = System.currentTimeMillis() - p.getLong("ts")
-                            if (age <= CLIP_TTL_S * 1000) onClip(id, p.getString("text"))
+                            if (group.perm(m.getString("from")).clipboard && age <= CLIP_TTL_S * 1000) onClip(id, p.getString("text"))
                         }
                         "ask", "fetch", "lan", "offer", "check", "route" -> onAsk(m.getString("from"), p)
                         "file" -> onFile(m.getString("from"), p) { seen.remove(id) }
-                        "roster" -> adopt(p)
+                        "roster" -> adopt(m.getString("from"), p)
                     }
                 }
             }
@@ -260,8 +283,18 @@ class Relay(
         }
     }
 
-    private fun adopt(p: JSONObject) {
+    private fun adopt(from: String, p: JSONObject) {
         val devices = Group.parseDevices(p.getJSONArray("devices"))
+        if (group.peers.any { it.id == from && it.guest }) {
+            // A guest only speaks for itself: it can leave, or change its name.
+            val new = devices.find { it.id == from }
+            group.devices = group.devices.mapNotNull {
+                if (it.id != from) it
+                else new?.let { n -> it.copy(name = n.name.filter { c -> !c.isISOControl() }.take(40).trim()) }
+            }
+            save()
+            return onChange()
+        }
         // A roster without this device means it was removed; the relay reports that.
         if (p.getLong("v") <= group.version || devices.none { it.id == group.device }) return
         group.version = p.getLong("v")

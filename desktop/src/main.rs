@@ -35,6 +35,9 @@ Titip: clipboard sync between your own devices
   titip send-file <path> [<device id> [<phone folder>]]
                                  send a file
   titip ls <device id> [folder]  list a folder of a phone that allows it
+  titip pair guest               the same for a device of somebody else
+  titip role <device id> mine|guest
+  titip allow <device id> clipboard|files on|off
   titip routes                   how each device is connected now
   titip ask <device id> <json>   anything else about its files; see PROTOCOL.md
   titip get <device id> <path> [folder]
@@ -65,9 +68,13 @@ fn main() -> Result<()> {
             println!("Joined.");
             Ok(())
         }
-        ["pair"] => {
+        ["pair", ref guest @ ..] if matches!(guest, [] | ["guest"]) => {
             let _lock = config::lock()?;
-            let name = drive(Config::load()?, Some(Cmd::Invite), net::INVITE_TTL_S, |e| match e {
+            let cfg = Config::load()?;
+            if cfg.is_guest() {
+                bail!("this device is a guest, so it cannot add others");
+            }
+            let name = drive(cfg, Some(Cmd::Invite(!guest.is_empty())), net::INVITE_TTL_S, |e| match e {
                 Event::Invite(uri) => {
                     if let Ok(qr) = qrcode::QrCode::new(uri) {
                         eprintln!("{}", qr.render::<qrcode::render::unicode::Dense1x2>().build());
@@ -85,17 +92,43 @@ fn main() -> Result<()> {
         ["devices"] => {
             let c = Config::load()?;
             for d in &c.devices {
-                println!("{}  {}{}", d.id, d.name, if d.id == c.device { " (this device)" } else { "" });
+                let p = c.perm(&d.id);
+                println!("{}  {}{}{}{}{}", d.id, d.name, if d.id == c.device { " (this device)" } else { "" },
+                    if d.guest { " (guest)" } else { "" },
+                    if d.id != c.device && !p.clipboard { ", no clipboard" } else { "" },
+                    if d.id != c.device && !p.files { ", no files" } else { "" });
             }
             Ok(())
         }
         ["remove", id] => {
             let _lock = config::lock()?;
             let c = Config::load()?;
+            if c.is_guest() {
+                bail!("this device is a guest, so it cannot remove others");
+            }
             if !c.peers().any(|d| d.id == id) {
                 bail!("no other device has the id {id}; see `titip devices`");
             }
             drive(c, Some(Cmd::Remove(id.into())), 30, |e| matches!(e, Event::Idle).then_some(()))
+        }
+        ["role", id, role @ ("mine" | "guest")] => {
+            let _lock = config::lock()?;
+            let (c, guest) = (Config::load()?, role == "guest");
+            if c.is_guest() {
+                bail!("this device is a guest, so it cannot change others");
+            }
+            if !c.peers().any(|d| d.id == id && d.guest != guest) {
+                bail!("nothing to change; see `titip devices`");
+            }
+            drive(c, Some(Cmd::Role { id: id.into(), guest }), 30, |e| matches!(e, Event::Idle).then_some(()))
+        }
+        ["allow", id, what, on @ ("on" | "off")] => {
+            let _lock = config::lock()?;
+            let mut c = Config::load()?;
+            if !c.allow(id, what, on == "on") {
+                bail!("use `titip allow <device id> clipboard|files on|off`");
+            }
+            c.save()
         }
         ["send"] => {
             let _lock = config::lock()?;
@@ -103,8 +136,8 @@ fn main() -> Result<()> {
             if text.is_empty() || text.len() > MAX_TEXT {
                 bail!("the text must have 1 to {MAX_TEXT} bytes");
             }
-            if c.peers().next().is_none() {
-                bail!("there is no other device in the group");
+            if !c.peers().any(|d| c.perm(&d.id).clipboard) {
+                bail!("no other device shares the clipboard with this one");
             }
             drive(c, Some(Cmd::Clip(text)), 30, |e| matches!(e, Event::Sent).then_some(()))
         }

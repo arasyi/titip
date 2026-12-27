@@ -39,7 +39,8 @@ section { flex:1; min-height:0; display:flex; flex-direction:column; } .head { p
 .card { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
 .row { display:flex; align-items:center; gap:12px; padding:11px 14px; min-height:54px; } .row + .row { border-top:1px solid var(--line); }
 .row .grow { flex:1; min-width:0; } .row .grow > * { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.row .name { font-weight:550; } .row .sub { font-size:12px; color:var(--dim); } .route::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; background:#9aa3a3; } .route.lan::before { background:#22a06b; } .route.relay::before { background:#f38020; }
+.row .name { font-weight:550; } .row .sub { font-size:12px; color:var(--dim); } .perms select { width:auto; flex:none; } .perms { border-top:1px solid var(--line); padding:4px 14px 8px 62px; background:var(--bg); } .perms .row { padding:8px 0; min-height:46px; }
+.route::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:6px; background:#9aa3a3; } .route.lan::before { background:#22a06b; } .route.relay::before { background:#f38020; }
 #route { align-self:center; font-size:12px; color:var(--dim); white-space:nowrap; margin-right:4px; }
 .row .sub.bad { color:var(--bad); white-space:normal; }
 .badge { width:34px; height:34px; border-radius:9px; display:grid; place-items:center; background:var(--soft); color:var(--accent); flex:none; }
@@ -96,6 +97,7 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
 <body>
 <svg hidden>
   <symbol id="sync" viewBox="0 0 24 24"><path d="M5.5 8.4h13m-3-3 3 3-3 3M18.5 15.6h-13m3-3-3 3 3 3"/></symbol>
+  <symbol id="tune" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/></symbol>
   <symbol id="devices" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="10" rx="1.5"/><path d="M2 19h11"/><rect x="16" y="9" width="6" height="11" rx="1.5" fill="var(--bg)"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5"/></symbol>
   <symbol id="reload-i" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-4.9M19 4v4h-4"/></symbol>
@@ -154,13 +156,15 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
       <div class="scroll">
       <div class="card" id="invite" hidden style="margin-bottom:16px"><div class="qr"><div class="code" role="img" aria-label="Pairing code"></div><div>
         <b>Add a device</b><ol><li>Open Titip on the new device.</li><li>Scan this code, or paste it.</li></ol>
+        <p style="margin:10px 0 6px"><select id="as" aria-label="Whose device is it?"><option value="mine">My device</option><option value="guest">Someone else's device</option></select></p>
+        <p class="dim" id="asInfo"></p>
         <p class="dim">Works once. Valid for <span id="left"></span>.</p>
         <p style="margin-top:12px"><button data-do="copyCode">Copy Code</button> <button class="quiet" data-do="cancelInvite">Cancel</button></p></div></div></div>
       <div class="card" id="list"></div>
       <h2>Clipboard</h2>
       <div class="card"><div class="row"><div class="grow"><div class="name">Send what I copy automatically</div><div class="sub">Passwords marked as private are never sent</div></div>
         <input type="checkbox" class="switch" data-set="autoSend" aria-label="Send what I copy automatically"></div>
-        <div class="row"><div class="grow"><div class="name">Send the clipboard now</div></div><button data-do="sendClipboard" data-needs-peer>Send</button></div></div>
+        <div class="row"><div class="grow"><div class="name">Send the clipboard now</div></div><button data-do="sendClipboard" data-needs-peer="clipboard">Send</button></div></div>
       </div>
     </section>
     <section id="browse-tab" hidden>
@@ -178,7 +182,7 @@ progress::-webkit-progress-bar { background:var(--line); } progress::-webkit-pro
       <div class="head"><div><h1>Files</h1><p class="dim">Up to 200 MB each. Devices that are offline get them within 24 hours.</p></div></div>
       <div class="scroll">
       <div class="drop" id="drop"><p><b>Drop files here</b></p><div class="to"><span class="dim">Send to</span><select id="target" aria-label="Send to"></select>
-        <button class="main" id="pick" data-needs-peer>Choose Files…</button></div></div>
+        <button class="main" id="pick" data-needs-peer="files">Choose Files…</button></div></div>
       <h2>Recent</h2><div class="card" id="transfers"></div>
       </div>
     </section>
@@ -226,7 +230,7 @@ const ROUTES = { lan: ["Local network", "Files, folder lists and previews come d
   offline: ["Not connected", "This device does not answer now. Files you send wait for it for up to 24 hours."] };
 const route = (d, c = "sub") => ROUTES[d?.route] ? el("div", { className: `${c} route ${d.route}`, textContent: ROUTES[d.route][0], title: ROUTES[d.route][1] }) : null;
 const via = (f) => f.direct == null ? "" : f.direct ? " over the local network" : " through Cloudflare";
-let checkedFor = "";
+let checkedFor = "", opened = null;
 /** Keeps the routes current while somebody can see them. */
 function check(always) {
   const now = document.hidden || !s.ready || s.status.kind !== "on" ? "" : s.others.map((d) => d.id).join();
@@ -235,6 +239,21 @@ function check(always) {
 }
 setInterval(() => check(true), 15000);
 document.addEventListener("visibilitychange", () => check(true));
+
+const INFO = { mine: "Shares the clipboard, and can add and remove devices.",
+  guest: "Does not get what you copy, and cannot add or remove devices. You can still send files to each other." };
+const whose = (value, onchange) => { const x = el("select", { onchange: () => onchange(x.value === "guest") }, new Option("My device", "mine"), new Option("Someone else's device", "guest")); x.value = value; x.ariaLabel = "Whose device is it?"; return x; };
+const option = (name, sub, end) => el("div", { className: "row" }, el("div", { className: "grow" }, text(name, "name"), text(sub)), end);
+/** What this computer shares with a device. */
+function perms(d) {
+  const toggle = (what, label) => { const x = el("input", { type: "checkbox", className: "switch", checked: d[what], onchange: () => send("allow", { id: d.id, what, on: x.checked }) }); x.ariaLabel = label; return x; };
+  return el("div", { className: "perms" },
+    s.me?.guest ? null : option("Whose device is it?", INFO[d.guest ? "guest" : "mine"], whose(d.guest ? "guest" : "mine", (guest) => send("role", { id: d.id, guest }))),
+    option("Share the clipboard", "What you copy on this computer goes to it, and the other way around", toggle("clipboard", "Share the clipboard")),
+    option("Exchange files", "Files can be sent from this computer to it, and the other way around", toggle("files", "Exchange files")),
+    s.me?.guest ? null : option("Remove this device", "It stops syncing at once, with all your devices", el("span", { style: "display:flex;gap:8px" }, ...confirmed(d.id, "Remove", "Remove", () => { opened = null; send("remove", { id: d.id }); }))));
+}
+const about = (d) => { const r = route(d); if (!d.guest) return r; if (!r) return text("Someone else's device"); r.textContent += ", someone else's device"; return r; };
 
 /** A button that asks once more before it acts. */
 function confirmed(key, label, question, act) {
@@ -261,21 +280,23 @@ function draw() {
     $(`#${b.dataset.tab}-tab`).hidden = b.dataset.tab !== tab;
   }
   $("#state").className = "state " + s.status.kind; $("#state").lastChild.textContent = s.status.text;
-  for (const b of all("[data-needs-peer]")) b.disabled = !s.others.length;
+  for (const b of all("[data-needs-peer]")) b.disabled = !s.others.some((d) => d[b.dataset.needsPeer]);
 
   check();
-  $("#add").hidden = !!s.invite; $("#invite").hidden = !s.invite;
+  $("#add").hidden = !!s.invite || !!s.me?.guest; $("#invite").hidden = !s.invite;
+  $("#as").value = s.invite?.guest ? "guest" : "mine"; $("#asInfo").textContent = INFO[$("#as").value];
   if (s.invite) { $("#invite .code").innerHTML = s.invite.svg; tick(); } else $("#invite .code").textContent = "";
   $("#list").replaceChildren(
-    s.me ? row("devices", s.me.name, text("This computer")) : "",
-    ...s.others.map((d) => row("devices", d.name, route(d),
-      asking === d.id ? null : el("button", { textContent: "Send File…", onclick: () => send("pickFiles", { to: d.id }) }),
-      asking === d.id || d.phone === false ? null : el("button", { textContent: "Browse", onclick: () => { tab = "browse"; draw(); go(d.id, ""); } }),
-      ...confirmed(d.id, "Remove", "Remove", () => send("remove", { id: d.id })))),
+    s.me ? row("devices", s.me.name, text(s.me.guest ? "This computer, a guest in this group" : "This computer")) : "",
+    ...s.others.flatMap((d) => [row("devices", d.name, about(d),
+      !d.files ? null : el("button", { textContent: "Send File…", onclick: () => send("pickFiles", { to: d.id }) }),
+      d.phone === false ? null : el("button", { textContent: "Browse", onclick: () => { tab = "browse"; draw(); go(d.id, ""); } }),
+      Object.assign(el("button", { className: "icon", title: "Permissions", onclick: () => { opened = opened === d.id ? null : d.id; asking = null; draw(); } }, pic("tune")), { ariaLabel: `Permissions of ${d.name}`, ariaExpanded: String(opened === d.id) })),
+      opened === d.id ? perms(d) : ""]),
     s.others.length || s.invite ? "" : el("div", { className: "row dim", textContent: "No other device yet. Add your phone to start syncing." }));
 
   const t = $("#target");
-  t.replaceChildren(el("option", { value: "", textContent: "All devices" }), ...s.others.map((d) => el("option", { value: d.id, textContent: d.name + (ROUTES[d.route] ? ` (${ROUTES[d.route][0]})` : "") })));
+  t.replaceChildren(el("option", { value: "", textContent: "All devices" }), ...s.others.filter((d) => d.files).map((d) => el("option", { value: d.id, textContent: d.name + (ROUTES[d.route] ? ` (${ROUTES[d.route][0]})` : "") })));
   t.value = s.target ?? "";
   $("#transfers").replaceChildren(...s.transfers.map((f) => row(f.incoming ? "down" : "up", f.name,
     f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the phone${via(f)}, ${size(f.done)} of ${size(f.size)}` : "Waiting for the phone"), el("progress", { max: f.size || 1, value: f.done }))
@@ -601,6 +622,7 @@ function tick() {
 setInterval(() => s.invite && tick(), 1000);
 for (const b of all("[data-tab]")) b.onclick = () => { tab = b.dataset.tab; asking = null; draw(); };
 for (const b of all("[data-step]")) b.onclick = () => { step = b.dataset.step; s.notice = ""; draw(); $(`#${step} :is(textarea,input)`)?.focus(); };
+$("#as").onchange = () => send("inviteAs", { guest: $("#as").value === "guest" });
 for (const b of all("[data-do]")) b.onclick = () => send(b.dataset.do);
 for (const c of all("[data-set]")) c.onchange = () => send(c.dataset.set, { on: c.checked });
 for (const f of all("form")) f.onsubmit = (e) => { e.preventDefault(); send(f.id, Object.fromEntries(new FormData(f))); };

@@ -3,6 +3,7 @@ package id.titip.app
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -121,5 +122,21 @@ class ProtocolTest {
         now += 8L * 24 * 3600 * 1000
         s.purge(); assertEquals(0L, s.trashSize())
         root.deleteRecursively()
+    }
+
+    @Test
+    fun guestsGetLessByDefault() {
+        val key = ByteArray(32) { 1 }
+        val g = Group("https://x", "r", "me", "t", key, null, 1,
+            listOf(Device("me", "Me", key), Device("a", "A", key), Device("b", "B", key, true)))
+        assertTrue(g.perm("a").clipboard && g.perm("a").files)
+        assertTrue(!g.perm("b").clipboard && g.perm("b").files)
+        assertTrue(!g.perm("unknown").clipboard && !g.perm("unknown").files)
+        g.perms = mapOf("a" to g.perm("a").copy(files = false), "b" to g.perm("b").copy(clipboard = true))
+        val same = Group.parse(g.json())
+        assertTrue(same.devices[2].guest && same.perm("b").clipboard && !same.perm("a").files)
+        // A choice ends when the device changes hands.
+        same.devices = same.devices.map { it.copy(guest = it.id == "a") }
+        assertTrue(!same.perm("a").clipboard && same.perm("a").files && same.perm("b").clipboard)
     }
 }

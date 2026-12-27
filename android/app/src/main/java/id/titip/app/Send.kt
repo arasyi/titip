@@ -44,7 +44,7 @@ class ShareActivity : Activity() {
             app.send(text?.toString())
             return finish()
         }
-        val peers = app.group?.peers.orEmpty()
+        val peers = app.fileTargets
         if (peers.size < 2) return sendTo(uris, null)
         val night = resources.configuration.isNightModeActive
         AlertDialog.Builder(this, if (night) android.R.style.Theme_DeviceDefault_Dialog_Alert
@@ -57,7 +57,7 @@ class ShareActivity : Activity() {
     }
 
     private fun sendTo(uris: List<Uri>, to: String?) {
-        val peers = app.group?.peers.orEmpty()
+        val peers = app.fileTargets
         val name = (peers.find { it.id == to } ?: peers.singleOrNull())?.name ?: "all devices"
         val what = if (uris.size == 1) "file" else "${uris.size} files"
         if (peers.isNotEmpty()) app.toast("Sending $what to $name…")

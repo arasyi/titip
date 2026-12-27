@@ -20,7 +20,7 @@ until [[ -s $TITIP_HOME/code ]]; do sleep .2; done
 $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 2
 enter "$(cat $TITIP_HOME/code)"; wait $p || { echo "FAIL  pairing"; exit 1; }
 phone=$($bin devices | awk '!/this device/{print $1}')
-tap "File access for .*"; tap Allow; expect "file access is on" 5 'has "Can browse this phone"'
+allow_files
 sum() { shasum -a 256 | cut -c1-64; }
 
 # $1: name, $2...: the transfer. Blocked once it has begun, so that it stops halfway.

@@ -24,3 +24,8 @@ enter() { # a busy emulator sometimes loses characters
   for i in 1 2 3; do
     tap "Enter pairing code"; $adb shell "input text '$1'"; tap Pair; sleep 1; has "Enter pairing code" || return 0
   done; }
+
+device_settings() { tap "Settings for .*"; sleep 1; }
+allow_files() { # for the first device, which is the computer
+  device_settings; tap "File access for .*"; tap Allow; expect "file access is on" 8 'has "Can browse this phone"'
+  $adb shell input keyevent BACK; sleep 1; }

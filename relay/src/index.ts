@@ -51,7 +51,11 @@ export class Room extends DurableObject<RelayEnv> {
     super(ctx, env);
     // Answered without waking the room, so checking a connection costs nothing.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
-    if (this.exists()) this.createFileTables(); // rooms made before files existed
+    if (this.exists()) {
+      this.createFileTables(); // rooms made before files existed
+      if (!this.sql.exec("PRAGMA table_info(devices)").toArray().some((c) => c.name === "guest"))
+        this.sql.exec("ALTER TABLE devices ADD COLUMN guest INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   private createFileTables(): void {
@@ -70,7 +74,8 @@ export class Room extends DurableObject<RelayEnv> {
 
   private create(): void {
     this.sql.exec(`
-      CREATE TABLE devices (id TEXT PRIMARY KEY, token TEXT NOT NULL, approved INTEGER NOT NULL);
+      CREATE TABLE devices (id TEXT PRIMARY KEY, token TEXT NOT NULL, approved INTEGER NOT NULL,
+        guest INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE invite (hash TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE slots (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, slot TEXT UNIQUE NOT NULL, id TEXT NOT NULL,
@@ -79,8 +84,8 @@ export class Room extends DurableObject<RelayEnv> {
     this.createFileTables();
   }
 
-  private device(id: string): { token: string; approved: number } | undefined {
-    return this.sql.exec("SELECT token, approved FROM devices WHERE id = ?", id).toArray()[0] as any;
+  private device(id: string): { token: string; approved: number; guest: number } | undefined {
+    return this.sql.exec("SELECT token, approved, guest FROM devices WHERE id = ?", id).toArray()[0] as any;
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -102,7 +107,7 @@ export class Room extends DurableObject<RelayEnv> {
     if (!this.exists()) {
       if (!req.headers.has("X-Relay-Key")) return denied();
       this.create();
-      this.sql.exec("INSERT INTO devices VALUES (?, ?, 1)", id, hash);
+      this.sql.exec("INSERT INTO devices (id, token, approved) VALUES (?, ?, 1)", id, hash);
     }
     const known = this.device(id);
     if (known) {
@@ -113,7 +118,7 @@ export class Room extends DurableObject<RelayEnv> {
       const n = this.sql.exec("SELECT count(*) AS n FROM devices").one().n as number;
       if (!ok || n >= MAX_DEVICES) return denied();
       this.sql.exec("DELETE FROM invite");
-      this.sql.exec("INSERT INTO devices VALUES (?, ?, 0)", id, hash);
+      this.sql.exec("INSERT INTO devices (id, token, approved) VALUES (?, ?, 0)", id, hash);
     }
 
     for (const old of this.ctx.getWebSockets(id)) old.close(4000, "replaced");
@@ -216,15 +221,17 @@ export class Room extends DurableObject<RelayEnv> {
     if (!me) return ws.close(4001, "removed");
 
     const code = typeof f?.id === "string" && /^[0-9a-f]{32}$/.test(f.id)
-      ? await this.handle(f, from, !!me.approved) : "bad_id";
+      ? await this.handle(f, from, !!me.approved, !!me.guest) : "bad_id";
     try { // a device that removed itself is already disconnected
       ws.send(JSON.stringify(code ? { t: "err", id: f?.id, code } : { t: "ack", id: f.id }));
     } catch { }
   }
 
   /** Returns an error code, or nothing on success. */
-  private async handle(f: any, from: string, approved: boolean): Promise<string | undefined> {
+  private async handle(f: any, from: string, approved: boolean, guest: boolean): Promise<string | undefined> {
     if (!approved && (f.t !== "msg" || f.slot !== undefined)) return "not_approved";
+    // Somebody else's device takes part, but does not decide who else does.
+    if (guest && f.t !== "msg" && !(f.t === "remove" && f.device === from)) return "guest";
     const now = Date.now();
     const ttl = Math.min(Math.max(Number(f.ttl) || 0, 1), MAX_TTL) * 1000;
     switch (f.t) {
@@ -236,6 +243,11 @@ export class Room extends DurableObject<RelayEnv> {
           return "bad_keys";
         if (f.slot !== undefined) {
           if (typeof f.slot !== "string" || !/^[a-z0-9_-]{1,32}$/.test(f.slot)) return "bad_slot";
+          if (guest) {
+            if (f.slot === "clip") f.slot += "-" + from; // all other devices share one
+            else if (this.sql.exec("SELECT 1 FROM slots WHERE slot = ? AND sender != ?", f.slot, from).toArray().length)
+              return "slot_taken";
+          }
           this.sql.exec("DELETE FROM slots WHERE expires <= ? OR slot = ?", now, f.slot);
           if ((this.sql.exec("SELECT count(*) AS n FROM slots").one().n as number) >= MAX_SLOTS)
             return "too_many_slots";
@@ -260,7 +272,9 @@ export class Room extends DurableObject<RelayEnv> {
         this.sql.exec("INSERT INTO invite VALUES (?, ?)", f.hash, now + ttl);
         return;
       case "approve":
-        this.sql.exec("UPDATE devices SET approved = 1 WHERE id = ?", String(f.device));
+        // Also changes later whether it is a guest.
+        this.sql.exec("UPDATE devices SET approved = 1, guest = ? WHERE id = ?", f.guest ? 1 : 0, String(f.device));
+        if (f.guest) this.sql.exec("DELETE FROM slots WHERE slot = ?", "roster-" + String(f.device));
         return;
       case "remove":
         if (typeof f.device !== "string" || !DEVICE.test(f.device)) return "bad_device";

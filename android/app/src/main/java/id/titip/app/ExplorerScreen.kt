@@ -3,7 +3,6 @@ package id.titip.app
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -19,7 +18,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -54,15 +52,10 @@ private sealed interface Question {
     data object EmptyTrash : Question
 }
 
-@Composable
-private fun Symbol(@DrawableRes id: Int, label: String?, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) =
-    Icon(painterResource(id), label, modifier.size(24.dp), tint)
-
 /** The files of another device. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExplorerScreen(x: Explorer, name: String, way: TitipApp.Way?, close: () -> Unit, addFiles: () -> Unit) {
-    val context = LocalContext.current
     var question by remember { mutableStateOf<Question?>(null) }
     val messages = remember { SnackbarHostState() }
     BackHandler { if (!x.up()) close() }
@@ -73,7 +66,7 @@ fun ExplorerScreen(x: Explorer, name: String, way: TitipApp.Way?, close: () -> U
         if (x.note === n) x.note = null
         if (r == SnackbarResult.ActionPerformed) n.undo?.invoke()
     }
-    MaterialTheme(if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)) {
+    TitipTheme {
         Scaffold(
             topBar = {
                 when {
@@ -96,11 +89,9 @@ fun ExplorerScreen(x: Explorer, name: String, way: TitipApp.Way?, close: () -> U
                 }
                 val inside = PaddingValues(start = 8.dp, end = 8.dp, bottom = inner.calculateBottomPadding() + 88.dp)
                 when {
-                    x.error != null -> Empty(x.error!!) { Button({ x.load(0) }) { Text("Try again") } }
-                    x.entries.isEmpty() && !x.busy -> Empty(when {
-                        x.find.isNullOrEmpty() -> "This folder is empty"
-                        else -> "Nothing here has “${x.find}” in its name"
-                    })
+                    x.error != null -> Blank(R.drawable.ic_warning, "These files cannot be shown", x.error, true, Modifier.fillMaxHeight()) { Button({ x.load(0) }) { Text("Try again") } }
+                    x.entries.isEmpty() && !x.busy -> if (x.find.isNullOrEmpty()) Blank(R.drawable.ic_folder, "This folder is empty", modifier = Modifier.fillMaxHeight())
+                        else Blank(R.drawable.ic_search, "Nothing found", "Nothing here has “${x.find}” in its name", modifier = Modifier.fillMaxHeight())
                     else -> Entries(x, inside) { question = Question.Open(it) }
                 }
             }
@@ -110,14 +101,6 @@ fun ExplorerScreen(x: Explorer, name: String, way: TitipApp.Way?, close: () -> U
     }
 }
 
-@Composable
-private fun Empty(text: String, more: @Composable () -> Unit = {}) = Column(
-    Modifier.fillMaxSize().padding(32.dp), Arrangement.Center, Alignment.CenterHorizontally) {
-    Text(text, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Spacer(Modifier.height(16.dp))
-    more()
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FolderBar(x: Explorer, name: String, way: TitipApp.Way?, close: () -> Unit, ask: (Question) -> Unit) {
@@ -125,12 +108,9 @@ private fun FolderBar(x: Explorer, name: String, way: TitipApp.Way?, close: () -
     val context = LocalContext.current
     TopAppBar(
         title = {
-            Column {
-                Text(x.path.substringAfterLast('/').ifEmpty { name }, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleLarge)
-                val below = if (x.path.isEmpty()) way?.text else "$name / ${x.path.substringBeforeLast('/', "")}".trimEnd(' ', '/')
-                if (below != null) Text(below, maxLines = 1, overflow = TextOverflow.StartEllipsis,
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Heading(x.path.substringAfterLast('/').ifEmpty { name }) {
+                if (x.path.isEmpty()) Route(way)
+                else Text("$name / ${x.path.substringBeforeLast('/', "")}".trimEnd(' ', '/'), maxLines = 1, overflow = TextOverflow.StartEllipsis)
             }
         },
         navigationIcon = { IconButton({ if (!x.up()) close() }) { Symbol(R.drawable.ic_back, "Back") } },
@@ -243,7 +223,7 @@ private fun Entries(x: Explorer, inside: PaddingValues, askToOpen: (Entry) -> Un
     } else LazyColumn(Modifier.fillMaxSize(), x.list, inside) {
         itemsIndexed(x.entries, { _, e -> e.name }) { i, e ->
             if (i > x.entries.size - 60) LaunchedEffect(x.entries.size) { x.more() }
-            Line(x, e) { tap(e) }
+            FileLine(x, e) { tap(e) }
         }
     }
 }
@@ -267,7 +247,7 @@ private fun about(e: Entry): String {
 }
 
 @Composable
-private fun Line(x: Explorer, e: Entry, tap: () -> Unit) = Row(
+private fun FileLine(x: Explorer, e: Entry, tap: () -> Unit) = Row(
     Modifier.fillMaxWidth().choosable(x, e, tap).padding(horizontal = 12.dp, vertical = 8.dp),
     verticalAlignment = Alignment.CenterVertically) {
     Picture(x, e, Modifier.size(44.dp), 24.dp)
@@ -341,10 +321,10 @@ private fun Ask(x: Explorer, q: Question, device: String, close: () -> Unit) {
         is Question.Rename -> Name("New name", q.e.base, if (q.e.dir) q.e.base.length else q.e.base.lastIndexOf('.'), "Rename", close) { x.rename(q.e, it) }
         Question.NewFolder -> Name("New folder", "New folder", 10, "Create", close) { x.makeFolder(it) }
         is Question.Delete -> Confirm("Delete ${if (q.some.size == 1) "“${q.some[0].base}”" else count(q.some.size)}?",
-            "$device keeps what is deleted in a trash folder for a week.", "Delete", close) { x.delete(q.some) }
+            "$device keeps what is deleted in a trash folder for a week.", "Delete", close, true) { x.delete(q.some) }
         is Question.Open -> Confirm("Download “${q.e.base}”?",
             "It has ${Formatter.formatShortFileSize(context, q.e.size)}, and opens when it is here.", "Download", close) { x.download(listOf(q.e), true) }
-        Question.EmptyTrash -> Confirm("Empty the trash?", "This deletes what is in it for good.", "Empty trash", close) { x.emptyTrash() }
+        Question.EmptyTrash -> Confirm("Empty the trash?", "This deletes what is in it for good.", "Empty trash", close, true) { x.emptyTrash() }
     }
 }
 

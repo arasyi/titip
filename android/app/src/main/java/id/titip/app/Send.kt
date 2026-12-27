@@ -1,8 +1,6 @@
 package id.titip.app
 
 import android.annotation.SuppressLint
-import android.app.Activity
-import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.ClipboardManager
 import android.content.Intent
@@ -11,19 +9,39 @@ import android.os.Build
 import android.os.Bundle
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 
 /** Asks which device gets something. The last choice, if there is one, is for no device in particular. */
-private fun Activity.choose(title: String, peers: List<Device>, all: String?, chosen: (String?) -> Unit) {
-    val night = resources.configuration.isNightModeActive
-    AlertDialog.Builder(this, if (night) android.R.style.Theme_DeviceDefault_Dialog_Alert
-            else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-        .setTitle(title)
-        .setItems((peers.map { it.name } + listOfNotNull(all)).toTypedArray()) { _, i -> chosen(peers.getOrNull(i)?.id) }
-        .setOnCancelListener { finish() }.show()
+@OptIn(ExperimentalMaterial3Api::class)
+private fun ComponentActivity.choose(title: String, peers: List<Device>, all: String?, chosen: (String?) -> Unit) {
+    enableEdgeToEdge()
+    setContent { TitipTheme {
+        ModalBottomSheet({ finish() }, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+                Text(title, Modifier.padding(start = 16.dp, bottom = 16.dp), style = MaterialTheme.typography.titleLarge)
+                val app = application as TitipApp
+                Section(null) {
+                    for (d in peers) Line(Modifier.clickable { chosen(d.id) },
+                        { Badge(if (d.id in app.computers) R.drawable.ic_computer else R.drawable.ic_phone) }, d.name)
+                    if (all != null) Line(Modifier.clickable { chosen(null) }, { Badge(R.drawable.ic_devices) }, all)
+                }
+            }
+        }
+    } }
 }
 
 /** Invisible. Reads the clipboard once it has focus, sends it, and closes. */
-class SendActivity : Activity() {
+class SendActivity : ComponentActivity() {
     private var done = false
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -45,7 +63,7 @@ class SendActivity : Activity() {
 }
 
 /** Target of the share sheet and of the text selection menu. */
-class ShareActivity : Activity() {
+class ShareActivity : ComponentActivity() {
     private val app get() = application as TitipApp
 
     override fun onCreate(savedInstanceState: Bundle?) {

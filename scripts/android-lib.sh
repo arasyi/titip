@@ -30,6 +30,7 @@ enter() { # a busy emulator sometimes loses characters
     tap Pair; sleep 1; has "Enter pairing code" || return 0
   done; }
 
+own_clipboard() { tap "Settings"; sleep 1; tap "This phone's clipboard"; }
 device_settings() { tap "Settings for .*"; sleep 1; }
 allow_files() { # for the first device, which is the computer
   device_settings; tap "File access for .*"; tap Allow; expect "file access is on" 8 'has "Can browse this phone"'

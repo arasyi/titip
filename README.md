@@ -65,8 +65,8 @@ The Mac listens on a random port, for paired devices only. A firewall must let T
 
 Each device decides who may browse it, in the settings of the other device:
 
-- On a phone, turn on *File access*, and allow *All files access* in the settings page that opens. This shows the whole shared storage.
-- On a Mac, turn on *Browse this computer*, and choose folders to share. Only these can be seen, without hidden files. A folder that holds the settings of your apps, such as your home folder, cannot be shared.
+- On a phone, turn on *Browse files*, and allow *All files access* in the settings page that opens. This shows the whole shared storage.
+- On a Mac, turn on *Browse files*, and choose folders to share. Only these can be seen, without hidden files. A folder that holds the settings of your apps, such as your home folder, cannot be shared.
 
 *Read-only* lets the other device look and download, but not add, change or delete anything.
 
@@ -81,7 +81,7 @@ What you delete stays in a trash folder on that device for a week. *Undo* brings
 
 ## Control slides and music
 
-On the Mac, turn on *Control this computer* in the settings of the phone. It is off by default.
+On the Mac, turn on *Control slides and music* in the settings of the phone. It is off by default.
 macOS then asks you to turn on Titip under *Privacy & Security > Accessibility*, because it presses keys for you.
 On the phone, tap *Control* under the Mac:
 

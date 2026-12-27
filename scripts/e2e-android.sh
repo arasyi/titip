@@ -77,7 +77,7 @@ expect "pair again returns to the start" 5 'has "Scan pairing code"'
 $bin pair > $TITIP_HOME/code 2>/dev/null & p=$!; sleep 2; until [[ -s $TITIP_HOME/code ]]; do sleep .2; done
 enter "$(cat $TITIP_HOME/code)"; wait $p
 $bin listen >/dev/null 2>&1 & l=$!; sleep 2
-tap "More options"; tap "Unpair this phone"; tap "Unpair"
+tap "Settings"; tap "Unpair this phone"; tap "Unpair"
 expect "unpairing on the phone removes it here too" 8 '[[ $($bin devices | wc -l) -eq 1 ]]'
 kill $l
 $adb logcat -d -b crash | grep -A15 id.titip.app && fail=1

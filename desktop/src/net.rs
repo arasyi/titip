@@ -569,7 +569,7 @@ impl Client {
         let me = self.cfg.devices.iter().find(|d| d.id == self.cfg.device).map(|d| d.name.as_str()).unwrap_or_default();
         if !self.cfg.perm(from).browse {
             Some(format!("This device may not see the files on “{me}” yet. Open Titip there, and turn on \
-                “Browse this computer” in the settings of this device."))
+                “Browse files” in the settings of this device."))
         } else if self.shares.is_empty() {
             Some(format!("“{me}” shares no folders yet. Open Titip there, and add one under Shared folders."))
         } else {
@@ -617,7 +617,7 @@ impl Client {
         if !self.cfg.perm(from).control {
             let me = self.cfg.devices.iter().find(|d| d.id == self.cfg.device).map(|d| d.name.as_str()).unwrap_or_default();
             return json!({ "error": format!("This device may not control “{me}” yet. Open Titip there, and turn on \
-                “Control this computer” in the settings of this device.") });
+                “Control slides and music” in the settings of this device.") });
         }
         if let Some(a) = self.changed.iter().find(|c| c.0 == req).and_then(|c| c.1.clone()) {
             return a;

@@ -213,8 +213,8 @@ class Browse(
     }
 
     private fun refusal(from: String) = when {
-        !allowed(from) -> "This device may not see the phone's files yet. Open Titip on the phone, and turn on File access in the settings of this device."
-        !Environment.isExternalStorageManager() -> "Titip needs the All files access permission. Open Titip on the phone and turn on File access again."
+        !allowed(from) -> "This device may not see the phone's files yet. Open Titip on the phone, and turn on Browse files in the settings of this device."
+        !Environment.isExternalStorageManager() -> "Titip needs the All files access permission. Open Titip on the phone and turn on Browse files again."
         else -> null
     }
 

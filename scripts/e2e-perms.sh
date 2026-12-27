@@ -14,7 +14,7 @@ expect "the phone is a guest" 5 '$bin devices | grep -q "(guest), no clipboard"'
 back() { $adb shell input keyevent BACK; sleep 1; }
 hasnt() { local u=$(ui); [[ $u == *"$1"* && $u != *"$2"* ]]; }
 expect "a device is listed" 10 'has "Settings for"'
-device_settings; expect "a guest cannot manage devices" 5 'hasnt "What is shared" "Remove " && hasnt "What is shared" "Whose device"'; shot 6-guest
+device_settings; expect "a guest cannot manage devices" 5 'hasnt "Shared with it" "Remove " && hasnt "Shared with it" "Whose device"'; shot 6-guest
 back
 file() { echo $1 > $TITIP_HOME/perm-$1.txt; $bin send-file $TITIP_HOME/perm-$1.txt 2>/dev/null; }
 there() { $adb shell "[ -e /sdcard/Download/perm-$1.txt ]"; }
@@ -35,11 +35,11 @@ send=$($adb shell cmd package query-activities --brief -a android.intent.action.
 share secret $send; sleep 2; [[ -s $TITIP_HOME/clips ]] && { echo "FAIL  text was sent"; fail=1; } || echo "ok    no text is sent while the clipboard is off"; back
 $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; device_settings; tap "Clipboard for .*"; back
 share open $send; expect "and it is sent when it is on" 10 'grep -qx open $TITIP_HOME/clips'
-$adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; tap "This phone's clipboard"; shot 6-self
-expect "the phone can leave the clipboard by itself" 5 'has "Off: only what you send"'
+$adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; own_clipboard; shot 6-self
+expect "the phone can leave the clipboard by itself" 5 'has "Off: only what you send"'; back
 share alone $send; expect "a shared text asks for a device" 5 'has "Send to"'; shot 6-choose; back; grep -q alone $TITIP_HOME/clips && { echo "FAIL  it still sends"; fail=1; } || echo "ok    then it sends no text"
 share single $send; sleep 1; tap "$(hostname -s | cut -d. -f1).*|$($bin devices | awk -F'  ' '/this device/{sub(/ \(this.*/,"",$2); print $2}')"; expect "and one device can get it" 10 'grep -qx single $TITIP_HOME/clips'
-$adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; tap "This phone's clipboard"
+$adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; own_clipboard; back
 share again $send; expect "and it can come back" 10 'grep -qx again $TITIP_HOME/clips'
 $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null; sleep 1; device_settings; tap "Someone else owns .*"
 expect "the phone can make the computer a guest" 10 'has "Cannot add or remove devices"'; shot 6-other

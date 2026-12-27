@@ -22,7 +22,7 @@ enum class Status(val text: String) {
     CONNECTING("Connecting…"),
     CONNECTED("Connected"),
     OFFLINE("Offline, retrying…"),
-    REJECTED("Not in a group any more: unpair, then pair again"),
+    REJECTED("Not in a group any more"),
     JOINING("Waiting for the other device…"),
 }
 

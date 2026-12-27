@@ -13,6 +13,12 @@ class TitipApp : Application() {
     private val prefs by lazy { getSharedPreferences("titip", MODE_PRIVATE) }
     private val main = Handler(Looper.getMainLooper())
     private val listeners = mutableSetOf<() -> Unit>()
+    private val ui by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
+
+    /** Whether the Quick Settings tile is in use, so the app can stop suggesting it. */
+    var tileAdded: Boolean
+        get() = ui.getBoolean("tile", false)
+        set(v) { ui.edit().putBoolean("tile", v).apply(); changed() }
     var relay: Relay? = null
         private set
 

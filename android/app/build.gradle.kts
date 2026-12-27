@@ -1,4 +1,7 @@
-plugins { id("com.android.application") }
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
 
 android {
     namespace = "id.titip.app"
@@ -12,6 +15,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
     }
+    buildFeatures { compose = true }
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -24,6 +28,9 @@ android {
 }
 
 dependencies {
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.13.1")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     testImplementation("junit:junit:4.13.2")

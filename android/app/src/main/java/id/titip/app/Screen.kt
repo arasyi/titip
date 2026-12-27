@@ -1,0 +1,225 @@
+package id.titip.app
+
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+
+interface Actions {
+    fun scan()
+    fun pair(code: String)
+    fun unpair()
+    fun send()
+    fun remove(d: Device)
+    fun allowBackground()
+    fun addTile()
+}
+
+@Composable
+fun TitipScreen(state: UiState, actions: Actions) {
+    val context = LocalContext.current
+    val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context)
+        else dynamicLightColorScheme(context)
+    MaterialTheme(colorScheme = colors) {
+        Surface(Modifier.fillMaxSize(), color = colors.surface) {
+            if (state.status == null) Welcome(actions) else Home(state, state.status, actions)
+        }
+    }
+}
+
+@Composable
+private fun Welcome(actions: Actions) {
+    var entering by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+            .padding(horizontal = 28.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(96.dp))
+        Box(
+            Modifier.size(96.dp).clip(RoundedCornerShape(28.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF149E8F), Color(0xFF0A5C5C)))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(R.drawable.ic_sync), null, Modifier.size(60.dp), Color.White)
+        }
+        Spacer(Modifier.height(28.dp))
+        Text("Titip", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Text("Copy on one device, paste on another, on any network.",
+            style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(48.dp))
+        Text("On your Mac, click the Titip icon in the menu bar and choose Add Device.",
+            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(20.dp))
+        Button(actions::scan, Modifier.fillMaxWidth().height(56.dp)) {
+            Text("Scan pairing code", style = MaterialTheme.typography.titleMedium)
+        }
+        Spacer(Modifier.height(8.dp))
+        TextButton({ entering = true }) { Text("Enter pairing code") }
+    }
+    if (entering) {
+        var code by remember { mutableStateOf("") }
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { focus.requestFocus() }
+        AlertDialog(
+            onDismissRequest = { entering = false },
+            title = { Text("Pairing code") },
+            text = {
+                OutlinedTextField(code, { code = it }, Modifier.fillMaxWidth().focusRequester(focus),
+                    placeholder = { Text("titip://pair?…") }, maxLines = 4)
+            },
+            confirmButton = {
+                TextButton({ entering = false; actions.pair(code) }, enabled = code.isNotBlank()) {
+                    Text("Pair")
+                }
+            },
+            dismissButton = { TextButton({ entering = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Home(state: UiState, status: Status, actions: Actions) {
+    var removing by remember { mutableStateOf<Device?>(null) }
+    var unpairing by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    Scaffold(topBar = {
+        TopAppBar(
+            title = { Text("Titip", fontWeight = FontWeight.SemiBold) },
+            actions = {
+                IconButton({ menu = true }) {
+                    Icon(painterResource(R.drawable.ic_more), "More options")
+                }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text("Unpair this phone") }, { menu = false; unpairing = true })
+                }
+            },
+        )
+    }) { inner ->
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(inner)
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+        ) {
+            StatusCard(status, actions)
+            Spacer(Modifier.height(16.dp))
+            Button(actions::send, Modifier.fillMaxWidth().height(64.dp),
+                enabled = status != Status.REJECTED && state.devices.isNotEmpty(),
+                shape = RoundedCornerShape(24.dp)) {
+                Icon(painterResource(R.drawable.ic_sync), null, Modifier.size(24.dp))
+                Spacer(Modifier.width(12.dp))
+                Text("Send clipboard", style = MaterialTheme.typography.titleMedium)
+            }
+            if (status != Status.REJECTED && state.devices.isNotEmpty()) Section("Your devices") {
+                state.devices.forEach { d ->
+                    Item(R.drawable.ic_computer, d.name) {
+                        IconButton({ removing = d }) {
+                            Icon(painterResource(R.drawable.ic_close), "Remove ${d.name}",
+                                Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            if (status != Status.REJECTED && (state.askBackground || state.askTile)) Section("Finish setting up") {
+                if (state.askBackground) Item(R.drawable.ic_bolt, "Stay connected",
+                    "Run in the background") {
+                    FilledTonalButton(actions::allowBackground) { Text("Allow") }
+                }
+                if (state.askTile) Item(R.drawable.ic_tile, "Quick Settings tile",
+                    "Send from any app") {
+                    FilledTonalButton(actions::addTile) { Text("Add") }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+    removing?.let { d ->
+        Confirm("Remove “${d.name}”?", "It stops syncing at once. To use it again, pair it again.",
+            "Remove", { removing = null }) { actions.remove(d) }
+    }
+    if (unpairing) Confirm("Unpair this phone?", "It stops syncing until you pair it again.",
+        "Unpair", { unpairing = false }, actions::unpair)
+}
+
+@Composable
+private fun StatusCard(status: Status, actions: Actions) {
+    val c = MaterialTheme.colorScheme
+    val (back, front, hint) = when (status) {
+        Status.CONNECTED -> Triple(c.primaryContainer, c.onPrimaryContainer,
+            "What you copy on your computer appears here.")
+        Status.CONNECTING -> Triple(c.surfaceContainerHigh, c.onSurface, "This usually takes a second.")
+        Status.OFFLINE -> Triple(c.surfaceContainerHigh, c.onSurface, "Reconnects by itself.")
+        Status.JOINING -> Triple(c.surfaceContainerHigh, c.onSurface,
+            "Keep the pairing code open on the other device.")
+        Status.REJECTED -> Triple(c.errorContainer, c.onErrorContainer,
+            "This phone was removed. Pair it again to keep syncing.")
+    }
+    val background by animateColorAsState(back, label = "status")
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(background).padding(24.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(when (status) {
+                Status.CONNECTED -> Color(0xFF22A06B)
+                Status.REJECTED -> c.error
+                else -> Color(0xFFE0A100)
+            }))
+            Spacer(Modifier.width(12.dp))
+            Text(status.text, style = MaterialTheme.typography.headlineSmall, color = front)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(hint, style = MaterialTheme.typography.bodyMedium, color = front.copy(alpha = 0.8f))
+        if (status == Status.REJECTED) {
+            Spacer(Modifier.height(16.dp))
+            Button(actions::unpair) { Text("Pair again") }
+        }
+    }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Text(title, Modifier.padding(start = 8.dp, top = 28.dp, bottom = 10.dp),
+        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), Arrangement.spacedBy(2.dp), content = content)
+}
+
+@Composable
+private fun Item(@DrawableRes icon: Int, title: String, detail: String? = null, end: @Composable () -> Unit) {
+    ListItem(
+        supportingContent = detail?.let { { Text(it) } },
+        leadingContent = { Icon(painterResource(icon), null) },
+        trailingContent = end,
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) { Text(title) }
+}
+
+@Composable
+private fun Confirm(title: String, text: String, yes: String, close: () -> Unit, act: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = { TextButton({ close(); act() }) { Text(yes) } },
+        dismissButton = { TextButton(close) { Text("Cancel") } },
+    )
+}

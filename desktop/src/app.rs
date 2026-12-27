@@ -224,26 +224,25 @@ fn prevent_app_nap() -> impl Sized {
     )
 }
 
-/// Two opposite arrows; faint while disconnected. macOS tints template icons itself.
+/// Two opposite arrows, as in the app icon; faint while disconnected.
+/// macOS tints template icons itself, so only the alpha channel matters.
 fn icon(on: bool) -> Icon {
     const N: usize = 36;
+    const LINES: [[f32; 4]; 6] = [
+        [6.0, 11.5, 30.0, 11.5], [24.5, 6.0, 30.0, 11.5], [24.5, 17.0, 30.0, 11.5],
+        [6.0, 24.5, 30.0, 24.5], [11.5, 19.0, 6.0, 24.5], [11.5, 30.0, 6.0, 24.5],
+    ];
+    let strength = if on { 255.0 } else { 95.0 };
     let mut px = vec![0u8; N * N * 4];
-    let alpha = if on { 255 } else { 90 };
-    let mut arrow = |cy: i32, right: bool| {
-        for y in 0..N as i32 {
-            for x in 0..N as i32 {
-                let u = if right { x } else { N as i32 - 1 - x };
-                let d = (y - cy).abs();
-                let shaft = d <= 1 && (4..=26).contains(&u);
-                let head = (22..=32).contains(&u) && d <= (32 - u) * 7 / 10;
-                if shaft || head {
-                    px[(y as usize * N + x as usize) * 4 + 3] = alpha;
-                }
-            }
-        }
-    };
-    arrow(11, true);
-    arrow(25, false);
+    for (i, p) in px.chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i % N) as f32 + 0.5, (i / N) as f32 + 0.5);
+        let distance = LINES.iter().map(|&[ax, ay, bx, by]| {
+            let (dx, dy) = (bx - ax, by - ay);
+            let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            (x - ax - t * dx).hypot(y - ay - t * dy)
+        }).fold(f32::MAX, f32::min);
+        p[3] = ((2.1 - distance).clamp(0.0, 1.0) * strength) as u8;
+    }
     Icon::from_rgba(px, N as u32, N as u32).expect("valid icon")
 }
 
@@ -258,7 +257,7 @@ impl QrWindow {
     fn open(target: &EventLoopWindowTarget<Ui>, data: &str) -> Result<Self> {
         let window = Rc::new(
             WindowBuilder::new()
-                .with_title("Scan with Titip on your phone")
+                .with_title("Scan with Titip on Your Phone")
                 .with_inner_size(LogicalSize::new(360.0, 360.0))
                 .with_resizable(false)
                 .with_always_on_top(true)

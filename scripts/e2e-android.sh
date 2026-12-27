@@ -25,6 +25,7 @@ until [[ -s $TITIP_HOME/code ]]; do sleep .2; done
 tap "Enter pairing code"; $adb shell "input text '$(cat $TITIP_HOME/code)'"; tap Pair
 expect "phone pairs" 15 '! kill -0 $p 2>/dev/null'; wait $p || fail=1
 expect "phone shows Connected" 8 'has Connected'; shot 2-paired
+$adb shell cmd uimode night yes; sleep 2; shot 2-paired-dark; $adb shell cmd uimode night no; sleep 1
 $bin devices
 $bin listen > $TITIP_HOME/got 2>/dev/null & l=$!; sleep 3
 $adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "from-share" -n id.titip.app/.ShareActivity >/dev/null

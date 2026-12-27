@@ -37,6 +37,9 @@ class ShareActivity : Activity() {
 }
 
 class SendTile : TileService() {
+    override fun onTileAdded() { (application as TitipApp).tileAdded = true }
+    override fun onTileRemoved() { (application as TitipApp).tileAdded = false }
+
     override fun onStartListening() {
         qsTile?.apply { state = Tile.STATE_INACTIVE; updateTile() }
     }

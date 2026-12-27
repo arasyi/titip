@@ -1,10 +1,10 @@
 #!/bin/zsh
 # What somebody else's device gets and may do. Only the CLI and a local relay. Usage: scripts/e2e-guests.sh [port]
-set -u
+set -u; pid_laptop=; pid_guest=
 root=${0:A:h:h}; bin=$root/desktop/target/debug/titip; port=${1:-8797}; tmp=$(mktemp -d); fail=0
 (cd $root/relay && exec npx wrangler dev --port $port --var RELAY_KEY:k --persist-to $tmp/state) >$tmp/relay.log 2>&1 & relay=$!
 killtree() { for c in $(pgrep -P $1); do killtree $c; done; kill $1 2>/dev/null; }
-trap 'killtree $relay; kill $(jobs -p) 2>/dev/null; rm -rf $tmp' EXIT
+trap 'killtree $relay; kill $pid_laptop $pid_guest $(jobs -p) 2>/dev/null; rm -rf $tmp' EXIT
 for i in {1..60}; do curl -sf localhost:$port/health >/dev/null && break; sleep .5; (( i < 60 )) || { echo "the relay did not start"; exit 1; }; done
 as() { local h=$1; shift; TITIP_HOME=$tmp/$h $bin "$@"; }
 expect() { for i in {1..$(( $2 * 5 ))}; do eval $3 && { echo "ok    $1"; return; }; sleep .2; done; echo "FAIL  $1"; fail=1; }

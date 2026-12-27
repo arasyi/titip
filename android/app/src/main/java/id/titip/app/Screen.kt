@@ -219,15 +219,15 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
             if (!state.isGuest) Section("Whose device is it?") {
                 Item(R.drawable.ic_computer, "Someone else's device", if (d.guest) "Cannot add or remove devices"
                     else "Yours. It can add and remove devices.") {
-                    Toggle(d.guest, "Someone else's device") { actions.setGuest(d, it) }
+                    Toggle(d.guest, "Someone else owns ${d.name}") { actions.setGuest(d, it) }
                 }
             }
             Section("What this phone shares with it") {
                 Item(R.drawable.ic_sync, "Clipboard", "Texts you send go to it, and its texts arrive here") {
-                    Toggle(perm.clipboard, "Clipboard") { actions.setPerm(d, perm.copy(clipboard = it)) }
+                    Toggle(perm.clipboard, "Clipboard for ${d.name}") { actions.setPerm(d, perm.copy(clipboard = it)) }
                 }
                 Item(R.drawable.ic_file, "Files", "You can send files to each other") {
-                    Toggle(perm.files, "Files") { actions.setPerm(d, perm.copy(files = it)) }
+                    Toggle(perm.files, "Files for ${d.name}") { actions.setPerm(d, perm.copy(files = it)) }
                 }
                 val chosen = d.id in state.browsers
                 Item(R.drawable.ic_folder, "File access", when {

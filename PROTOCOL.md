@@ -34,7 +34,7 @@ Client to relay. Each has a random `id` (32 hex) and is answered with `{"t":"ack
 |---|---|
 | `{"t":"msg","body":...,"keys":{<device>:<key>},"slot":...,"ttl":<s>}` | Deliver `body` to the devices in `keys`. With `slot`, also store it for `ttl` seconds, replacing the stored message in that slot. Without `slot`, only devices connected now get it. |
 | `{"t":"invite","hash":<SHA-256 of the invite token, hex>,"ttl":<s>}` | Allow one new device. Replaces the previous invite and forgets devices that were never approved. |
-| `{"t":"approve","device":...}` | Make a registered device a member. |
+| `{"t":"approve","device":...,"guest":<bool>}` | Make a registered device a member, or change whether a member is a guest. |
 | `{"t":"remove","device":...}` | Disconnect and forget a device, and delete what it stored. |
 
 A device that is not approved yet can only send messages without a slot.
@@ -52,7 +52,7 @@ The sender picks a random content key for each message:
 Receivers ignore senders that are not in their roster. The JSON is one of:
 
 - `{"kind":"clip","ts":<unix ms>,"text":...}`, slot `clip`, one hour. Receivers drop older clips. Text is limited to 256 KiB of UTF-8.
-- `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...}]}`, slot `roster-<sender>`, 90 days. Receivers adopt it if `v` is higher than their own.
+- `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...,"guest":<bool>}]}`, slot `roster-<sender>`, 90 days. Receivers adopt it if `v` is higher than their own, unless the sender is a guest.
 
 - `{"kind":"file","file":<file id>,"name":...,"size":<bytes>,"key":<file key>}`, slot `file-<first 27 characters of the file id>`, 24 hours. With `"dir":<path>`, a phone saves it in that folder if the sender may browse it, and otherwise in Downloads.
 - The messages under "Browsing", without a slot.
@@ -140,4 +140,14 @@ Deleted files are kept in `.Titip Trash/<unix ms>/` for a week.
 
 A member sends `remove` to the relay, and everyone else a roster without the device.
 The relay stops serving the device at once, and members stop encrypting for it when they get the roster.
-Any member can do this, so remove a lost device before someone else can use it.
+Any member that is not a guest can do this, so remove a lost device before someone else can use it.
+
+## Guests
+
+A *guest* is a member that belongs to somebody else. The roster and the relay both say which devices are guests.
+The relay refuses `invite`, `approve` and `remove` from a guest, except that it can remove itself, and a guest cannot replace stored messages of others.
+From a roster that a guest sends, receivers only take its own new name, or that it has left.
+
+Apart from that, each device decides for itself what it shares with another one: the clipboard, files, and access to its files.
+Without the clipboard, a text is not encrypted for that device, and texts from it are ignored. This is the default for guests.
+Without files, files from it are not fetched, except those that were asked for.

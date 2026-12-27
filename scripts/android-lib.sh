@@ -21,8 +21,13 @@ expect() { for i in {1..$2}; do eval $3 && { echo "ok    $1"; return; }; sleep 1
 shot() { $adb exec-out screencap -p > $out/$1.png; }
 
 enter() { # a busy emulator sometimes loses characters
-  for i in 1 2 3; do
-    tap "Enter pairing code"; $adb shell "input text '$1'"; tap Pair; sleep 1; has "Enter pairing code" || return 0
+  local n w
+  for n in 1 2 3 4; do
+    for w in {1..10}; do has 'text="Enter pairing code"' && break; sleep 1; done
+    tap "Enter pairing code"
+    for w in {1..10}; do has 'text="Pair"' && break; sleep 1; done
+    for ((w = 1; w <= $#1; w += 40)); do $adb shell "input text '${1[w,w+39]}'"; sleep .3; done
+    tap Pair; sleep 1; has "Enter pairing code" || return 0
   done; }
 
 device_settings() { tap "Settings for .*"; sleep 1; }

@@ -14,7 +14,10 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 | Presentation control, Windows, Linux | | planned, in that order |
 
 Each device has its own keys. A pairing code works for one device and expires after five minutes.
-Any device can remove another one, for example a lost phone.
+Any of your devices can remove another one, for example a lost phone.
+A device can also belong to *someone else*: it then does not get your clipboard, and cannot add or remove devices.
+What is shared with each device can be changed in its settings, on the Mac and on the phone. Each device decides this for itself.
+A server can hold several independent groups, but a device is in one group only.
 
 ## Set up
 
@@ -82,5 +85,7 @@ scripts/e2e-browse.sh <relay URL>      # the same
 scripts/e2e-folder.sh <relay URL>      # the same
                                        # TITIP_LAN=off tests without the local network
 scripts/e2e-routes.sh <relay URL>      # two emulators with different routes
+scripts/e2e-guests.sh                 # what somebody else's device gets, without a phone
+scripts/e2e-perms.sh <relay URL>      # the same on an emulator
 scripts/e2e-direct.sh <relay URL>      # loses the local network in the middle of a transfer
 ```

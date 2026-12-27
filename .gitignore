@@ -10,3 +10,4 @@ local.properties
 *.jks
 .DS_Store
 worker-configuration.d.ts
+.relay-key

@@ -1,0 +1,44 @@
+#!/bin/zsh
+# End-to-end check: local relay, the real menu bar app on a private pasteboard, and a second device.
+set -u
+root=${0:A:h:h}; bin=$root/desktop/target/debug/titip; port=8796
+tmp=$(mktemp -d); pb=titip-e2e-$$; pids=(); fail=0
+relay() { (cd $root/relay && exec npx wrangler dev --port $port --var RELAY_KEY:k --persist-to $tmp/state) >$tmp/relay.log 2>&1 & relay_pid=$!; }
+up() { for i in {1..60}; do curl -sf localhost:$port/health >/dev/null && return; sleep .5; done; echo "relay did not start"; exit 1; }
+killtree() { for c in $(pgrep -P $1); do killtree $c; done; kill $1 2>/dev/null; }
+trap 'for p in $pids $relay_pid; do killtree $p; done; rm -rf $tmp' EXIT
+pbjs() { osascript -l JavaScript -e "ObjC.import('AppKit'); const p=\$.NSPasteboard.pasteboardWithName('$pb'); $1"; }
+copy() { pbjs "p.clearContents; p.setStringForType('$1',\$.NSPasteboardTypeString); ${2:-} ''" >/dev/null; }
+paste() { pbjs "ObjC.unwrap(p.stringForType(\$.NSPasteboardTypeString))"; }
+expect() { # name, seconds, command
+  for i in {1..$(( $2 * 5 ))}; do eval $3 && { echo "ok    $1"; return; }; sleep .2; done
+  echo "FAIL  $1"; fail=1; }
+got() { grep -qx -- "$1" $tmp/b.out; }
+
+relay; up
+export A=$tmp/a B=$tmp/b
+echo -n k | TITIP_HOME=$A $bin init http://127.0.0.1:$port >/dev/null
+TITIP_HOME=$A $bin pair | tail -1 | TITIP_HOME=$B $bin join >/dev/null
+TITIP_HOME=$A TITIP_PASTEBOARD=$pb $bin 2>$tmp/a.log & app=$!; pids+=$app
+TITIP_HOME=$B $bin listen >$tmp/b.out 2>$tmp/b.log & pids+=$!
+expect "other device connects" 10 'grep -q connected $tmp/b.log'
+sleep 2
+copy "from mac"
+expect "copy on the Mac reaches the other device" 5 'got "from mac"'
+echo -n "from phone" | TITIP_HOME=$B $bin send
+expect "text from the other device lands on the Mac clipboard" 5 '[[ $(paste) == "from phone" ]]'
+sleep 1
+[[ $(grep -c "from phone" $tmp/b.out) == 1 ]] && echo "ok    received text is not sent back" || { echo "FAIL  echo loop"; fail=1; }
+copy "secret" "p.setStringForType('','org.nspasteboard.ConcealedType');"
+sleep 1.5
+copy "after secret"
+expect "sync continues after a password" 5 'got "after secret"'
+got secret && { echo "FAIL  concealed text was sent"; fail=1; } || echo "ok    concealed text is not sent"
+killtree $relay_pid; sleep 2
+copy "copied offline"; sleep 1
+relay; up
+expect "copy made while the relay was down arrives later" 40 'got "copied offline"'
+kill -0 $app 2>/dev/null && echo "ok    app is still running" || { echo "FAIL  app died"; fail=1; }
+[[ $(stat -f %Lp $A/config.json) == 600 ]] && echo "ok    config is private" || { echo "FAIL  config mode"; fail=1; }
+(( fail )) && { echo "--- app log"; cat $tmp/a.log; echo "--- device log"; cat $tmp/b.log; }
+exit $fail

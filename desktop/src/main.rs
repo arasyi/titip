@@ -1,21 +1,28 @@
-#[cfg(target_os = "macos")]
+// Without a console window. Debug builds have one, for the tests.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 #[cfg(target_os = "macos")]
-mod clipboard;
 mod battery;
+#[cfg(target_os = "macos")]
+mod clipboard;
 mod browse;
 mod config;
 mod crypto;
 mod files;
 mod folder;
+#[cfg(target_os = "macos")]
 mod keys;
 mod lan;
 mod history;
 mod near;
 mod net;
-#[cfg(target_os = "macos")]
 mod settings;
 mod updates;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win::{battery, clipboard, keys};
 
 use anyhow::{Context, Result, bail};
 use config::Config;
@@ -259,7 +266,6 @@ fn main() -> Result<()> {
                 _ => None,
             })?
         }
-        #[cfg(target_os = "macos")]
         ["autostart", on @ ("on" | "off")] => settings::autostart::set(on == "on"),
         ["listen", ref dir @ ..] if dir.len() <= 1 => {
             let _lock = config::lock()?;
@@ -299,14 +305,8 @@ fn main() -> Result<()> {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn run() -> Result<()> {
     app::run()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn run() -> Result<()> {
-    bail!("the tray app only supports macOS so far; the other commands work here")
 }
 
 fn ensure_new() -> Result<std::fs::File> {

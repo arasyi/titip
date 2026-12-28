@@ -1,17 +1,21 @@
 //! Finds and installs new versions. PROTOCOL.md describes the file that announces them.
-use anyhow::{Context, Result, bail, ensure};
+#[cfg(target_os = "macos")]
+use anyhow::bail;
+use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use p256::{ecdsa::{Signature, VerifyingKey, signature::Verifier}, pkcs8::DecodePublicKey};
 use reqwest::Client;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, os::unix::process::CommandExt, path::{Path, PathBuf}, process::Command, time::Duration};
+use std::{collections::HashMap, time::Duration};
+#[cfg(target_os = "macos")]
+use std::{os::unix::process::CommandExt, path::{Path, PathBuf}, process::Command};
 
 const PAGE: &str = "https://arasyi.github.io/titip/";
 /// Its other half never leaves the computer that makes releases.
 const KEY: &str = include_str!("../../update-key.pub");
 const MAX_SIZE: u64 = 200_000_000;
-const PLATFORM: &str = "mac";
+const PLATFORM: &str = if cfg!(windows) { "windows" } else { "mac" };
 
 #[derive(Deserialize)]
 struct Signed { data: String, sig: String }
@@ -56,12 +60,14 @@ pub async fn check() -> Result<Option<Update>> {
 }
 
 /// The app bundle that is running.
+#[cfg(target_os = "macos")]
 fn bundle() -> Result<PathBuf> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let app = exe.ancestors().nth(3).filter(|a| a.extension().is_some_and(|e| e == "app"));
     Ok(app.context("only the installed app can update itself")?.into())
 }
 
+#[cfg(target_os = "macos")]
 fn run(c: &mut Command) -> Result<()> {
     let o = c.output()?;
     ensure!(o.status.success(), "{:?}: {}", c.get_program(), String::from_utf8_lossy(&o.stderr).trim());
@@ -70,7 +76,6 @@ fn run(c: &mut Command) -> Result<()> {
 
 /// Puts the new version in the place of this one, which keeps running until it is restarted.
 pub async fn install(u: &Update) -> Result<()> {
-    let app = bundle()?;
     ensure!(u.file.size <= MAX_SIZE, "the update is too large");
     let mut r = client()?.get(page() + &u.file.path).send().await?.error_for_status()?;
     let mut data = Vec::new();
@@ -79,15 +84,36 @@ pub async fn install(u: &Update) -> Result<()> {
         ensure!(data.len() as u64 <= u.file.size, "the download is larger than announced");
     }
     ensure!(hex::encode(Sha256::digest(&data)) == u.file.sha256, "the download is damaged; try again later");
+    put(&data)
+}
+
+#[cfg(windows)]
+fn put(data: &[u8]) -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let new = exe.with_extension("new");
+    std::fs::write(&new, data).context("cannot write to the folder of the app")?;
+    crate::win::setup::replace(&exe, &new)
+}
+
+/// Starts the new version, which waits until this process has ended.
+#[cfg(windows)]
+pub fn restart_after_exit() -> Result<()> {
+    crate::win::setup::start(&std::env::current_exe()?)
+}
+
+#[cfg(target_os = "macos")]
+fn put(data: &[u8]) -> Result<()> {
+    let app = bundle()?;
     // Next to the app, so that moving it is one step on the same disk.
     let parent = app.parent().context("no folder")?;
     let tmp = parent.join(format!(".titip-update-{}", std::process::id()));
     std::fs::create_dir(&tmp).context("cannot write to the folder of the app")?;
-    let done = replace(&app, &tmp, &data);
+    let done = replace(&app, &tmp, data);
     let _ = std::fs::remove_dir_all(&tmp);
     done
 }
 
+#[cfg(target_os = "macos")]
 fn replace(app: &Path, tmp: &Path, data: &[u8]) -> Result<()> {
     let (zip, new, old) = (tmp.join("new.zip"), tmp.join("new/Titip.app"), tmp.join("old.app"));
     std::fs::write(&zip, data)?;
@@ -103,6 +129,7 @@ fn replace(app: &Path, tmp: &Path, data: &[u8]) -> Result<()> {
 }
 
 /// Starts the app again as soon as this process has ended.
+#[cfg(target_os = "macos")]
 pub fn restart_after_exit() -> Result<()> {
     // The launch agent if there is one, so that it keeps watching over the app.
     Command::new("/bin/sh").arg("-c")
@@ -123,7 +150,7 @@ mod tests {
     fn only_a_newer_and_signed_version_is_taken() {
         let k = SigningKey::from_slice(&[7; 32]).unwrap();
         let public = STANDARD.encode(k.verifying_key().to_public_key_der().unwrap().as_bytes());
-        let data = r#"{"version":"0.10.0","notes":"n","files":{"mac":{"path":"a.zip","size":1,"sha256":"00"}}}"#;
+        let data = r#"{"version":"0.10.0","notes":"n","files":{"mac":{"path":"a.zip","size":1,"sha256":"00"},"windows":{"path":"a.zip","size":1,"sha256":"00"}}}"#;
         let sig: Signature = k.sign(data.as_bytes());
         let text = |data: &str| serde_json::json!({ "data": data, "sig": STANDARD.encode(sig.to_der()) }).to_string();
         assert_eq!(read(&text(data), &public, "0.9.1").unwrap().unwrap().version, "0.10.0");

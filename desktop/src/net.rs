@@ -945,7 +945,7 @@ impl Client {
             return json!({ "error": "The key came too late, so it was not pressed. If this happens every time, the clocks of the two devices differ." });
         }
         let answer = match if pointer { keys::point(ask["acts"].as_array().map_or(&[], |a| a)) } else { keys::press(key) } {
-            Ok(app) => json!({ "app": app }),
+            Ok(app) => json!({ "app": app, "windows": cfg!(windows) }),
             Err(e) => json!({ "error": e }),
         };
         // Kept apart from the changes, which must not be pushed out by the many movements of a finger.

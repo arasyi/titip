@@ -16,7 +16,7 @@ jobs:
       - id: c
         env: { BEFORE: "${{ github.event.before }}" }
         run: |
-          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null && git diff --quiet "$BEFORE" HEAD -- desktop test-vectors.json update-key.pub .github/workflows/test.yml; then
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null && git diff --quiet "$BEFORE" HEAD -- desktop scripts/e2e-windows.sh test-vectors.json update-key.pub .github/workflows/test.yml; then
             echo desktop=false >> "$GITHUB_OUTPUT"; else echo desktop=true >> "$GITHUB_OUTPUT"; fi
   relay:
     runs-on: ubuntu-latest
@@ -48,3 +48,28 @@ jobs:
           key: "mac-${{ hashFiles('desktop/Cargo.lock') }}"
       - run: rustup update stable --no-self-update && cargo test
         working-directory: desktop
+  windows:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: relay/package-lock.json }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/target
+          key: "windows-${{ hashFiles('desktop/Cargo.lock') }}"
+      - run: rustup update stable --no-self-update && cargo test && cargo build
+        shell: bash
+        working-directory: desktop
+      - run: npm ci
+        working-directory: relay
+      - run: scripts/e2e-windows.sh shots
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-shots, path: shots, retention-days: 3 }

@@ -9,7 +9,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     sync::{Mutex, atomic::{AtomicU64, Ordering}},
-    time::{Duration, UNIX_EPOCH},
+    time::UNIX_EPOCH,
 };
 
 const PAGE: usize = 1000;
@@ -20,13 +20,13 @@ const MAX_LIST: usize = 400_000;
 
 /// Checks a folder before it is shared.
 pub fn can_share(folder: &Path) -> Result<PathBuf> {
-    let f = folder.canonicalize().with_context(|| format!("cannot use {}", folder.display()))?;
+    let f = real(folder).with_context(|| format!("cannot use {}", folder.display()))?;
     if !f.is_dir() {
         bail!("{} is not a folder", f.display());
     }
     // Titip's own folder has this device's key, and it is next to the settings of other apps.
     let own = config::dir()?;
-    let own = own.canonicalize().unwrap_or(own);
+    let own = real(&own).unwrap_or(own);
     if own.starts_with(&f) || f.starts_with(&own) {
         bail!("“{}” also holds the settings of your apps. Choose a folder inside it instead.", name_of(&f));
     }
@@ -41,7 +41,28 @@ fn name_of(p: &Path) -> String {
 }
 
 fn hidden(name: &str) -> bool {
-    name.starts_with('.')
+    // In Windows, a colon leads to something else inside or outside of the file.
+    name.starts_with('.') || (cfg!(windows) && name.contains(':'))
+}
+
+/// Windows marks hidden files instead of naming them.
+#[cfg(windows)]
+fn marked(m: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    m.file_attributes() & 6 != 0 // hidden, or part of the system
+}
+#[cfg(not(windows))]
+fn marked(_: &Metadata) -> bool {
+    false
+}
+
+/// The real place of a file, without the prefix that Windows adds and many programs do not understand.
+fn real(p: &Path) -> std::io::Result<PathBuf> {
+    let r = p.canonicalize()?;
+    if cfg!(windows) && let Some(s) = r.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        return Ok(match s.strip_prefix(r"UNC\") { Some(s) => format!(r"\\{s}").into(), None => s.into() });
+    }
+    Ok(r)
 }
 
 struct Entry {
@@ -63,7 +84,7 @@ fn walk(dir: &Path, prefix: &str, each: &mut dyn FnMut(String, &Path, &Metadata)
     for e in all {
         let Ok(name) = e.file_name().into_string() else { continue };
         let Ok(m) = e.metadata() else { continue }; // of a link itself
-        if hidden(&name) || m.is_symlink() {
+        if hidden(&name) || marked(&m) || m.is_symlink() {
             continue;
         }
         let path = format!("{prefix}{name}");
@@ -163,7 +184,7 @@ impl Shares {
 
     fn root(&self, share: &str) -> Result<PathBuf> {
         let (_, f) = self.folders.iter().find(|(n, _)| n == share).context("This folder is not shared any more")?;
-        f.canonicalize().with_context(|| format!("“{share}” is not there now"))
+        real(f).with_context(|| format!("“{share}” is not there now"))
     }
 
     /// The file or folder at a path. Fails if the path leads out of the shared folder, or to something hidden.
@@ -180,10 +201,11 @@ impl Shares {
             }
         }
         let name = name_of(&at);
-        let path = at.canonicalize().with_context(|| format!("{name} does not exist any more"))?;
+        let path = real(&at).with_context(|| format!("{name} does not exist any more"))?;
         // A link can lead to a hidden place, too.
         let inside = path.strip_prefix(&root).is_ok_and(|r| !r.components().any(|c| hidden(&c.as_os_str().to_string_lossy())));
-        if !inside {
+        let marked = path.ancestors().take_while(|p| *p != root).any(|p| p.symlink_metadata().is_ok_and(|m| marked(&m)));
+        if !inside || marked {
             bail!("{name} is not in a shared folder");
         }
         Ok(Place { share, root, path })
@@ -261,7 +283,7 @@ impl Shares {
                 if hidden(&name) || (link && self.find(&format!("{path}/{name}")).is_err()) {
                     continue;
                 }
-                if let Ok(m) = fs::metadata(e.path()) {
+                if let Ok(m) = fs::metadata(e.path()) && !marked(&m) {
                     all.push(entry(name, &m));
                 }
             }
@@ -352,6 +374,8 @@ impl Shares {
                         let f = self.item(p)?;
                         let to = f.root.join(TRASH).join(&batch).join(f.relative());
                         fs::create_dir_all(to.parent().context("bad path")?)?;
+                        #[cfg(windows)]
+                        crate::win::setup::hide(&f.root.join(TRASH));
                         fs::rename(&f.path, to).with_context(|| format!("Cannot delete {}", name_of(&f.path)))?;
                         done += 1;
                     }
@@ -402,7 +426,7 @@ impl Shares {
         let to = f.parent().context("bad path")?.join(new_name(name)?);
         // Many disks ignore case, so a name that differs only in case is the file itself.
         let same = name_of(&to).to_lowercase() == name_of(&f).to_lowercase();
-        if to.symlink_metadata().is_ok() && !(same && to.canonicalize().is_ok_and(|t| t == f)) {
+        if to.symlink_metadata().is_ok() && !(same && real(&to).is_ok_and(|t| t == f)) {
             bail!("{} already exists", name_of(&to));
         }
         fs::rename(&f, &to).with_context(|| format!("Cannot rename {}", name_of(&f)))?;
@@ -423,7 +447,7 @@ impl Shares {
         let m = kept.symlink_metadata().ok().with_context(|| format!("{name} is no longer in the trash"))?;
         let dir = root.join(rest).parent().context("bad path")?.to_owned();
         fs::create_dir_all(&dir)?;
-        if !dir.canonicalize()?.starts_with(&root) {
+        if !real(&dir)?.starts_with(&root) {
             bail!("Nothing to undo");
         }
         fs::rename(&kept, free(&dir, &name, m.is_dir())).with_context(|| format!("Cannot put back {name}"))
@@ -493,7 +517,9 @@ pub fn clean() {
     }
 }
 
+#[cfg(target_os = "macos")]
 const PICTURES: [&str; 9] = ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "avif"];
+#[cfg(target_os = "macos")]
 const OTHERS: [&str; 9] = ["mp4", "mov", "m4v", "pdf", "mp3", "m4a", "flac", "tif", "tiff"];
 
 /// A small JPEG of an image, a video or a document, made by the tools that come with macOS.
@@ -509,7 +535,7 @@ pub fn preview(f: &Path, size: u32) -> Result<Vec<u8>> {
             match p.try_wait()? {
                 Some(s) if s.success() => return Ok(()),
                 Some(_) => bail!("no preview"),
-                None => std::thread::sleep(Duration::from_millis(20)),
+                None => std::thread::sleep(std::time::Duration::from_millis(20)),
             }
         }
         let _ = p.kill();
@@ -549,9 +575,9 @@ fn longest(f: &Path) -> Result<u32> {
         .filter(|&n: &u32| n > 0).context("not a picture")
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn preview(_: &Path, _: u32) -> Result<Vec<u8>> {
-    bail!("no previews on this system yet")
+#[cfg(windows)]
+pub fn preview(f: &Path, size: u32) -> Result<Vec<u8>> {
+    crate::win::pictures::preview(f, size, MAX_PREVIEW)
 }
 
 #[cfg(test)]
@@ -568,7 +594,7 @@ mod tests {
     fn setup() -> (Dir, Shares, PathBuf) {
         let dir = std::env::temp_dir().join(format!("titip-{}", config::random_hex::<8>()));
         fs::create_dir(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = real(&dir).unwrap();
         for d in ["Docs/sub", "Docs/.secret", "other/Docs", "outside"] {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
@@ -580,6 +606,20 @@ mod tests {
 
     fn names(a: &Value) -> Vec<String> {
         a["entries"].as_array().unwrap_or_else(|| panic!("{a}")).iter().map(|e| e["name"].as_str().unwrap().into()).collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_windows_hides_stays_hidden() {
+        let (_keep, s, dir) = setup();
+        crate::win::setup::hide(&dir.join("Docs/sub"));
+        let list = |p: &str, find: &str| s.answer(&json!({"what": "list", "path": p, "sort": "name", "find": find}), true);
+        assert_eq!(names(&list("Docs", "")), ["a.txt", "b.txt"]);
+        assert_eq!(names(&list("Docs", "txt")), ["a.txt", "b.txt"]);
+        for bad in ["Docs/sub", "Docs/sub/c.txt", "Docs/a.txt:x", "Docs/a.txt::$DATA", "Docs\\..\\outside", "Docs/../outside", "C:/Windows", "Docs/.hidden", "\\\\localhost\\c$"] {
+            assert!(list(bad, "")["error"].is_string() && s.find(bad).is_err(), "{bad}");
+        }
+        assert!(!s.find("Docs/a.txt").ok().unwrap().path.to_string_lossy().contains('?'));
     }
 
     #[cfg(unix)]

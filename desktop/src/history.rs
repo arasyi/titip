@@ -82,6 +82,12 @@ pub fn dir() -> Result<PathBuf> {
     Ok(d)
 }
 
+/// Whether a text is just where something is, as browsers add to a copied picture.
+pub fn is_address(text: &str) -> bool {
+    let t = text.trim();
+    !t.contains(char::is_whitespace) && ["http://", "https://", "data:", "file:"].iter().any(|p| t.starts_with(p))
+}
+
 /// Width and height of a PNG or JPEG file, or nothing if it is something else.
 fn dimensions(b: &[u8]) -> Option<(u32, u32)> {
     let two = |i: usize| Some(u16::from_be_bytes(b.get(i..i + 2)?.try_into().ok()?) as u32);
@@ -176,6 +182,21 @@ impl History {
             }
         }
     }
+}
+
+/// The picture in the form that goes on the clipboard.
+#[cfg(windows)]
+pub fn png(p: &Image) -> Result<Vec<u8>> {
+    let data = fs::read(p.path()?)?;
+    if p.format() == "image/png" { Ok(data) } else { crate::win::pictures::to_png(&data) }
+}
+
+/// Keeps copied data as a picture in the folder: `ext` is "png" or "bmp".
+#[cfg(windows)]
+pub fn keep(data: &[u8], ext: &str) -> Result<Image> {
+    let to = dir()?.join(format!("{}.png", config::random_hex::<16>()));
+    if ext == "png" { fs::write(&to, data)? } else { fs::write(&to, crate::win::pictures::to_png(data)?)? }
+    Image::read(&to).inspect_err(|_| drop(fs::remove_file(&to)))
 }
 
 /// The picture in the form that every Mac program can paste.

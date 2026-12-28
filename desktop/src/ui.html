@@ -456,7 +456,7 @@ function draw() {
     f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the other device${via(f)}, ${size(f.done)} of ${size(f.size)}` : "Waiting for the other device"), el("progress", { max: f.size || 1, value: f.done }))
       : f.state === "active" ? el("div", {}, text(`${f.incoming ? "Receiving" : "Sending"}${via(f)}, ${size(f.done)} of ${size(f.size)}`), el("progress", { max: f.size || 1, value: f.done }))
       : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}${via(f)}, ${size(f.size)}${f.note ? ". " + f.note : ""}`) : f.why === "cancelled" ? text("Cancelled") : text(f.why, "sub bad"),
-    f.path && f.state === "done" ? el("button", { textContent: "Show in Finder", onclick: () => send("show", { id: f.id }) }) : f.canCancel ? el("button", { textContent: "Cancel", onclick: () => send("cancel", { id: f.id }) }) : null)));
+    f.path && f.state === "done" ? el("button", { textContent: s.windows ? "Show in Folder" : "Show in Finder", onclick: () => send("show", { id: f.id }) }) : f.canCancel ? el("button", { textContent: "Cancel", onclick: () => send("cancel", { id: f.id }) }) : null)));
   if (!s.transfers.length) $("#transfers").append(blank("transfer", "No files yet", "Files you send or receive appear here."));
   const going = s.transfers.filter((f) => f.state === "active" || f.state === "waiting").length; $("#moving").hidden = !going; $("#moving").textContent = going;
 

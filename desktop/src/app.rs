@@ -1,4 +1,4 @@
-//! The Mac app: menu bar item, window, and clipboard watcher.
+//! The app: an icon in the menu bar or taskbar, a window, and what watches the clipboard.
 use crate::{
     clipboard::{Clipboard, Content}, crypto::State, history::{self, History, Image, What}, keys, updates::{self, Update},
     config::{self, Config, Device, Perm},
@@ -12,7 +12,6 @@ use std::{
     collections::HashMap,
     fs,
     path::PathBuf,
-    process::Command,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -20,13 +19,14 @@ use tao::{
     dpi::LogicalSize,
     event::{Event as TaoEvent, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
-    platform::macos::{ActivationPolicy, EventLoopExtMacOS, EventLoopWindowTargetExtMacOS},
     window::{Window, WindowBuilder},
 };
+#[cfg(target_os = "macos")]
+use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, EventLoopWindowTargetExtMacOS};
 use tokio::sync::mpsc::UnboundedSender;
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
-    menu::{AboutMetadata, CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
 };
 use wry::{DragDropEvent, WebView, WebViewBuilder};
 
@@ -46,6 +46,9 @@ enum Ui {
     Menu(MenuEvent),
     Page(Do),
     Dropped(Vec<PathBuf>),
+    /// Show the window.
+    #[cfg(windows)]
+    Open,
     /// The result of looking for a new version, and whether the user asked for it.
     Checked(Result<Option<Update>, String>, bool),
     Installed(Result<(), String>),
@@ -159,7 +162,7 @@ struct App {
     invite: Option<(String, Instant)>,
     invite_guest: bool,
     perms: HashMap<String, Perm>,
-    /// macOS lets Titip press keys.
+    /// The system lets Titip press keys.
     can_press: bool,
     shares: Vec<PathBuf>,
     transfers: Vec<Transfer>,
@@ -185,10 +188,40 @@ struct App {
 }
 
 pub fn run() -> Result<()> {
+    #[cfg(windows)]
+    let lock = {
+        let start = std::env::args().nth(1).unwrap_or_default();
+        if !cfg!(debug_assertions) { crate::win::setup::log()? }
+        if start.is_empty() && crate::win::setup::install()? { return Ok(()) }
+        // The one that is being replaced needs a moment to end.
+        let tries = if start.is_empty() { 1 } else { 50 };
+        let Some(lock) = (0..tries).find_map(|i| {
+            if i > 0 { std::thread::sleep(Duration::from_millis(200)) }
+            config::lock().ok()
+        }) else {
+            crate::win::setup::signal("open"); // it is running already, so show that one
+            return Ok(());
+        };
+        crate::win::setup::signalled(); // meant for an earlier one
+        if start == "installed" && let Err(e) = autostart::set(true) { eprintln!("does not start with Windows: {e:#}") }
+        lock
+    };
+    #[cfg(target_os = "macos")]
     let lock = config::lock()?;
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut events = EventLoopBuilder::<Ui>::with_user_event().build();
+    #[cfg(target_os = "macos")]
     events.set_activation_policy(ActivationPolicy::Accessory);
+    #[cfg(target_os = "macos")]
     let _awake = prevent_app_nap();
+    #[cfg(windows)]
+    {
+        use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+        let proxy = events.create_proxy();
+        TrayIconEvent::set_event_handler(Some(move |e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e { drop(proxy.send_event(Ui::Open)) }
+        }));
+    }
 
     let proxy = events.create_proxy();
     MenuEvent::set_event_handler(Some(Arc::new(move |e| {
@@ -246,6 +279,7 @@ pub fn run() -> Result<()> {
         match event {
             // macOS wants menus and the status item created once the loop is running.
             TaoEvent::NewEvents(StartCause::Init) => {
+                #[cfg(target_os = "macos")]
                 app_menu().unwrap_or_else(|e| eprintln!("no menu: {e}"));
                 app.tray = tray().map_err(|e| eprintln!("no menu bar icon: {e}")).ok();
                 app.show_recent();
@@ -257,6 +291,8 @@ pub fn run() -> Result<()> {
             // Opened again from Finder, Spotlight or the Dock. Menu bar managers and a full menu
             // bar can hide the icon, so everything must work without it.
             TaoEvent::Reopen { .. } => app.open(target),
+            #[cfg(windows)]
+            TaoEvent::UserEvent(Ui::Open) => app.open(target),
             TaoEvent::UserEvent(Ui::Net(session, e)) if session == app.session => app.on_net(e),
             TaoEvent::UserEvent(Ui::Menu(e)) => match e.id.0.as_str() {
                 "quit" => *flow = ControlFlow::Exit,
@@ -297,6 +333,7 @@ pub fn run() -> Result<()> {
                 app.page = None;
                 app.drop_into = None;
                 app.cancel_invite();
+                #[cfg(target_os = "macos")]
                 target.set_activation_policy_at_runtime(ActivationPolicy::Accessory);
             }
             _ => {}
@@ -304,6 +341,12 @@ pub fn run() -> Result<()> {
         if Instant::now() >= next_poll {
             next_poll = Instant::now() + POLL;
             app.poll();
+            #[cfg(windows)]
+            match crate::win::setup::signalled().as_deref() {
+                Some("open") => app.open(target),
+                Some("quit") => *flow = ControlFlow::Exit,
+                _ => {}
+            }
         }
         if *flow != ControlFlow::Exit {
             *flow = ControlFlow::WaitUntil(next_poll);
@@ -413,7 +456,7 @@ impl App {
             Event::Rejected => {
                 eprintln!("refused by the relay");
                 if self.ready {
-                    self.status = (Status::Error, "This Mac was removed from the group".into());
+                    self.status = (Status::Error, "This computer was removed from the group".into());
                 } else if self.others.is_empty() {
                     self.setup_failed("The server does not accept this access key.".into());
                 } else {
@@ -644,7 +687,10 @@ impl App {
             Do::Target { to } => self.target = to,
             Do::Show { id } => {
                 if let Some(p) = self.transfers.iter().find(|t| t.id == id).and_then(|t| t.path.as_ref()) {
-                    let _ = Command::new("open").arg("-R").arg(p).spawn();
+                    #[cfg(windows)]
+                    crate::win::setup::reveal(p);
+                    #[cfg(target_os = "macos")]
+                    let _ = std::process::Command::new("open").arg("-R").arg(p).spawn();
                 }
             }
             Do::AutoSend { on } => self.set_auto_send(on),
@@ -892,6 +938,7 @@ impl App {
     }
 
     fn open(&mut self, target: &EventLoopWindowTarget<Ui>) {
+        #[cfg(target_os = "macos")]
         target.set_activation_policy_at_runtime(ActivationPolicy::Regular);
         if self.page.is_none() {
             match self.build_page(target) {
@@ -915,7 +962,14 @@ impl App {
             .with_theme(self.settings.theme())
             .build(target)?;
         let (ipc, drop_) = (self.proxy.clone(), self.proxy.clone());
-        let view = WebViewBuilder::new()
+        // Next to the settings. Otherwise Windows makes a folder beside the program.
+        #[cfg(windows)]
+        let mut context = wry::WebContext::new(config::dir().ok().map(|d| d.join("window")));
+        #[cfg(windows)]
+        let view = WebViewBuilder::new_with_web_context(&mut context);
+        #[cfg(target_os = "macos")]
+        let view = WebViewBuilder::new();
+        let view = view
             .with_html(include_str!(env!("TITIP_PAGE")))
             .with_ipc_handler(move |r| match serde_json::from_str(r.body()) {
                 Ok(d) => drop(ipc.send_event(Ui::Page(d))),
@@ -998,6 +1052,7 @@ impl App {
                 c
             }).collect::<Vec<_>>(),
             "login": autostart::is_on(),
+            "windows": cfg!(windows),
             "dir": self.settings.receive_dir,
             "version": env!("CARGO_PKG_VERSION"),
         })
@@ -1012,7 +1067,11 @@ impl App {
                 Some(u) => format!("Update to {}…", u.version),
                 None => "Check for Updates…".into(),
             });
-            let _ = t.icon.set_icon_templated(Some(icon(self.shown().0 == Status::On)));
+            let i = Some(icon(self.shown().0 == Status::On));
+            #[cfg(target_os = "macos")]
+            let _ = t.icon.set_icon_templated(i);
+            #[cfg(windows)]
+            let _ = t.icon.set_icon(i);
         }
         if let Some((window, view)) = &self.page {
             // Keep the pairing code out of screenshots and shared screens.
@@ -1053,19 +1112,19 @@ fn tray() -> Result<Tray> {
         &update,
         &MenuItem::with_id("quit", "Quit Titip", true, None),
     ])?;
-    let icon = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_icon_templated(icon(false))
-        .with_tooltip("Titip")
-        // Lets macOS and menu bar managers remember where the user put it.
-        .with_autosave_name("Titip")
-        .build()?;
+    let icon = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Titip");
+    #[cfg(target_os = "macos")]
+    let icon = icon.with_icon_templated(self::icon(false)).with_autosave_name("Titip"); // lets macOS remember where the user put it
+    #[cfg(windows)]
+    let icon = icon.with_icon(self::icon(false)).with_menu_on_left_click(false);
+    let icon = icon.build()?;
     Ok(Tray { icon, status, pause, update, recent })
 }
 
+#[cfg(target_os = "macos")]
 /// Without an Edit menu, copy and paste shortcuts do nothing in the window.
 fn app_menu() -> Result<()> {
-    let about = AboutMetadata { version: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() };
+    let about = tray_icon::menu::AboutMetadata { version: Some(env!("CARGO_PKG_VERSION").into()), ..Default::default() };
     let menu = Menu::with_items(&[
         &Submenu::with_items("Titip", true, &[
             &PredefinedMenuItem::about(None, Some(about)),
@@ -1092,6 +1151,7 @@ fn app_menu() -> Result<()> {
     std::mem::forget(menu); // used until the app quits
     Ok(())
 }
+#[cfg(target_os = "macos")]
 /// Without this, macOS slows down timers of apps that have no visible window.
 fn prevent_app_nap() -> impl Sized {
     use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
@@ -1102,7 +1162,8 @@ fn prevent_app_nap() -> impl Sized {
 }
 
 /// Two opposite arrows, as in the app icon; faint while disconnected.
-/// macOS tints template icons itself, so only the alpha channel matters.
+/// macOS tints template icons itself, so only the alpha channel matters. Windows shows it as it is, on a light or
+/// dark taskbar, so there it has the background of the app icon, or a grey one.
 fn icon(on: bool) -> Icon {
     const N: usize = 36;
     const LINES: [[f32; 4]; 6] = [
@@ -1118,7 +1179,15 @@ fn icon(on: bool) -> Icon {
             let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
             (x - ax - t * dx).hypot(y - ay - t * dy)
         }).fold(f32::MAX, f32::min);
-        p[3] = ((2.1 - distance).clamp(0.0, 1.0) * strength) as u8;
+        let line = (2.1 - distance).clamp(0.0, 1.0);
+        if cfg!(windows) {
+            let (cx, cy) = (((x - 18.0).abs() - 9.0).max(0.0), ((y - 18.0).abs() - 9.0).max(0.0));
+            let back = if on { [14.0, 122.0, 109.0] } else { [120.0, 128.0, 126.0] };
+            for c in 0..3 { p[c] = (back[c] + (255.0 - back[c]) * line) as u8 }
+            p[3] = ((9.5 - cx.hypot(cy)).clamp(0.0, 1.0) * 255.0) as u8;
+        } else {
+            p[3] = (line * strength) as u8;
+        }
     }
     Icon::from_rgba(px, N as u32, N as u32).expect("valid icon")
 }

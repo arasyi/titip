@@ -1,4 +1,5 @@
 //! macOS clipboard access. Only touch this from the main thread.
+use crate::history::is_address;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF};
 use objc2_foundation::{NSData, NSString};
@@ -81,9 +82,4 @@ impl Clipboard {
         self.pb.setData_forType(Some(&NSData::with_bytes(png)), unsafe { NSPasteboardTypePNG });
         self.count = self.pb.changeCount();
     }
-}
-
-fn is_address(text: &str) -> bool {
-    let t = text.trim();
-    !t.contains(char::is_whitespace) && ["http://", "https://", "data:", "file:"].iter().any(|p| t.starts_with(p))
 }

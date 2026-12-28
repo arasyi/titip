@@ -4,4 +4,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TITIP_PAGE");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rustc-env=TITIP_PAGE={page}");
+    #[cfg(windows)]
+    winresource::WindowsResource::new().set_icon("../assets/Titip.ico").set("ProductName", "Titip").set("FileDescription", "Titip")
+        .compile().expect("the icon");
 }

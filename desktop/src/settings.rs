@@ -1,6 +1,8 @@
 //! Preferences of this computer, and starting at login.
 use crate::config;
-use anyhow::{Context, Result};
+#[cfg(target_os = "macos")]
+use anyhow::Context;
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -48,6 +50,9 @@ impl Settings {
         config::write_private("settings.json", &serde_json::to_vec_pretty(self)?)
     }
 }
+
+#[cfg(windows)]
+pub use crate::win::setup::autostart;
 
 /// A launch agent starts Titip at login, and again after a crash but not after "Quit".
 #[cfg(target_os = "macos")]

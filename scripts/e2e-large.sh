@@ -3,9 +3,14 @@
 set -u
 root=${0:A:h:h}; bin=$root/desktop/target/debug/titip; port=${1:-8807}; part=${2:-}
 tmp=$(mktemp -d); fail=0; export TITIP_LAN=on
+if [[ -z $part ]]; then # all of them, side by side
+  trap 'kill ${${(v)jobstates##*:*:}%%=*} 2>/dev/null; rm -rf $tmp' EXIT; trap 'exit 1' TERM INT
+  for x in direct put refused; do $0 $port $x >$tmp/$x.txt 2>&1 & pids+=($!); port=$((port + 2)); done
+  for p in $pids; do wait $p || fail=1; done; cat $tmp/*.txt; exit $fail
+fi
 relay() { (cd $root/relay && exec npx wrangler dev --port $port --inspector-port $((port + 1000)) --var RELAY_KEY:k --persist-to $tmp/state) >$tmp/relay.log 2>&1 & relay_pid=$!; }
 killtree() { for c in $(pgrep -P $1); do killtree $c; done; kill $1 2>/dev/null; }
-trap 'for p in ${${(v)jobstates##*:*:}%%=*} $relay_pid; do killtree $p; done; rm -rf $tmp' EXIT
+trap 'for p in ${${(v)jobstates##*:*:}%%=*} $relay_pid; do killtree $p; done; rm -rf $tmp' EXIT; trap 'exit 1' TERM INT
 # wrangler sometimes exits with "address already in use", so start it again.
 relay; for i in {1..60}; do curl -sf localhost:$port/health >/dev/null && break; kill -0 $relay_pid 2>/dev/null || relay; sleep .5; done
 ok() { echo "ok    $1"; }; no() { echo "FAIL  $1"; fail=1; }
@@ -50,9 +55,6 @@ A get $b shared/mid.bin $tmp/got >/dev/null 2>$tmp/how && no "it came although i
 [[ -z $(ls -A $tmp/got) ]] && ok "and the other one keeps nothing" || no "kept: $(ls -A $tmp/got)"
 kill $l; wait $l 2>/dev/null
 ;;
-*) # all of them, side by side
-for x in direct put refused; do ($0 $port $x >$tmp/$x.txt 2>&1; echo $? >$tmp/$x.end) & port=$((port + 2)); done; wait ${${(v)jobstates##*:*:}%%=*}
-cat $tmp/{direct,put,refused}.txt; [[ $(cat $tmp/{direct,put,refused}.end | sort -u) == 0 ]] || fail=1; exit $fail;;
 esac
 (( fail )) && tail -20 $tmp/b.log $tmp/how
 exit $fail

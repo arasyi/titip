@@ -99,7 +99,7 @@ type_ click 883 323; sleep .5; shot switched; type_ click 925 188; sleep 1; shot
 expect "which can be allowed" 5 '[[ -s $tmp/b/control-token ]]'
 press start; expect "then F5 starts a talk" 5 'grep -q "key F5" "$tmp/win.log"'
 press resume >/dev/null; expect "Shift and F5 go on with it" 5 'grep -q "key F5 shift" "$tmp/win.log"'
-A ask "$b" '{"what":"control","key":"pointer","acts":[["type","Hi “é”…\nok"],["press","a",["control"]]]}' 2>/dev/null | tee "$tmp/typed"
+A ask "$b" '{"what":"control","key":"pointer","acts":[["type","Hi “é”…\nok"],["press","a",["control"]]]}' 2>&1 | tee "$tmp/typed"
 expect "text is typed" 5 'grep -q "text Hi \"\"...|ok" "$tmp/win.log"'; grep -q "“é” is not on the keyboard" "$tmp/typed" && ok "and what cannot be typed is said" || no "nothing is said"; expect "a shortcut" 5 'grep -q "key a  control" "$tmp/win.log"'
 A ask "$b" '{"what":"control","key":"pointer","acts":[["move",-3000,-3000],["move",640,400],["click","left",1],["scroll",0,-200]]}' 2>/dev/null
 expect "a click and scrolling" 5 'grep -q "button 1" "$tmp/win.log" && grep -q scroll "$tmp/win.log"'

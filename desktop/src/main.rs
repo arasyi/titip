@@ -179,7 +179,7 @@ fn main() -> Result<()> {
             let mut c = Config::load()?;
             if what == "unshare" {
                 let f = std::path::absolute(folder)?;
-                c.shares.retain(|x| *x != f && Some(x) != f.canonicalize().as_ref().ok());
+                c.shares.retain(|x| *x != f && Some(x) != browse::real(&f).as_ref().ok());
             } else {
                 let f = browse::can_share(folder.as_ref())?;
                 if !c.shares.contains(&f) {
@@ -318,17 +318,20 @@ fn ensure_new() -> Result<std::fs::File> {
     config::lock()
 }
 
+/// Asked for once, because finding it out can take a while.
 pub fn device_name() -> String {
-    let out = if cfg!(target_os = "macos") {
-        std::process::Command::new("scutil").args(["--get", "ComputerName"]).output()
-    } else {
-        std::process::Command::new("hostname").output()
-    };
-    out.ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Computer".into())
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        #[cfg(windows)]
+        let name = win::computer_name();
+        #[cfg(not(windows))]
+        let name = if cfg!(target_os = "macos") {
+            std::process::Command::new("scutil").args(["--get", "ComputerName"]).output()
+        } else {
+            std::process::Command::new("hostname").output()
+        }.ok().and_then(|o| String::from_utf8(o.stdout).ok());
+        name.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Computer".into())
+    }).clone()
 }
 
 fn stdin() -> Result<String> {

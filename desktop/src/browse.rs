@@ -57,7 +57,7 @@ fn marked(_: &Metadata) -> bool {
 }
 
 /// The real place of a file, without the prefix that Windows adds and many programs do not understand.
-fn real(p: &Path) -> std::io::Result<PathBuf> {
+pub fn real(p: &Path) -> std::io::Result<PathBuf> {
     let r = p.canonicalize()?;
     if cfg!(windows) && let Some(s) = r.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
         return Ok(match s.strip_prefix(r"UNC\") { Some(s) => format!(r"\\{s}").into(), None => s.into() });

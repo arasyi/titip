@@ -33,6 +33,29 @@ echo "copied on another device" | A send 2>/dev/null; expect "the app puts a tex
 (export TITIP_HOME; TITIP_HOME=$(w "$tmp/a"); exec "$bin" listen "$(w "$tmp/in")") >"$tmp/a.out" 2>/dev/null & l=$!; sleep 4; powershell -NoProfile -Command "Set-Clipboard 'copied in Windows'"; expect "and sends what is copied here" 15 'grep -q "copied in Windows" "$tmp/a.out"'
 powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; [Windows.Forms.Clipboard]::SetImage((New-Object Drawing.Bitmap 40,30))"; expect "also a picture" 20 'grep -q "^image" "$tmp/a.out"'
 kill $l; wait $l 2>/dev/null; sleep 14; shot app; TITIP_HOME=$(w "$tmp/b") "$bin" autostart on; TITIP_HOME=$(w "$tmp/b") reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' //v Titip >/dev/null && ok "it can start with Windows" || no autostart; "$bin" autostart off
+# The window has to react all the time: while a folder is chosen, and while a large file is sent.
+printf quit >"$tmp/b/signal"; wait $app 2>/dev/null; B unshare "$(w "$tmp/shared")" >/dev/null 2>&1; head -c 150000000 /dev/urandom >"$tmp/large.bin"
+B allow "$a" browse off >/dev/null
+export TITIP_SHOW=1 TITIP_TEST_JS="setTimeout(()=>send('allow',{id:s.others[0].id,what:'browse',on:true}),4000)"
+TITIP_HOME=$(w "$tmp/b") "$bin" 2>"$out/busy.log" & app=$!; unset TITIP_TEST_JS
+echo "      starting hostname takes $( { TIMEFORMAT=%R; time hostname >/dev/null; } 2>&1) s"; sleep 1; cat >"$tmp/watch.ps1" <<'P'
+param($seconds)
+Add-Type 'using System; using System.Text; using System.Runtime.InteropServices; public class W { public delegate bool F(IntPtr h, IntPtr p);
+[DllImport("user32.dll")] public static extern bool EnumWindows(F f, IntPtr p); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);
+public static IntPtr Find(string name) { IntPtr found = IntPtr.Zero; EnumWindows((h, p) => { var s = new StringBuilder(99); GetWindowText(h, s, 99); if (IsWindowVisible(h) && s.ToString() == name) { found = h; return false; } return true; }, IntPtr.Zero); return found; }
+public static long Wait(IntPtr h) { IntPtr r; var c = System.Diagnostics.Stopwatch.StartNew(); SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 0, 5000, out r); return c.ElapsedMilliseconds; } }'
+$h = [W]::Find('Titip'); $worst = 0; $n = 0; $dialog = 0; $end = (Get-Date).AddSeconds($seconds)
+while ((Get-Date) -lt $end) { $t = [W]::Wait($h); $n++; if ($t -gt $worst) { $worst = $t }; if ([W]::Find('Share a Folder') -ne [IntPtr]::Zero) { $dialog = 1 }; Start-Sleep -Milliseconds 20 }
+"$worst $n $dialog $h"
+P
+watch() { powershell -NoProfile -ExecutionPolicy Bypass -File "$(w "$tmp/watch.ps1")" "$1" | tr -d '\r'; }
+read -r worst n dialog h < <(watch 12); echo "      longest wait $worst ms in $n tries, window $h"; shot dialog
+[[ $dialog == 1 && $h != 0 && $worst -lt 400 ]] && ok "the window reacts while a folder is chosen" || no "a dialog blocks the window"
+A send-file "$(w "$tmp/large.bin")" "$b" 2>/dev/null & (sleep 1.5; shot moving) & read -r worst n dialog h < <(watch 10); echo "      longest wait $worst ms in $n tries"
+[[ $h != 0 && $worst -lt 400 ]] && ok "and while a large file comes" || no "a transfer blocks the window"
+cat "$out/busy.log"
 printf quit >"$tmp/b/signal"; expect "it ends when it is asked to" 10 '! kill -0 $app 2>/dev/null'
 cat "$out/app.log"; taskkill //F //IM workerd.exe >/dev/null 2>&1; kill %1 2>/dev/null
 exit $fail

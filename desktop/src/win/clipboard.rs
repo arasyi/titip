@@ -1,4 +1,4 @@
-//! The clipboard of Windows. Only touch this from the main thread.
+//! The clipboard of Windows. Reading waits for the program that owns it, so that belongs on a thread of its own.
 use super::{pictures, wide};
 use std::{ptr::null_mut, time::Duration};
 use windows_sys::Win32::{
@@ -24,6 +24,7 @@ pub enum Content {
     Picture(Vec<u8>, &'static str),
 }
 
+#[derive(Clone)]
 pub struct Clipboard {
     count: u32,
     png: u32,

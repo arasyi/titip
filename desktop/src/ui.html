@@ -47,7 +47,8 @@ nav button[aria-current=page] { background-color:var(--soft); color:var(--accent
 nav .n { margin-left:auto; font-size:11px; font-weight:600; min-width:18px; padding:1px 5px; border-radius:9px; background:var(--accent); color:var(--accent-text); text-align:center; }
 .places { margin:0 0 6px; display:flex; flex-direction:column; gap:1px; } .places button { height:26px; padding:0 10px 0 38px; font-size:12px; color:var(--dim); display:block; overflow:hidden; text-overflow:ellipsis; }
 .places button.here { color:var(--accent); font-weight:600; }
-.state { margin-top:auto; padding:8px 10px; display:flex; gap:9px; align-items:center; font-size:12px; color:var(--dim); }
+#now { display:block; width:100%; height:auto; flex:none; margin-top:auto; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--card); text-align:left; } #now[hidden] { display:none; } #now .name { font-size:12.5px; } #now .sub { font-size:12px; font-weight:400; margin-top:4px; } #now .sub { color:var(--dim); } #now .sub.bad { color:var(--bad); }
+#now:not([hidden]) + .state { margin-top:6px; } .state { margin-top:auto; padding:8px 10px; display:flex; gap:9px; align-items:center; font-size:12px; color:var(--dim); }
 .dot { width:8px; height:8px; border-radius:50%; background:var(--wait); flex:none; } .on .dot { background:var(--lan); } .error .dot { background:var(--bad); }
 main { flex:1; min-width:0; display:flex; flex-direction:column; } main > .notice { margin:16px 28px 0; }
 section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
@@ -178,6 +179,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
       <div class="places" id="places" hidden></div>
       <button data-tab="files"><svg class="i"><use href="#transfer"/></svg>Files<span class="n" id="moving" hidden></span></button>
       <button data-tab="settings"><svg class="i"><use href="#gear"/></svg>Settings</button></nav>
+    <button id="now" data-tab="files" title="Show all files" hidden></button>
     <div class="state" id="state" role="status"><span class="dot"></span><span></span></div></aside>
   <div id="toast" role="status"></div>
   <main>
@@ -401,6 +403,40 @@ function drawClips() {
 
 function render(next) { s = next; if (s.invite) deadline = Date.now() + s.invite.left * 1000; draw(); }
 
+/** Only how far the files are. This comes often, so nothing else is drawn again. */
+function moved(t) { s.transfers = t; drawMoves(); }
+
+function drawMoves() {
+  $("#transfers").replaceChildren(...s.transfers.map((f) => row(f.state === "failed" ? "warn" : f.incoming ? "down" : "up", f.name,
+    f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the other device${via(f)}, ${size(f.done)} of ${size(f.size)}` : "Waiting for the other device"), el("progress", { max: f.size || 1, value: f.done }))
+      : f.state === "active" ? el("div", {}, text(`${f.incoming ? "Receiving" : "Sending"}${via(f)}, ${size(f.done)} of ${size(f.size)}`), el("progress", { max: f.size || 1, value: f.done }))
+      : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}${via(f)}, ${size(f.size)}${f.note ? ". " + f.note : ""}`) : f.why === "cancelled" ? text("Cancelled") : text(f.why, "sub bad"),
+    f.path && f.state === "done" ? el("button", { textContent: s.windows ? "Show in Folder" : "Show in Finder", onclick: () => send("show", { id: f.id }) }) : f.canCancel ? el("button", { textContent: "Cancel", onclick: () => send("cancel", { id: f.id }) }) : null)));
+  if (!s.transfers.length) $("#transfers").append(blank("transfer", "No files yet", "Files you send or receive appear here."));
+  const going = s.transfers.filter((f) => f.state === "active" || f.state === "waiting").length; $("#moving").hidden = !going; $("#moving").textContent = going;
+  drawNow();
+}
+
+let last = null, ended = null; // what the files did when this was drawn last
+/** The files that are on their way, in the sidebar, so that they can be seen from everywhere. */
+function drawNow() {
+  const going = s.transfers.filter((f) => f.state === "active" || f.state === "waiting"), box = $("#now");
+  // Small files are here so soon that only their end can be seen.
+  const fresh = s.transfers.filter((f) => (f.state === "done" || f.state === "failed") && f.why !== "cancelled" && last && last.get(f.id) !== f.state);
+  last = new Map(s.transfers.map((f) => [f.id, f.state]));
+  if (fresh.length) { clearTimeout(ended?.timer); ended = { f: fresh[0], timer: setTimeout(() => { ended = null; drawNow(); }, fresh[0].state === "done" ? 6000 : 15000) }; }
+  box.hidden = !going.length && !ended;
+  if (going.length) {
+    const all = going.reduce((n, f) => n + f.size, 0), done = going.reduce((n, f) => n + f.done, 0), f = going[0];
+    const verb = going.every((f) => f.incoming) ? "Receiving" : going.some((f) => f.incoming) ? "Moving" : "Sending";
+    const sub = done ? `${Math.floor(done * 100 / (all || 1))}% of ${size(all)}` : "Starting…";
+    box.replaceChildren(text(`${verb} ${going.length > 1 ? count(going.length, "file") : f.name}`, "name one"), el("progress", { max: all || 1, value: done }), text(sub));
+  } else if (ended) {
+    const f = ended.f, ok = f.state === "done";
+    box.replaceChildren(text(f.name, "name one"), text(ok ? (f.incoming ? "Received" : "Sent") : f.incoming ? "Not received" : "Not sent", ok ? "sub" : "sub bad"));
+  }
+}
+
 let fading, toasted = "";
 /** Shows a message for a while. Pointing at it keeps it, and a click closes it. */
 function toast(t) {
@@ -452,13 +488,7 @@ function draw() {
   const t = $("#target");
   t.replaceChildren(el("option", { value: "", textContent: "To all devices" }), ...s.others.filter((d) => d.files).map((d) => el("option", { value: d.id, textContent: "To " + d.name })));
   t.value = s.target ?? "";
-  $("#transfers").replaceChildren(...s.transfers.map((f) => row(f.state === "failed" ? "warn" : f.incoming ? "down" : "up", f.name,
-    f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the other device${via(f)}, ${size(f.done)} of ${size(f.size)}` : "Waiting for the other device"), el("progress", { max: f.size || 1, value: f.done }))
-      : f.state === "active" ? el("div", {}, text(`${f.incoming ? "Receiving" : "Sending"}${via(f)}, ${size(f.done)} of ${size(f.size)}`), el("progress", { max: f.size || 1, value: f.done }))
-      : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}${via(f)}, ${size(f.size)}${f.note ? ". " + f.note : ""}`) : f.why === "cancelled" ? text("Cancelled") : text(f.why, "sub bad"),
-    f.path && f.state === "done" ? el("button", { textContent: s.windows ? "Show in Folder" : "Show in Finder", onclick: () => send("show", { id: f.id }) }) : f.canCancel ? el("button", { textContent: "Cancel", onclick: () => send("cancel", { id: f.id }) }) : null)));
-  if (!s.transfers.length) $("#transfers").append(blank("transfer", "No files yet", "Files you send or receive appear here."));
-  const going = s.transfers.filter((f) => f.state === "active" || f.state === "waiting").length; $("#moving").hidden = !going; $("#moving").textContent = going;
+  drawMoves();
 
   drawClips(); drawBrowse();
 
@@ -477,7 +507,7 @@ const b = { on: "", path: "", find: "", entries: [], total: 0, places: [], trash
 const who = () => s.others.find((d) => d.id === b.on)?.name ?? "the other device";
 let dropAt = "null", held = null, foot = null, looking = -1, sentUp = new Set();
 const full = (e) => b.path ? b.path + "/" + e.name : e.name;
-const base = (p) => p.slice(p.lastIndexOf("/") + 1);
+const base = (p) => p.slice(Math.max(p.lastIndexOf("/"), s.windows ? p.lastIndexOf("\\") : -1) + 1);
 const TYPES = { image: "jpg jpeg png gif webp heic heif bmp dng avif", video: "mp4 mov mkv webm 3gp avi m4v", audio: "mp3 m4a ogg opus wav flac aac" };
 const type = (e) => e.dir ? "folder" : Object.keys(TYPES).find((t) => TYPES[t].split(" ").includes(e.name.split(".").pop().toLowerCase())) ?? "file";
 const count = (n, one = "item") => `${n.toLocaleString()} ${one}${n === 1 ? "" : "s"}`;

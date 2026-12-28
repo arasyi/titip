@@ -9,6 +9,7 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    cell::{Cell, RefCell},
     collections::HashMap,
     fs,
     path::PathBuf,
@@ -31,6 +32,8 @@ use tray_icon::{
 use wry::{DragDropEvent, WebView, WebViewBuilder};
 
 const POLL: Duration = Duration::from_millis(300);
+const DRAW: Duration = Duration::from_millis(100);
+const SLOW: Duration = Duration::from_millis(250);
 /// Apps clear the clipboard, write the text, and may then mark it as private, but only the first
 /// step is signalled. So wait before reading, and keep looking for a while if there is no text yet.
 const SETTLE: Duration = Duration::from_millis(200);
@@ -40,7 +43,31 @@ const MAX_TRANSFERS: usize = 50;
 /// How many of the last clips are in the menu.
 const IN_MENU: usize = 10;
 
+/// What a file or folder is chosen for.
+enum Pick {
+    Send { to: Option<String>, dir: Option<String> },
+    /// To share it, and maybe to let this device browse then.
+    Share(Option<String>),
+    ReceiveIn,
+}
+
+/// Why the clipboard is read.
+enum Read {
+    /// Something was copied, this long ago. The number says which copy it was.
+    Copied(Duration, u64),
+    /// The user wants to send it.
+    Send(Option<String>),
+}
+
+/// What the window does not show yet.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Stale { Nothing, Transfers, Everything }
+
 enum Ui {
+    #[cfg(windows)]
+    Picked(Pick, Result<Vec<PathBuf>, String>),
+    #[cfg(windows)]
+    Read(Content, Read),
     /// The number tells events of an earlier connection apart.
     Net(u32, Event),
     Menu(MenuEvent),
@@ -127,7 +154,7 @@ struct Wanted {
     time: u64,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Status {
     Wait,
     On,
@@ -185,6 +212,13 @@ struct App {
     /// What is happening with updates, for the settings page.
     updating: String,
     next_check: Instant,
+    stale: Cell<Stale>,
+    /// What the tray icon shows, because changing it is slow on Windows.
+    in_tray: RefCell<String>,
+    /// A dialog is open.
+    picking: bool,
+    #[cfg(windows)]
+    reading: bool,
 }
 
 pub fn run() -> Result<()> {
@@ -262,6 +296,11 @@ pub fn run() -> Result<()> {
         update: None,
         updating: String::new(),
         next_check: Instant::now() + Duration::from_secs(20),
+        stale: Cell::new(Stale::Nothing),
+        in_tray: RefCell::default(),
+        picking: false,
+        #[cfg(windows)]
+        reading: false,
     };
     // In the background, because macOS may first ask whether Titip can use this folder.
     let (dir, start) = (app.settings.receive_dir.clone(), std::time::SystemTime::now());
@@ -271,11 +310,12 @@ pub fn run() -> Result<()> {
         app.ready = true;
         app.connect(Config::load()?);
     }
-    let mut next_poll = Instant::now();
+    let (mut next_poll, mut next_draw) = (Instant::now(), Instant::now());
 
     events.run(move |event, target, flow| {
         let _keep = &lock;
         *flow = ControlFlow::Wait;
+        let began = Instant::now();
         match event {
             // macOS wants menus and the status item created once the loop is running.
             TaoEvent::NewEvents(StartCause::Init) => {
@@ -314,6 +354,13 @@ pub fn run() -> Result<()> {
             TaoEvent::UserEvent(Ui::Checked(r, asked)) => app.on_checked(r, asked),
             TaoEvent::UserEvent(Ui::Copied { got, copy, to }) => app.on_copied(got, copy, to),
             TaoEvent::UserEvent(Ui::Arrived { id, ts, from, got }) => app.on_arrived(id, ts, from, got),
+            #[cfg(windows)]
+            TaoEvent::UserEvent(Ui::Picked(what, got)) => app.on_picked(what, got),
+            #[cfg(windows)]
+            TaoEvent::UserEvent(Ui::Read(got, why)) => {
+                app.reading = false;
+                app.on_read(got, why);
+            }
             TaoEvent::UserEvent(Ui::Small { id, data }) => if let Some((_, view)) = &app.page {
                 let _ = view.evaluate_script(&format!("small({}, {})", json!(id), json!(data)));
             },
@@ -348,8 +395,15 @@ pub fn run() -> Result<()> {
                 _ => {}
             }
         }
+        // Many things can change at once, and drawing takes longer than that.
+        if app.stale.get() != Stale::Nothing && Instant::now() >= next_draw {
+            app.draw();
+            next_draw = Instant::now() + DRAW;
+        }
+        // Meanwhile the window does not react. Dialogs on the Mac count, too, but there that is expected.
+        if began.elapsed() > SLOW && cfg!(windows) { eprintln!("the window had to wait for {} ms", began.elapsed().as_millis()) }
         if *flow != ControlFlow::Exit {
-            *flow = ControlFlow::WaitUntil(next_poll);
+            *flow = ControlFlow::WaitUntil(if app.stale.get() == Stale::Nothing { next_poll } else { next_poll.min(next_draw) });
         }
     })
 }
@@ -515,7 +569,11 @@ impl App {
                     eprintln!("transfer failed: {why}");
                 }
                 match self.transfers.iter_mut().find(|x| x.id == t.id) {
-                    Some(x) => *x = t,
+                    Some(x) => {
+                        let only_more = x.state == t.state && x.note == t.note;
+                        *x = t;
+                        if only_more { return self.outdated(Stale::Transfers) }
+                    }
                     None => {
                         self.transfers.insert(0, t);
                         self.transfers.truncate(MAX_TRANSFERS);
@@ -533,7 +591,7 @@ impl App {
             }
             Event::Left => {
                 self.reset();
-                self.notice = "This Mac has left the group.".into();
+                self.notice = "This computer has left the group.".into();
             }
             Event::Idle => return,
         }
@@ -600,8 +658,8 @@ impl App {
                 self.command(Cmd::InviteAs(guest));
             }
             Do::Role { id, guest } => self.command(Cmd::Role { id, guest }),
-            // Without a folder there would be nothing to see.
-            Do::Allow { what, on: true, .. } if what == "browse" && self.shares.is_empty() && !self.pick_share() => {}
+            // Without a folder there would be nothing to see, so that comes first.
+            Do::Allow { id, what, on: true } if what == "browse" && self.shares.is_empty() => self.pick(Pick::Share(Some(id))),
             Do::Allow { id, what, on } => {
                 if on && (what == "control" || what == "pointer") { keys::request() }
                 self.command(Cmd::Allow { id, what, on });
@@ -614,7 +672,7 @@ impl App {
                 self.settings.updates = on;
                 self.save_settings();
             }
-            Do::Share => drop(self.pick_share()),
+            Do::Share => self.pick(Pick::Share(None)),
             Do::Unshare { path } => self.command(Cmd::Unshare(path)),
             Do::CancelInvite => self.cancel_invite(),
             Do::Remove { id } => self.command(Cmd::Remove(id)),
@@ -651,16 +709,8 @@ impl App {
                 });
                 return;
             }
-            Do::PickFiles { to } => {
-                if let Some(files) = rfd::FileDialog::new().set_title("Send Files").pick_files() {
-                    self.send_files(files, to, None);
-                }
-            }
-            Do::Upload { to, dir } => {
-                if let Some(files) = rfd::FileDialog::new().set_title("Add Files").pick_files() {
-                    self.send_files(files, Some(to), Some(dir));
-                }
-            }
+            Do::PickFiles { to } => self.pick(Pick::Send { to, dir: None }),
+            Do::Upload { to, dir } => self.pick(Pick::Send { to: Some(to), dir: Some(dir) }),
             // The page shows these by itself, so there is nothing to update.
             Do::Check => {
                 self.command(Cmd::Check);
@@ -712,14 +762,7 @@ impl App {
                     self.notice = format!("Cannot change this: {e:#}");
                 }
             }
-            Do::PickDir => {
-                let dialog = rfd::FileDialog::new().set_directory(&self.settings.receive_dir);
-                if let Some(d) = dialog.pick_folder() {
-                    self.settings.receive_dir = d.clone();
-                    self.command(Cmd::ReceiveIn(d));
-                    self.save_settings();
-                }
-            }
+            Do::PickDir => self.pick(Pick::ReceiveIn),
             Do::Rename { name } => self.command(Cmd::Rename(name)),
             // A device that was already removed has nobody to tell.
             Do::Leave if self.status.0 == Status::Error => self.reset(),
@@ -731,18 +774,58 @@ impl App {
         self.show_status();
     }
 
-    /// Lets the user choose a folder for others. Returns whether that worked.
-    fn pick_share(&mut self) -> bool {
-        let dialog = rfd::FileDialog::new().set_title("Share a Folder").set_directory(&self.settings.receive_dir);
-        let Some(f) = dialog.pick_folder() else { return false };
-        match crate::browse::can_share(&f) {
-            Ok(f) => self.command(Cmd::Share(f)),
-            Err(e) => {
-                self.notice = format!("This folder is not shared: {e:#}");
-                return false;
-            }
+    /// Lets the user choose files or a folder. `on_picked` gets them.
+    fn pick(&mut self, what: Pick) {
+        if std::mem::replace(&mut self.picking, true) { return }
+        let dialog = rfd::FileDialog::new();
+        #[cfg(windows)]
+        let dialog = match &self.page { Some((window, _)) => dialog.set_parent(window), None => dialog };
+        let start = self.settings.receive_dir.clone();
+        let ask = move || {
+            let got = match &what {
+                Pick::Send { dir, .. } => Ok(dialog.set_title(if dir.is_some() { "Add Files" } else { "Send Files" }).pick_files().unwrap_or_default()),
+                Pick::ReceiveIn => Ok(dialog.set_directory(start).pick_folder().into_iter().collect()),
+                Pick::Share(_) => dialog.set_title("Share a Folder").set_directory(start).pick_folder().map(|f| crate::browse::can_share(&f))
+                    .transpose().map(|f| f.into_iter().collect()).map_err(|e| format!("This folder is not shared: {e:#}")),
+            };
+            (what, got)
+        };
+        // macOS only allows dialogs on the main thread, and keeps the window alive meanwhile. Windows needs its own for that.
+        #[cfg(target_os = "macos")]
+        {
+            let (what, got) = ask();
+            self.on_picked(what, got);
         }
-        true
+        #[cfg(windows)]
+        {
+            let proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                let (what, got) = ask();
+                let _ = proxy.send_event(Ui::Picked(what, got));
+            });
+        }
+    }
+
+    fn on_picked(&mut self, what: Pick, got: Result<Vec<PathBuf>, String>) {
+        self.picking = false;
+        match got {
+            Err(why) => self.notice = why,
+            Ok(files) => match (what, files.first().cloned()) {
+                (_, None) => {} // cancelled
+                (Pick::Send { to, dir }, _) => self.send_files(files, to, dir),
+                (Pick::Share(browser), Some(f)) => {
+                    self.command(Cmd::Share(f));
+                    // Without a folder there would have been nothing to see.
+                    if let Some(id) = browser { self.command(Cmd::Allow { id, what: "browse".into(), on: true }) }
+                }
+                (Pick::ReceiveIn, Some(d)) => {
+                    self.settings.receive_dir = d.clone();
+                    self.command(Cmd::ReceiveIn(d));
+                    self.save_settings();
+                }
+            },
+        }
+        self.show_status();
     }
 
     fn save_settings(&mut self) {
@@ -769,8 +852,32 @@ impl App {
         }
     }
 
-    fn send_clipboard(&mut self, to: Option<String>) {
-        match self.clip.read() {
+    fn send_clipboard(&mut self, to: Option<String>) { self.read(Read::Send(to)) }
+
+    /// Looks what is on the clipboard. `on_read` gets it.
+    fn read(&mut self, why: Read) {
+        #[cfg(target_os = "macos")]
+        self.on_read(self.clip.read(), why);
+        // Here the program that owns the clipboard may only make its content now, and can take long for that.
+        #[cfg(windows)]
+        {
+            if matches!(why, Read::Copied(..)) && self.reading { return }
+            self.reading = true;
+            let (clip, proxy) = (self.clip.clone(), self.proxy.clone());
+            std::thread::spawn(move || drop(proxy.send_event(Ui::Read(clip.read(), why))));
+        }
+    }
+
+    fn on_read(&mut self, got: Content, why: Read) {
+        match why {
+            Read::Send(to) => self.send_read(got, to),
+            // Something else may have been copied, or have come, in the meantime.
+            Read::Copied(since, copy) => if copy == self.copies && self.copied.is_some() { self.take_read(got, since) },
+        }
+    }
+
+    fn send_read(&mut self, got: Content, to: Option<String>) {
+        match got {
             Content::Nothing => self.notice = "There is no text or picture on the clipboard.".into(),
             Content::Private => self.notice = "This is marked as private, so it is not sent.".into(),
             Content::Text(t) if t.len() > MAX_TEXT => self.notice = "The text is too large to send.".into(),
@@ -915,8 +1022,12 @@ impl App {
             self.copied = Some(Instant::now());
         }
         let Some(since) = self.copied.map(|t| t.elapsed()).filter(|&d| d >= SETTLE) else { return };
+        self.read(Read::Copied(since, self.copies));
+    }
+
+    fn take_read(&mut self, got: Content, since: Duration) {
         let share = self.settings.auto_send && self.ready;
-        match self.clip.read() {
+        match got {
             Content::Nothing if since <= GIVE_UP => return,
             Content::Nothing | Content::Private => {}
             Content::Text(t) if t.len() > MAX_TEXT => if share {
@@ -953,7 +1064,7 @@ impl App {
     }
 
     fn build_page(&self, target: &EventLoopWindowTarget<Ui>) -> Result<(Window, WebView)> {
-        let hidden = cfg!(debug_assertions) && std::env::var_os("TITIP_TEST_JS").is_some();
+        let hidden = cfg!(debug_assertions) && std::env::var_os("TITIP_TEST_JS").is_some() && std::env::var_os("TITIP_SHOW").is_none();
         let window = WindowBuilder::new()
             .with_title("Titip")
             .with_inner_size(LogicalSize::new(920.0, 640.0))
@@ -994,6 +1105,16 @@ impl App {
         Ok((window, view))
     }
 
+    /// The files, for the page.
+    fn moves(&self) -> Vec<Value> {
+        self.transfers.iter().map(|t| json!({
+            "id": t.id, "name": t.name, "incoming": t.incoming, "size": t.size, "done": t.done,
+            "state": match &t.state { Progress::Waiting => "waiting", Progress::Active => "active", Progress::Done => "done", _ => "failed" },
+            "why": if let Progress::Failed(w) = &t.state { w } else { "" },
+            "path": t.path.is_some(), "note": t.note, "canCancel": t.can_cancel, "direct": t.direct,
+        })).collect()
+    }
+
     fn state(&self) -> Value {
         let device = |d: &Device| json!({ "id": d.id, "name": d.name, "guest": d.guest, "clip": d.clip() });
         let invite = self.invite.as_ref().map(|(code, at)| {
@@ -1001,12 +1122,6 @@ impl App {
                 .min_dimensions(240, 240).build()).unwrap_or_default();
             json!({ "svg": svg, "guest": self.invite_guest, "left": INVITE_TTL_S.saturating_sub(at.elapsed().as_secs()) })
         });
-        let transfers: Vec<_> = self.transfers.iter().map(|t| json!({
-            "id": t.id, "name": t.name, "incoming": t.incoming, "size": t.size, "done": t.done,
-            "state": match &t.state { Progress::Waiting => "waiting", Progress::Active => "active", Progress::Done => "done", _ => "failed" },
-            "why": if let Progress::Failed(w) = &t.state { w } else { "" },
-            "path": t.path.is_some(), "note": t.note, "canCancel": t.can_cancel, "direct": t.direct,
-        })).collect();
         json!({
             "ready": self.ready,
             "trying": !self.ready && self.send.is_some(),
@@ -1037,7 +1152,7 @@ impl App {
             "updating": self.updating,
             "update": self.update.as_ref().map(|u| json!({ "version": u.version, "notes": u.notes })),
             "invite": invite,
-            "transfers": transfers,
+            "transfers": self.moves(),
             "target": self.target,
             "view": self.settings.view,
             "sort": self.settings.sort,
@@ -1065,8 +1180,21 @@ impl App {
     }
 
     /// Brings the menu bar item and the window up to date.
-    fn show_status(&self) {
-        if let Some(t) = &self.tray {
+    fn show_status(&self) { self.outdated(Stale::Everything) }
+
+    fn outdated(&self, what: Stale) {
+        if what > self.stale.get() { self.stale.set(what) }
+    }
+
+    fn draw(&self) {
+        if self.stale.replace(Stale::Nothing) == Stale::Transfers {
+            if let Some((_, view)) = &self.page {
+                let _ = view.evaluate_script(&format!("moved({})", json!(self.moves())));
+            }
+            return;
+        }
+        let new = format!("{:?}", (self.shown(), self.settings.auto_send, self.update.as_ref().map(|u| &u.version)));
+        if let Some(t) = self.tray.as_ref().filter(|_| self.in_tray.replace(new.clone()) != new) {
             t.status.set_text(self.shown().1);
             t.pause.set_checked(!self.settings.auto_send);
             t.update.set_text(match &self.update {

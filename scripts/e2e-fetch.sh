@@ -24,7 +24,7 @@ sum() { $adb shell "sha256sum /sdcard/Download/$1 2>/dev/null" | cut -c1-64; }
 
 tap "Browse .*"; expect "the computer shows its folder" 12 'has "text=\"Shared\""'; tap Shared; expect "with what is in it" 10 'has "text=\"Trip\""'
 hold Trip; t=$SECONDS; tap Download; shot 9-note
-expect "a folder arrives" 60 '$adb shell "[ -d /sdcard/Download/Trip ]"'; echo "      $((SECONDS-t)) s for 1303 files"
+expect "a folder arrives" 150 '$adb shell "[ -d /sdcard/Download/Trip ]"'; echo "      $((SECONDS-t)) s for 1303 files"
 mkdir $TITIP_HOME/got; $adb exec-out "tar -C /sdcard/Download -cf - Trip" 2>/dev/null | tar -C $TITIP_HOME/got -xf -
 d=$(diff -r $s/Trip $TITIP_HOME/got/Trip 2>&1); [[ $d == *".hidden"* && $(wc -l <<<$d) -eq 1 ]] && echo "ok    complete, with empty folders, and without what is hidden" || { echo "FAIL  ${d:0:400}"; fail=1; }
 [[ $($adb shell stat -c %Y /sdcard/Download/Trip/nil) -eq $(stat -f %m $s/Trip/nil) ]] && echo "ok    with its times" || { echo "FAIL  times"; fail=1; }

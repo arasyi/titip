@@ -154,16 +154,26 @@ class Remote(
         if (j in jobs && !j.failed(file, weight, now)) end(j, why)
     }
 
+    /** Parts that came to the relay while this phone still tried to get them directly. They are used, or discarded, after that. */
+    private val late = mutableMapOf<String, () -> Unit>()
+
     /** Parts of a folder can be fetched: directly, or from the relay. [answer] is told whether that worked. */
     fun bundle(from: String, m: JSONObject, files: Files, direct: Boolean, answer: (Boolean) -> Unit) {
         val file = m.getString("file")
         val j = jobs.find { it.on == from && it.has(file) }
-        val (part, to) = j?.arrived(file) ?: return if (direct) answer(false) else files.discard(file)
+        val again = { bundle(from, m, files, false, answer) }
+        val (part, to) = j?.arrived(file) ?: return if (direct) answer(false) else if (j != null) late.set(file, again) else files.discard(file)
         j.direct = direct
         var got = emptyList<Int>()
-        files.receiveBundle(from.takeIf { direct }, m, { j.working { part } }, { f -> got = j.working { FolderJob.unpack(f.inputStream(), to) } }) { why ->
-            if (why == null) j.unpacked(file, got) else if (direct) j.lost(file, now) else batchFailed(j, file, why, 1)
-            answer(why == null)
+        var came = false
+        files.receiveBundle(from.takeIf { direct }, m, { j.working { part } }, { f ->
+            // Many small files take long to write. The other device must not send them again meanwhile.
+            main.post { came = true; answer(true) }
+            got = j.working { FolderJob.unpack(f.inputStream(), to) }
+        }) { why ->
+            if (why == null) j.unpacked(file, got) else if (direct && !came) j.lost(file, now) else batchFailed(j, file, why, 1)
+            if (!came) answer(false)
+            late.remove(file)?.invoke()
             carryOn(j)
         }
     }

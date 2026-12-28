@@ -18,6 +18,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.os.SystemClock
 
 private const val CHANNEL = "sync"
@@ -166,5 +167,8 @@ class QuietReceiver : BroadcastReceiver() {
 }
 
 class StartReceiver : BroadcastReceiver() {
-    override fun onReceive(c: Context, i: Intent) = (c.applicationContext as TitipApp).start()
+    override fun onReceive(c: Context, i: Intent) {
+        // Android allows this only for a short time after an update. If that is over, it starts when it is opened.
+        try { (c.applicationContext as TitipApp).start() } catch (e: IllegalStateException) { Log.i("Titip", "cannot start by itself: $e") }
+    }
 }

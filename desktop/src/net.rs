@@ -383,6 +383,9 @@ pub struct Client {
     serves: Arc<Semaphore>,
     /// Large files take long, so the others do not wait for them.
     large: Arc<Semaphore>,
+    /// Parts of a folder that came another way while this computer still tried to get them directly.
+    /// They are used, or dropped, after that.
+    late: HashMap<String, (String, u64, Key32, At)>,
     /// To stop files that are on their way out.
     sending: HashMap<String, Arc<Notify>>,
     pictures: Arc<Semaphore>,
@@ -406,6 +409,7 @@ impl Client {
             serving: Arc::default(),
             serves: Arc::new(Semaphore::new(3)),
             large: Arc::new(Semaphore::new(1)),
+            late: HashMap::new(),
             sending: HashMap::new(),
             pictures: Arc::new(Semaphore::new(4)),
             near: Near::load(&cfg),
@@ -866,8 +870,12 @@ impl Client {
     fn receive_bundle(&mut self, from: &str, file: String, size: u64, key: Key32, at: At) {
         let (Some(own), Ok(http)) = (self.own.upgrade(), self.source(at)) else { return };
         let (relay, direct) = (self.announced(at), at != At::Relay);
-        let job = self.jobs.iter_mut().find(|j| j.on == from && j.has(&file));
-        let Some((part, to)) = job.and_then(|j| { j.direct = Some(direct); j.arrived(&file) }) else {
+        let mut job = self.jobs.iter_mut().find(|j| j.on == from && j.has(&file));
+        let Some((part, to)) = job.as_mut().and_then(|j| { let a = j.arrived(&file)?; j.direct = Some(direct); Some(a) }) else {
+            if job.is_some() && at != At::There {
+                self.late.insert(file, (from.to_owned(), size, key, at));
+                return;
+            }
             // Cancelled, or from before a restart.
             tokio::spawn(async move {
                 http.drop_file(&file).await;
@@ -887,6 +895,8 @@ impl Client {
                     None => Err(anyhow::anyhow!("no way there")),
                 };
                 let ok = got.is_ok();
+                // Before the files are written, which can take long: the other device must not send them again meanwhile.
+                let _ = own.send(Cmd::Taken { from: from.clone(), file: file.clone(), ok, bundle: true });
                 if ok {
                     let got = folder::unpack(&part, &to).map_err(|e| format!("{e:#}"));
                     let _ = own.send(Cmd::Unpacked { file: file.clone(), got });
@@ -894,7 +904,6 @@ impl Client {
                     near.failed(&from);
                 }
                 let _ = std::fs::remove_file(part);
-                let _ = own.send(Cmd::Taken { from, file, ok, bundle: true });
                 return;
             }
             let got = http.download_to(&part, &file, &key, size, progress).await
@@ -1252,6 +1261,7 @@ impl Client {
                     self.active -= 1; // otherwise `Unpacked` has counted it
                     if let Some(j) = self.jobs.iter_mut().find(|j| j.has(&file)) { j.lost(&file, now_ms()) }
                 }
+                if let Some((from, size, key, at)) = self.late.remove(&file) { self.receive_bundle(&from, file.clone(), size, key, at) }
                 self.queue_live(format!("offered-{file}"), &from, &Plain::Offered { file, ok });
             }
             Cmd::Worked { req, answer } => {

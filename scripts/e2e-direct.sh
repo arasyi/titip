@@ -27,7 +27,10 @@ sum() { shasum -a 256 | cut -c1-64; }
 broken() {
   local name=$1 s=$SECONDS; shift; $adb logcat -c
   "$@" > $TITIP_HOME/out 2> $TITIP_HOME/how & local t=$!
-  sleep 3; rule -I; wait $t && echo "ok    $name finishes without the local network ($((SECONDS-s)) s)" || { echo "FAIL  $name"; cat $TITIP_HOME/how; fail=1; }
+  if [[ $1 == $bin && $2 == get ]]; then # until some of it has come
+    for i in {1..150}; do (( $(find $TITIP_HOME/incoming -type f 2>/dev/null | wc -l) > 5 )) && break; sleep .1; done
+  else sleep 3; fi
+  rule -I; wait $t && echo "ok    $name finishes without the local network ($((SECONDS-s)) s)" || { echo "FAIL  $name"; cat $TITIP_HOME/how; fail=1; }
   grep -q "local network" $TITIP_HOME/how && { echo "FAIL  $name was not interrupted"; fail=1; }
   $adb logcat -d -s Titip | grep -q "not possible directly" && echo "ok    $name was interrupted halfway" || { echo "FAIL  $name: not halfway"; fail=1; }
   rule -D; }

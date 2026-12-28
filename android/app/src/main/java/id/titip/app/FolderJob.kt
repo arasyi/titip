@@ -8,6 +8,9 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /** Files from this size on are cut up, too. */
 const val BATCH = 48L * CHUNK
@@ -44,6 +47,8 @@ class FolderJob(val on: String, path: String, private val dir: File, large: Entr
     private val items = mutableListOf<Item>()
     private val todo = ArrayDeque<Batch>()
     private val running = mutableMapOf<String, Running>()
+    /** Shared by the batches, so that one can begin while another is unpacked. Only [end] needs it alone. */
+    private val lock = ReentrantReadWriteLock()
     private var ended = false // under the lock
 
     init {
@@ -138,9 +143,10 @@ class FolderJob(val on: String, path: String, private val dir: File, large: Entr
     fun silent(now: Long, after: Long) = running.filterValues { r -> r.news?.let { now - it > after } == true }.keys.toList()
 
     /** On any thread: does something in the hidden folder, unless that is gone. */
-    fun <T> working(what: () -> T): T = synchronized(work) {
+    fun <T> working(what: () -> T): T = lock.read {
         if (ended) throw IOException("cancelled")
-        if (!work.isDirectory && !work.mkdirs()) throw IOException("Cannot save to Downloads")
+        work.mkdirs()
+        if (!work.isDirectory) throw IOException("Cannot save to Downloads")
         what()
     }
 
@@ -166,7 +172,7 @@ class FolderJob(val on: String, path: String, private val dir: File, large: Entr
     }
 
     /** On any thread: removes what is unfinished. */
-    fun end() = synchronized(work) { ended = true; work.deleteRecursively(); Unit }
+    fun end() = lock.write { ended = true; work.deleteRecursively(); Unit }
 
     companion object {
         /** Where a path from another device goes below the hidden folder. */

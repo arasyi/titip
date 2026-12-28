@@ -98,10 +98,9 @@ class Files(
 
     /** [stop] interrupts what still runs. That must not end the app, whatever it was doing. */
     private fun pool(threads: Int) = Executors.newFixedThreadPool(threads) { work ->
-        Thread(work).apply {
-            setUncaughtExceptionHandler { t, e ->
-                if (stopped) Log.i("Titip", "stopped while working: $e") else Thread.getDefaultUncaughtExceptionHandler()?.uncaughtException(t, e)
-            }
+        Thread {
+            // Not with a handler for the thread: Android would still report a crash.
+            try { work.run() } catch (e: Throwable) { if (stopped) Log.i("Titip", "stopped while working: $e") else throw e }
         }
     }
 

@@ -20,6 +20,7 @@ fi
 root=$(cd "$(dirname "$0")/.." && pwd); bin=$root/desktop/target/debug/titip; out=$1; fail=0; tmp=$(mktemp -d)
 ok() { echo "ok    $1"; }; no() { echo "FAIL  $1"; fail=1; }
 expect() { local i; for ((i = 0; i < $2 * 4; i++)); do eval "$3" && { ok "$1"; return; }; sleep .25; done; no "$1"; shot "fail-${1// /-}"; }
+gsettings set org.gnome.shell welcome-dialog-last-shown-version 99999
 gnome-shell --headless --unsafe-mode --virtual-monitor 1280x800 >"$out/gnome.log" 2>&1 & 
 for i in {1..60}; do [[ -S $XDG_RUNTIME_DIR/wayland-0 ]] && ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* >/dev/null 2>&1 && break; sleep .5; done; sleep 4
 export WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 XAUTHORITY; XAUTHORITY=$(ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.*)
@@ -34,7 +35,12 @@ from gi.repository import Gio, GLib
 b = Gio.bus_get_sync(Gio.BusType.SESSION); n = 'org.gnome.Mutter.RemoteDesktop'
 c = lambda path, i, m, a=None: b.call_sync(n, path, i, m, a, None, 0, 5000, None)
 s = c('/org/gnome/Mutter/RemoteDesktop', n, 'CreateSession').unpack()[0]; S = n + '.Session'; c(s, S, 'Start')
+def click(x, y):
+    # There is no other way to say where, without a picture of the screen.
+    for d in ((-4000, -4000), (x, y)): c(s, S, 'NotifyPointerMotionRelative', GLib.Variant('(dd)', d)); time.sleep(.1)
+    for down in (True, False): c(s, S, 'NotifyPointerButton', GLib.Variant('(ib)', (0x110, down))); time.sleep(.05)
 for l in sys.stdin:
+    if l.startswith('click'): click(*map(float, l.split()[1:])); continue
     k = [int(x, 16) for x in l.split()]
     for x in k: c(s, S, 'NotifyKeyboardKeysym', GLib.Variant('(ub)', (x, True)))
     for x in reversed(k): c(s, S, 'NotifyKeyboardKeysym', GLib.Variant('(ub)', (x, False)))
@@ -87,8 +93,7 @@ head -c 3000000 /dev/urandom >"$tmp/one.bin"; A send-file "$tmp/one.bin" "$b" 2>
 : >"$tmp/win.log"; press() { A ask "$b" "{\"what\":\"control\",\"key\":\"$1\"}" 2>&1; }
 press start | tee "$tmp/first" | grep -q "asks whether" && ok "GNOME asks first" || no "first press: $(cat "$tmp/first")"
 sleep 2; leave; shot asks
-# To the switch, on, and then to the button.
-type_ ff09; shot tab1; type_ ff09; shot tab2; type_ ff09; shot tab3; type_ 20; shot switched; type_ ff0d; sleep 1; shot shared
+type_ click 883 323; sleep .5; shot switched; type_ click 925 188; sleep 1; shot shared
 expect "which can be allowed" 5 '[[ -s $tmp/b/control-token ]]'
 press start; expect "then F5 starts a talk" 5 'grep -q "key F5" "$tmp/win.log"'
 press resume >/dev/null; expect "Shift and F5 go on with it" 5 'grep -q "key F5 shift" "$tmp/win.log"'
@@ -98,8 +103,20 @@ A ask "$b" '{"what":"control","key":"pointer","acts":[["move",-3000,-3000],["mov
 expect "a click and scrolling" 5 'grep -q "button 1" "$tmp/win.log" && grep -q scroll "$tmp/win.log"'
 tail -40 "$tmp/win.log" | sed 's/^/      /'; cat "$out/app.log"
 
+# Hidden behind another window, it has to go on: Wayland then does not draw it.
+stuck() { gdb -p $app -batch -ex 'thread apply all bt 25' 2>/dev/null | grep -E '^(Thread|#)' | cut -c1-160 >"$out/stuck.txt"; sed -n 1,40p "$out/stuck.txt"; }
+cat >"$tmp/cover.py" <<'P'
+import gi; gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk
+w = Gtk.Window(title='Cover'); w.fullscreen(); w.show_all(); Gtk.main()
+P
+python3 "$tmp/cover.py" & cover=$!; sleep 2; shot covered
+(export TITIP_HOME=$tmp/a; exec "$bin" listen "$tmp/in") >"$tmp/a.out" 2>"$tmp/a.log" & l=$!; sleep 3
+for n in 1 2 3 4 5; do echo -n "hidden $n" | xclip -selection clipboard -i; sleep 1.5; done
+grep -q "hidden 5" "$tmp/a.out" && ok "it goes on while its window is hidden" || { no "a hidden window stops it"; cat "$tmp/a.out"; stuck; }
+kill $l $cover; wait $l 2>/dev/null
 kill $win; sleep 1; TITIP_HOME=$tmp/b timeout 5 "$bin"; [[ $? == 0 ]] && ok "starting it again shows the one that runs" || no "a second copy"; sleep 2; shot again
-printf quit >"$tmp/b/signal"; expect "it ends when it is asked to" 5 '! kill -0 $app 2>/dev/null'
+printf quit >"$tmp/b/signal"; expect "it ends when it is asked to" 5 '! kill -0 $app 2>/dev/null'; kill -0 $app 2>/dev/null && { stuck; kill -9 $app; }
 (export TITIP_HOME=$tmp/b; exec "$bin" run) 2>>"$out/app.log" & app=$!; sleep 4; press start >/dev/null; sleep 1; shot background
 printf quit >"$tmp/b/signal"; sleep 1; HOME=$tmp B autostart on; grep -q "titip\" run" "$tmp/.config/autostart/id.titip.Titip.desktop" && ok "it can start at login" || no "autostart"
 exec 9>&-; exit $fail

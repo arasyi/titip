@@ -21,7 +21,7 @@ jobs:
           dnf -qy install git tar zstd cargo rust gcc rpm-build nodejs npm which procps-ng curl
           webkit2gtk4.1-devel gtk3-devel dbus-devel
           gnome-shell gnome-remote-desktop xorg-x11-server-Xwayland xclip wl-clipboard python3-dbusmock python3-gobject
-          dbus-daemon xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber
+          dbus-daemon xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber gdb
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with:

@@ -11,10 +11,19 @@ expect "it is in the Start menu" '[[ -f "$(cygpath "$APPDATA")/Microsoft/Windows
 expect "it starts with Windows" 'reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" //v Titip 2>/dev/null | grep -q Programs'
 "$to" & sleep 5; expect "opening it again keeps the one that runs" '[[ $(running) == "$first" ]]'
 # The old one may be busy for longer than usual, and the new one has to wait for it.
-freeze='$t = Add-Type -PassThru -Name N -Namespace T -MemberDefinition "[DllImport(\"ntdll.dll\")] public static extern int NtSuspendProcess(IntPtr h); [DllImport(\"ntdll.dll\")] public static extern int NtResumeProcess(IntPtr h);"
-$h = (Get-Process -Id $env:OLD).Handle; "frozen: $($t::NtSuspendProcess($h))"; Start-Sleep 25; "goes on: $($t::NtResumeProcess($h))"'
-OLD=$first powershell -NoProfile -Command "$freeze" & sleep 5
+cat >freeze.ps1 <<'P'
+param($id)
+$t = Add-Type -PassThru -Name N -Namespace T -MemberDefinition @'
+[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h);
+[DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);
+'@
+$p = Get-Process -Id $id; $h = $p.Handle
+"frozen: $($t::NtSuspendProcess($h))"; Start-Sleep 25; "released: $($t::NtResumeProcess($h))"
+P
+powershell -NoProfile -ExecutionPolicy Bypass -File freeze.ps1 "$first" >freeze.txt 2>&1 &
+expect "the old one is frozen" 'grep -q "frozen: 0" freeze.txt'
 "$exe" install; expect "a new version takes over" '[[ $(running | wc -w) == 1 && $(running) != "$first" ]]' 120
+expect "the old one was released" 'grep -q "released: 0" freeze.txt'; cat freeze.txt
 sleep 8; expect "and goes on" '[[ $(running | wc -w) == 1 ]]'
 find "$(cygpath "$APPDATA")/Titip" -maxdepth 1; cat "$log"; taskkill //F //IM Titip.exe
 exit $fail

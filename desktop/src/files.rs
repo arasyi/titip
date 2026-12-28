@@ -14,6 +14,7 @@ use std::{
 };
 
 pub const CHUNK: u64 = 1024 * 1024;
+/// For the relay. Directly, a file can have any size.
 pub const MAX_FILE: u64 = 200 * CHUNK;
 pub const MAX_IMAGE: u64 = 20 * CHUNK;
 const PARALLEL: usize = 3;
@@ -92,6 +93,12 @@ impl Http {
             auth: Auth::Lan(key),
             tries: 2,
         })
+    }
+
+    /// For a file that cannot take the other way: it waits about a minute for a network that comes back.
+    pub fn patient(mut self) -> Self {
+        self.tries = TRIES;
+        self
     }
 
     pub fn same(&self, other: &Http) -> bool {
@@ -196,7 +203,7 @@ impl Http {
     /// Returns where the file was saved.
     pub async fn download(&self, dir: &Path, name: &str, id: &str, key: &Key32, size: u64,
         progress: impl Fn(u64)) -> Result<PathBuf> {
-        if size > MAX_FILE {
+        if size > MAX_FILE && matches!(self.auth, Auth::Relay(_)) {
             bail!("the file is too large");
         }
         fs::create_dir_all(dir).with_context(|| format!("cannot use {}", dir.display()))?;
@@ -294,14 +301,16 @@ pub struct Picture {
 }
 
 impl Outgoing {
+    /// Too large for the relay.
+    pub fn is_large(&self) -> bool {
+        self.size > MAX_FILE
+    }
+
     pub fn new(path: PathBuf) -> Result<Self> {
         let name = path.file_name().context("not a file")?.to_string_lossy().into_owned();
         let meta = fs::metadata(&path).with_context(|| format!("cannot read {name}"))?;
         if !meta.is_file() {
             bail!("{name} is a folder; compress it first");
-        }
-        if meta.len() > MAX_FILE {
-            bail!("{name} is larger than 200 MB");
         }
         Ok(Outgoing { path, name, size: meta.len(), id: random_hex::<16>(), key: Key32::random(), bundle: false, image: None })
     }

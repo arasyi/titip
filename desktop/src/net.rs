@@ -4,7 +4,7 @@ use crate::{
     keys, browse::{self, Shares},
     config::{Config, Device, Key32, Perm, random_hex},
     crypto::{self, Plain, State},
-    files::{MAX_IMAGE, Picture, Gone, Http, Outgoing},
+    files::{MAX_FILE, MAX_IMAGE, Picture, Gone, Http, Outgoing},
     folder::{self, Job},
     lan::{self, Lan},
     near::Near,
@@ -19,7 +19,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::{sync::{Semaphore, oneshot}, sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel}, time::timeout};
+use tokio::{sync::{Notify, Semaphore, oneshot}, sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel}, time::timeout};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest},
@@ -44,6 +44,9 @@ const FETCH_MS: u64 = 45_000;
 const OFFER_START: Duration = Duration::from_secs(4);
 const OFFER_START_IMAGE: Duration = Duration::from_millis(1500);
 const OFFER_STALL: Duration = Duration::from_secs(12);
+/// The same for a file that is too large for the relay.
+const LARGE_START: Duration = Duration::from_secs(10);
+const LARGE_STALL: Duration = Duration::from_secs(80);
 /// How long a device may take to say how it is connected.
 const CHECK_MS: u64 = 8000;
 /// A question to a computer nearby goes through the relay after this.
@@ -286,6 +289,7 @@ fn transfer(emit: Emit, mut t: Transfer) -> impl Fn(Result<(u64, bool), Result<(
             }
             Err(Err(why)) => t.state = Progress::Failed(why),
         }
+        t.can_cancel &= t.state == Progress::Active;
         emit(Event::Transfer(t));
     }
 }
@@ -377,6 +381,10 @@ pub struct Client {
     pressed: VecDeque<(String, Value)>,
     serving: Arc<Mutex<HashMap<String, Serving>>>,
     serves: Arc<Semaphore>,
+    /// Large files take long, so the others do not wait for them.
+    large: Arc<Semaphore>,
+    /// To stop files that are on their way out.
+    sending: HashMap<String, Arc<Notify>>,
     pictures: Arc<Semaphore>,
     dir: PathBuf,
     cmds: Option<UnboundedReceiver<Cmd>>,
@@ -397,6 +405,8 @@ impl Client {
             pressed: VecDeque::new(),
             serving: Arc::default(),
             serves: Arc::new(Semaphore::new(3)),
+            large: Arc::new(Semaphore::new(1)),
+            sending: HashMap::new(),
             pictures: Arc::new(Semaphore::new(4)),
             near: Near::load(&cfg),
             cfg,
@@ -1322,6 +1332,7 @@ impl Client {
                 }
             }
             Cmd::Cancel(id) => {
+                if let Some(s) = self.sending.get(&id) { s.notify_one() }
                 if let Some(i) = self.jobs.iter().position(|j| j.id == id) {
                     self.end_job(i, Err("cancelled".into()));
                 }
@@ -1361,6 +1372,7 @@ impl Client {
             }
             Cmd::Uploaded { file: f, to, dir, near, ok } => {
                 self.active -= 1;
+                self.sending.remove(&f.id);
                 if let Some(i) = &f.image {
                     if ok {
                         self.image_sent(&f, i, near, !near && !to.is_empty());
@@ -1565,15 +1577,20 @@ impl Client {
     fn deliver(&mut self, f: Arc<Outgoing>, to: Vec<String>, dir: Option<String>, asked: bool) {
         let (Some(own), Ok(http)) = (self.own.upgrade(), Http::new(&self.cfg)) else { return };
         let near = self.near.clone();
+        let large = f.is_large();
         let offer = self.lan.as_ref()
-            .map(|l| (l.offer(f.clone(), &to), self.offers.clone()));
+            .map(|l| (l.offer(f.clone(), &to), if large { self.large.clone() } else { self.offers.clone() }));
         // A picture is wanted at once, so it does not wait for files, or long for a device that may be off.
         let quick = f.image.is_some();
-        let patience = if quick { OFFER_START_IMAGE } else { OFFER_START };
+        let patience = if quick { OFFER_START_IMAGE } else if large { LARGE_START } else { OFFER_START };
+        let stall = if large { LARGE_STALL } else { OFFER_STALL };
+        let names: HashMap<String, String> = self.cfg.peers().map(|d| (d.id.clone(), d.name.clone())).collect();
         let nearby = offer.is_some();
         let show = (!f.bundle && f.image.is_none()).then(|| transfer(self.emit.clone(), Transfer { id: f.id.clone(), name: f.name.clone(), incoming: false,
             size: f.size, done: 0, state: Progress::Active, path: Some(f.path.clone()),
-            note: String::new(), can_cancel: false, direct: None }));
+            note: String::new(), can_cancel: true, direct: None }));
+        let stop = Arc::new(Notify::new());
+        if show.is_some() { self.sending.insert(f.id.clone(), stop.clone()); }
         let (serving, id) = (self.serving.clone(), f.id.clone());
         let report = move |r: Result<(u64, bool), Result<(Option<PathBuf>, bool), String>>| {
             if let (Ok((done, direct)), Some(s)) = (&r, serving.lock().unwrap().get_mut(&id)) {
@@ -1585,8 +1602,10 @@ impl Client {
         self.active += 1;
         tokio::spawn(async move {
             let _turn = match turns { Some(t) => t.acquire_owned().await.ok(), None => None };
+            let all = to.clone();
             // First directly, then through the relay for those that did not take it.
-            let mut to = to;
+            let work = async {
+            let (mut to, mut began) = (to, false);
             if let Some((offer, turn)) = offer {
                 let _turn = if quick { None } else { turn.acquire_owned().await.ok() };
                 let _ = own.send(Cmd::Offer { file: f.clone(), to: to.clone(), dir: dir.clone() });
@@ -1595,11 +1614,12 @@ impl Client {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     let taken = offer.taken();
                     let waits = |t: &lan::Taken| t.result.is_none() && match t.last {
-                        Some(last) => last.elapsed() < OFFER_STALL,
+                        Some(last) => last.elapsed() < stall,
                         None => start.elapsed() < patience,
                     };
                     if !taken.values().any(waits) {
                         to.retain(|d| taken.get(d).is_none_or(|t| t.result != Some(true)));
+                        began = to.iter().any(|d| taken.get(d).is_some_and(|t| t.last.is_some()));
                         break;
                     }
                     if let Some(n) = taken.values().filter(|t| waits(t)).map(|t| t.bytes).min().filter(|&n| n > 0) {
@@ -1610,14 +1630,28 @@ impl Client {
             let direct = to.is_empty();
             let mut put = false;
             // It may not get through to this computer, but the other way round.
-            if let (true, [d]) = (nearby, &to[..]) && let Some(http) = near.find(d).await {
+            // One that had begun to take a large file could not go on, for example because its disk is full.
+            if let (true, [d]) = (nearby && !(large && began), &to[..]) && let Some(http) = near.find(d).await {
+                let http = if large { http.patient() } else { http };
                 put = http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok((n, true)))).await.is_ok();
                 if !put { near.failed(d) }
             }
-            let r = if direct || put { Ok(()) } else {
+            let r = if direct || put { Ok(()) } else if large {
+                let who = to.iter().filter_map(|d| names.get(d)).map(|n| format!("“{n}”")).collect::<Vec<_>>().join(", ");
+                Err(anyhow::anyhow!(if began { format!("{who} could not take all of it. Check its connection and its free space.") }
+                    else { format!("{who} did not take it. Files over 200 MB need the same network, and the newest Titip there.") }))
+            } else {
                 http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok((n, false)))).await
             };
-            let direct = direct || put;
+            (r, to, put, direct || put)
+            };
+            let (r, to, put, direct) = tokio::select! {
+                r = work => r,
+                _ = stop.notified() => {
+                    if !large { let _ = timeout(CONFIRM, http.once(reqwest::Method::DELETE, &f.id, vec![], CONFIRM)).await; }
+                    (Err(anyhow::anyhow!("cancelled")), all, false, false)
+                }
+            };
             report(Err(r.as_ref().map(|()| (Some(f.path.clone()), direct)).map_err(|e| format!("{e:#}"))));
             if f.bundle {
                 let _ = std::fs::remove_file(&f.path);
@@ -1646,6 +1680,8 @@ impl Client {
             tokio::spawn(async move {
                 let mut saved = turn.lock().await;
                 if !*saved && let Some(http) = near.find(&from).await {
+                    let large = size > MAX_FILE;
+                    let http = if large { http.patient() } else { http };
                     let report = transfer(emit.clone(), shown.clone());
                     match http.download(&dir, &name, &file, &key, size, |n| report(Ok((n, true)))).await {
                         Ok(p) => {
@@ -1656,7 +1692,7 @@ impl Client {
                             eprintln!("not possible directly: {e:#}");
                             near.failed(&from);
                             // Until it comes through the relay.
-                            let state = if asked { Progress::Waiting } else { Progress::Failed("The direct connection was lost".into()) };
+                            let state = if asked { Progress::Waiting } else if large { Progress::Failed(format!("{e:#}")) } else { Progress::Failed("The direct connection was lost".into()) };
                             emit(Event::Transfer(Transfer { state, ..shown }));
                         }
                     }

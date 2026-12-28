@@ -58,3 +58,7 @@ winresource = "0.1"
 [profile.release]
 strip = true
 lto = "thin"
+
+# Otherwise tests with large files take minutes to encrypt them.
+[profile.dev]
+opt-level = 1

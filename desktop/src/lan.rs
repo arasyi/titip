@@ -11,7 +11,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request, Response, StatusCode, body::{Bytes, Incoming}, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     net::{IpAddr, Ipv4Addr},
@@ -94,6 +94,8 @@ struct State {
     room: String,
     me: String,
     keys: HashMap<String, Key32>,
+    /// The devices that exchange files with this one, so they may also put large ones here.
+    files: HashSet<String>,
     incoming: HashMap<String, (String, u64, Instant)>, // sender, size, and when it began
     offered: HashMap<String, Offered>,
     dir: PathBuf,
@@ -195,6 +197,7 @@ impl Lan {
         s.me = cfg.device.clone();
         s.keys = cfg.peers().filter(|d| { let p = cfg.perm(&d.id); !p.guest || p.files || p.browse || p.clipboard }).map(|d| (d.id.clone(), pair_key(&cfg.private, &d.public))).collect();
         s.keys.insert(cfg.device.clone(), self.own);
+        s.files = cfg.peers().filter(|d| cfg.perm(&d.id).files).map(|d| d.id.clone()).collect();
         let State { links, keys, .. } = &mut *s;
         links.retain(|d, l| keys.contains_key(d) || { l.wake.notify_waiters(); false });
     }
@@ -379,10 +382,10 @@ async fn handle(state: &Mutex<State>, r: Request<Incoming>) -> Result<(StatusCod
             let body = Limited::new(r.into_body(), 4096).collect().await
                 .map_err(|e| anyhow::anyhow!("{e}"))?.to_bytes();
             let size = serde_json::from_slice::<serde_json::Value>(&body)?["size"].as_u64().context("no size")?;
-            if size > MAX_FILE {
+            let mut s = state.lock().unwrap();
+            if size > MAX_FILE && !s.files.contains(&device) {
                 return no(StatusCode::PAYLOAD_TOO_LARGE);
             }
-            let mut s = state.lock().unwrap();
             s.incoming.retain(|_, i| i.2.elapsed() < KEEP);
             if s.incoming.len() >= MAX_WAITING || dir.join(id).exists() {
                 return no(StatusCode::CONFLICT);
@@ -432,7 +435,12 @@ async fn handle(state: &Mutex<State>, r: Request<Incoming>) -> Result<(StatusCod
                 return Ok((StatusCode::OK, seal_bytes(&f.key, &aad(id, n), &data)));
             }
             match fs::read(dir.join(id).join(n.to_string())) {
-                Ok(data) if own => Ok((StatusCode::OK, data)),
+                Ok(data) if own => {
+                    // A large file would otherwise need its space twice. Those just before may be asked for again.
+                    let large = state.lock().unwrap().incoming.get(id).is_some_and(|i| i.1 > MAX_FILE);
+                    if large && n >= 16 { let _ = fs::remove_file(dir.join(id).join((n - 16).to_string())); }
+                    Ok((StatusCode::OK, data))
+                }
                 _ => no(StatusCode::NOT_FOUND),
             }
         }

@@ -40,7 +40,7 @@ expect "it shows its progress" 8 'ui | grep -qE "Sending[^\"]*, [0-9]+%"'; shot 
 tap Cancel; rule -D; expect "it can be cancelled" 25 'has "Cancelled"'; shot large-cancelled
 sleep 3; [[ -z $(ls -A $TITIP_HOME/in) ]] && echo "ok    and the computer gets nothing" || { echo "FAIL  the computer has $(ls -A $TITIP_HOME/in)"; fail=1; }
 
-kill $l; wait $l 2>/dev/null; sleep 12; share; $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null
+kill $l; wait $l 2>/dev/null; share; $adb shell am start -W -n id.titip.app/.MainActivity >/dev/null
 expect "without the computer it says why" 20 'has "same network"'; shot large-away
 $adb logcat -d -b crash | grep -A15 id.titip.app && fail=1
 exit $fail

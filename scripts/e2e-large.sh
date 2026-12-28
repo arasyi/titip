@@ -27,6 +27,14 @@ stop() { kill $l; wait $l 2>/dev/null; rm -rf $tmp/in; mkdir $tmp/in; }
 A() { TITIP_HOME=$A $bin "$@"; }
 same() { cmp -s $1 $2; }
 left() { [[ -z $(ls -A $B/incoming 2>/dev/null)$(ls -A $tmp/in | grep '^\.') ]]; }
+# In its window, the one that is sending stops it. The other one runs with the variables in $@.
+cancel() {
+head -c 190000000 /dev/urandom >$tmp/shared/mid.bin
+TITIP_HOME=$B TITIP_PASTEBOARD=id.titip.e2e.$$ TITIP_TEST_JS='setInterval(()=>{const t=s.transfers.find(t=>!t.incoming&&t.canCancel&&t.done>0);if(t)send("cancel",{id:t.id})},30)' $bin 2>$tmp/b.log & l=$!; sleep 5
+TITIP_HOME=$A env "$@" $bin get $b shared/mid.bin $tmp/got >/dev/null 2>$tmp/how && no "it came although it was cancelled" || ok "it can be cancelled"
+[[ -z $(ls -A $tmp/got) ]] && ok "and the other one keeps nothing" || no "kept: $(ls -A $tmp/got)"
+kill $l; wait $l 2>/dev/null
+}
 case $part in
 direct)
 listen env
@@ -41,19 +49,15 @@ put)
 listen env TITIP_NO_WAY_OUT=1
 A send-file $big $b 2>$tmp/how; grep -q "local network" $tmp/how && ok "also when only the sender gets through" || no "put: $(tail -2 $tmp/how)"
 expect "and it is the same again" 20 'same $big $tmp/in/big.bin'; expect "and nothing is left behind" 5 left
-stop;;
+stop; cancel TITIP_NO_WAY_OUT=1; [[ -z $(ls -A $A/incoming) ]] && ok "also not of what was on its way" || no "left: $(ls -A $A/incoming)"
+;;
 refused)
 TITIP_HOME=$B $bin allow $a files off >/dev/null; listen env TITIP_NO_WAY_OUT=1
 A send-file $big $b >/dev/null 2>$tmp/how && no "sent although it is not wanted" || ok "not to a computer that does not want files"; left && ok "which keeps nothing of it" || no "left: $(ls -A $B/incoming)"
 stop; TITIP_HOME=$B $bin allow $a files on >/dev/null; listen env TITIP_LAN=off
 SECONDS=0; A send-file $big $b >/dev/null 2>$tmp/how && no "it went over the relay" || { grep -q "same network" $tmp/how && (( SECONDS < 25 )) && ok "without the same network it says why" || no "why, after $SECONDS s: $(tail -2 $tmp/how)"; }
 stop
-# In the window, the one that is sending stops it.
-head -c 190000000 /dev/urandom >$tmp/shared/mid.bin
-TITIP_HOME=$B TITIP_PASTEBOARD=id.titip.e2e.$$ TITIP_TEST_JS='setInterval(()=>{const t=s.transfers.find(t=>!t.incoming&&t.canCancel&&t.done>0);if(t)send("cancel",{id:t.id})},30)' $bin 2>$tmp/b.log & l=$!; sleep 5
-A get $b shared/mid.bin $tmp/got >/dev/null 2>$tmp/how && no "it came although it was cancelled" || ok "it can be cancelled"
-[[ -z $(ls -A $tmp/got) ]] && ok "and the other one keeps nothing" || no "kept: $(ls -A $tmp/got)"
-kill $l; wait $l 2>/dev/null
+cancel
 ;;
 esac
 (( fail )) && tail -20 $tmp/b.log $tmp/how

@@ -1648,6 +1648,10 @@ impl Client {
             let (r, to, put, direct) = tokio::select! {
                 r = work => r,
                 _ = stop.notified() => {
+                    // What is already there would stay for a day.
+                    if let [d] = &all[..] && let Some(there) = near.find(d).await {
+                        let _ = timeout(CONFIRM, there.once(reqwest::Method::DELETE, &f.id, vec![], CONFIRM)).await;
+                    }
                     if !large { let _ = timeout(CONFIRM, http.once(reqwest::Method::DELETE, &f.id, vec![], CONFIRM)).await; }
                     (Err(anyhow::anyhow!("cancelled")), all, false, false)
                 }

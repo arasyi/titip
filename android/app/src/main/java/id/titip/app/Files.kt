@@ -365,7 +365,8 @@ class Files(
                     }
                 }
             } catch (e: Gone) { throw e } catch (e: Refused) { throw e } catch (e: IOException) { e }
-            if (stopped || path.substringBefore('/') in cancelled || ++attempt >= tries) throw error
+            if (stopped || path.substringBefore('/') in cancelled || ++attempt >= tries)
+                throw if (route.patient) IOException("The direct connection was lost") else error
             Thread.sleep(minOf(500L shl attempt, 15_000L))
         }
     }
@@ -557,7 +558,8 @@ class Files(
         for ((device, t) in all) {
             val name = group.peers.find { it.id == device }?.name ?: "The other device"
             try {
-                val route = direct(device) ?: throw Refused("“$name” is not reachable directly. Files over 200 MB only go to a computer on the same network")
+                used.remove(device) // look now, instead of trying long at an address that worked before
+                val route = direct(device, maxAge = 0) ?: throw Refused("“$name” is not reachable directly. Files over 200 MB only go to a computer on the same network")
                 try {
                     upload(route.patient(), t, listOf(device), announce, open())
                 } catch (e: Refused) {

@@ -223,14 +223,18 @@ struct App {
     reading: bool,
 }
 
+/// The one that is being replaced ends only once its window has opened, and that took 20 s on a slow computer.
+/// If this one gave up before, none would be left. Five tries take a second.
+#[cfg(not(target_os = "macos"))]
+const REPLACE_TRIES: u32 = 450;
+
 pub fn run() -> Result<()> {
     #[cfg(windows)]
     let lock = {
         let start = std::env::args().nth(1).unwrap_or_default();
         if !cfg!(debug_assertions) { crate::win::setup::log()? }
         if (start.is_empty() || start == "install") && crate::win::setup::install(start.is_empty())? { return Ok(()) }
-        // The one that is being replaced needs a moment to end.
-        let tries = if start.is_empty() { 1 } else { 50 };
+        let tries = if start.is_empty() { 1 } else { REPLACE_TRIES };
         let Some(lock) = (0..tries).find_map(|i| {
             if i > 0 { std::thread::sleep(Duration::from_millis(200)) }
             config::lock().ok()
@@ -247,8 +251,7 @@ pub fn run() -> Result<()> {
     #[cfg(target_os = "linux")]
     let (lock, by_hand) = {
         let start = std::env::args().nth(1).unwrap_or_default();
-        // The one that is being replaced needs a moment to end.
-        let tries = if start == "restarted" { 50 } else { 1 };
+        let tries = if start == "restarted" { REPLACE_TRIES } else { 1 };
         let Some(lock) = (0..tries).find_map(|i| {
             if i > 0 { std::thread::sleep(Duration::from_millis(200)) }
             config::lock().ok()

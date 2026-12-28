@@ -12,7 +12,7 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 | Mac app and CLI (Rust) | `desktop/` | clipboard with pictures and history, files, browsing, control |
 | Android app (Kotlin, Android 13+) | `android/` | clipboard with pictures and history, files, browsing, control |
 | Windows app and CLI (Rust) | `desktop/`, `desktop/src/win/` | the same as on the Mac |
-| Linux | | planned |
+| Linux app and CLI (Rust) | `desktop/`, `desktop/src/linux/`, `packaging/` | the same, for Fedora with GNOME |
 
 Each device has its own keys. A pairing code works for one device and expires after five minutes.
 Any of your devices can remove another one, for example a lost phone.
@@ -63,6 +63,14 @@ When the internet is down, computers and phones on the same network go on withou
 Both apps show this for each device and each transfer. *Not connected* means that the device does not answer now. Phones with Android 17 or later, and Macs that have found another computer, ask for a permission first, and *Settings* on the Mac can turn it off.
 Two phones always use the relay, because phones do not accept connections.
 The Mac listens on a random port, for paired devices only. A firewall must let Titip accept connections.
+
+## Add a computer with Fedora
+
+Install the package from the download page, and open Titip from the apps. It needs GNOME on Wayland, which is the standard in Fedora Workstation.
+GNOME has no icons beside the clock, so Titip has none there: it goes on when you close its window, and *Quit* is in its settings.
+The clipboard goes over X11, which GNOME keeps the same as the one of Wayland. KDE has its own way, which Titip does not use yet.
+Slides, media and the touchpad go through the desktop portal: GNOME asks once, and shows an indicator while it is used. Wayland does not tell which app is in front, so the phone does not show it.
+An update asks for your password, because `dnf` installs it. The settings are in `~/.config/Titip`, and the messages in `journalctl --user`.
 
 ## The clipboard
 
@@ -147,6 +155,7 @@ scripts/e2e.sh                         # private pasteboard, not your clipboard
 scripts/e2e-clips.sh                   # pictures and the history; the same
 scripts/e2e-lan.sh                     # two computers on one network
 scripts/e2e-outage.sh                  # the same without internet
+                                       # e2e-linux.sh and e2e-windows.sh run on GitHub
 (cd android && ./gradlew testDebugUnitTest)
 scripts/e2e-android.sh <relay URL>     # emulator only, clears the app's data
 scripts/e2e-browse.sh <relay URL>      # the same

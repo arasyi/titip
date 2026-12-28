@@ -34,11 +34,16 @@ details { margin-top: 24px; } code { overflow-wrap: anywhere; font-size: 13px; }
       <ol><li>Open the downloaded file. Windows warns the first time, because it does not know Titip yet.</li><li>Choose More info, then Run anyway.</li><li>Choose Yes to install it. Its icon is then at the clock, maybe behind the arrow.</li></ol>
     </section>
     <section class="card">
+      <h2>Linux</h2><p class="dim">Fedora 44 with GNOME, 64-bit, {{RPM_SIZE}}</p>
+      <a class="button" href="{{RPM}}">Download for Fedora</a>
+      <ol><li>Open the downloaded file, and choose Install. Or run <code>sudo dnf install</code> with the file.</li><li>Open Titip from the apps. It keeps running when you close its window, and Quit is in its settings.</li></ol>
+    </section>
+    <section class="card">
       <h2>Android</h2><p class="dim">Android 13 or newer, {{APK_SIZE}}</p>
       <a class="button" href="{{APK}}">Download for Android</a>
       <ol><li>Open the downloaded file.</li><li>If Android asks, allow your browser to install apps.</li><li>Open Titip, and scan the pairing code that the computer shows under Add Device.</li></ol>
     </section>
   </div>
-  <details><summary>Version {{VERSION}}</summary><p>{{NOTES}}</p><p class="dim">SHA-256 of the Mac file: <code>{{MAC_SHA}}</code></p><p class="dim">SHA-256 of the Windows file: <code>{{EXE_SHA}}</code></p><p class="dim">SHA-256 of the Android file: <code>{{APK_SHA}}</code></p></details>
+  <details><summary>Version {{VERSION}}</summary><p>{{NOTES}}</p><p class="dim">SHA-256 of the Mac file: <code>{{MAC_SHA}}</code></p><p class="dim">SHA-256 of the Windows file: <code>{{EXE_SHA}}</code></p><p class="dim">SHA-256 of the Linux file: <code>{{RPM_SHA}}</code></p><p class="dim">SHA-256 of the Android file: <code>{{APK_SHA}}</code></p></details>
 </main>
 </html>

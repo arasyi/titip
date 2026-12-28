@@ -180,7 +180,7 @@ A computer can let chosen devices press some of its keys. The question is an `as
 `{"what":"control","key":<name>}`
 
 The names are `next`, `previous`, `start` (at the first slide), `resume` (at the current one), `black` and `end` for slides, `play`, `next-track`, `previous-track`, `louder`, `quieter` and `mute` for media, and `hello`, which presses nothing.
-The answer is `{"app":<name of the app in front>,"windows":<whether the computer runs Windows, where `option` is Alt and `command` is the Windows key>}` or `{"error":<text>}`.
+The answer is `{"app":<name of the app in front>,"windows":<whether the computer runs Windows or Linux, where `option` is Alt and `command` is the Windows key>}` or `{"error":<text>}`.
 A phone waits 1.5 seconds for a direct answer, and then sends the same question through the relay.
 The computer presses a key once for each `req`, and not at all if `ts` is more than 10 seconds away from its own time.
 
@@ -247,5 +247,5 @@ Without files, files from it are not fetched, except those that were asked for.
 
 `https://arasyi.github.io/titip/latest.json` is `{"data":<string>,"sig":<base64>}`.
 `sig` is an ECDSA P-256 signature with SHA-256, in DER, of the UTF-8 bytes of `data`. The public key is in `update-key.pub`.
-`data` is JSON: `{"version":"1.2.3","notes":<text>,"files":{"mac":{"path":<relative to the page>,"size":<bytes>,"sha256":<hex>},"android":{...},"windows":{...}}}`.
+`data` is JSON: `{"version":"1.2.3","notes":<text>,"files":{"mac":{"path":<relative to the page>,"size":<bytes>,"sha256":<hex>},"android":{...},"windows":{...},"linux":{...}}}`.
 An app takes a release only if the signature is right, the version is higher than its own, and the file matches its size and hash.

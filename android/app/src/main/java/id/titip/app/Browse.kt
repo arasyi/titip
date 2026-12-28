@@ -233,7 +233,8 @@ class Browse(
             // The relay could deliver a message again, and deleting twice can hit a newer file.
             if (req in changed) return
             if (Math.abs(System.currentTimeMillis() - m.getLong("ts")) > MAX_AGE_MS) {
-                return error("Nothing was changed, because the clocks of the two devices differ.")
+                return tell(from, answer(req, true, JSONObject().put("now", System.currentTimeMillis())
+                    .put("error", "Nothing was changed, because the clocks of the two devices differ.")))
             }
             changed.addLast(req)
             if (changed.size > 1000) changed.removeFirst()

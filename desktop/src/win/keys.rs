@@ -3,8 +3,9 @@
 use serde_json::Value;
 use std::{io::Write, path::Path, sync::Mutex, time::{Duration, Instant}};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, POINT},
-    System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+    Foundation::{CloseHandle, HANDLE, POINT},
+    Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+    System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SetCursorPos}},
 };
 
@@ -84,19 +85,47 @@ pub fn allowed() -> bool { true }
 pub fn request() {}
 pub fn open_settings() {}
 
-/// The program that gets the keys: its name for people, and the name of its file.
-fn front() -> (String, String) {
+/// Whether a program runs as administrator. One that does not even tell does.
+fn is_admin(process: HANDLE) -> bool {
+    // SAFETY: the sizes are right, and the handle is closed.
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 { return true }
+        let (mut e, mut n) = (TOKEN_ELEVATION::default(), 0);
+        let ok = GetTokenInformation(token, TokenElevation, (&raw mut e).cast(), size_of::<TOKEN_ELEVATION>() as u32, &mut n);
+        CloseHandle(token);
+        ok != 0 && e.TokenIsElevated != 0
+    }
+}
+
+#[derive(Default)]
+struct Front {
+    /// Its name for people.
+    name: String,
+    /// The name of its file.
+    file: String,
+    /// Windows drops keys and clicks for it, and does not say so.
+    blocked: bool,
+}
+
+fn blocked(name: &str) -> String {
+    format!("{name} runs as administrator on that computer, so Windows does not let Titip control it. Start {name} without that.")
+}
+
+/// The program that gets the keys.
+fn front() -> Front {
     let mut buffer = [0u16; 1024];
     let mut n = buffer.len() as u32;
     // SAFETY: the buffer is as long as it says, and the handle is closed.
-    let ok = unsafe {
+    let (ok, blocked) = unsafe {
         let mut id = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), &mut id);
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
         if p.is_null() { return Default::default() }
         let ok = QueryFullProcessImageNameW(p, 0, buffer.as_mut_ptr(), &mut n);
+        let blocked = is_admin(p) && !is_admin(GetCurrentProcess());
         CloseHandle(p);
-        ok != 0
+        (ok != 0, blocked)
     };
     if !ok { return Default::default() }
     let file = Path::new(&String::from_utf16_lossy(&buffer[..n as usize])).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -111,12 +140,14 @@ fn front() -> (String, String) {
         "applicationframehost" => "Windows".into(),
         f => f.chars().take(1).flat_map(char::to_uppercase).chain(f.chars().skip(1)).collect(),
     };
-    (name, file)
+    Front { name, file, blocked }
 }
 
 /// Presses a key, and returns the name of the app in front. With the name `hello` it presses nothing.
 pub fn press(name: &str) -> Result<String, String> {
-    let (app, file) = if test_file().is_some() { ("Test".into(), String::new()) } else { front() };
+    let Front { name: app, file, blocked: no } = if test_file().is_some() { Front { name: "Test".into(), ..Front::default() } } else { front() };
+    // The keys for music and volume are for Windows itself.
+    if no && !["louder", "quieter", "mute", "play", "next-track", "previous-track"].contains(&name) { return Err(blocked(&app)) }
     if name == "hello" { return Ok(app) }
     let (k, held) = key(name, &file).ok_or("This key needs a newer Titip on the computer.")?;
     if let Some(r) = note(name) { return r.map(|()| app) }
@@ -278,7 +309,9 @@ pub fn point(acts: &[Value]) -> Result<String, String> {
             _ => {}
         }
     }
-    Ok(if test_file().is_some() { "Test".into() } else { front().0 })
+    if test_file().is_some() { return Ok("Test".into()) }
+    let f = front();
+    if f.blocked { Err(blocked(&f.name)) } else { Ok(f.name) }
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
@@ -25,6 +26,8 @@ import java.util.concurrent.Executors
 
 private const val ANSWER_MS = 14_000L
 private const val FETCH_MS = 45_000L
+/** A question that was refused because of the time is asked again if it is not older than this. */
+private const val AGAIN_MS = 4_000L
 private const val FRESH_MS = 10_000L
 private const val SILENT = "The device does not answer. It may be offline, or need a newer Titip."
 
@@ -42,6 +45,8 @@ class Remote(
 
     private val main = Handler(Looper.getMainLooper())
     private val pending = mutableMapOf<String, Pending>()
+    /** How far the clocks of other devices are ahead of this one, if that got in the way. */
+    private val clocks = mutableMapOf<String, Long>()
     private val wanted = mutableMapOf<String, Wanted>()
     private val check = Runnable { check() }
     private val now get() = System.currentTimeMillis()
@@ -77,9 +82,18 @@ class Remote(
 
     /** [done] gets the answer, which has `error` if there is none. */
     fun ask(on: String, ask: JSONObject, wait: Long = ANSWER_MS, done: (JSONObject) -> Unit): String {
+        val since = SystemClock.elapsedRealtime()
+        return askOnce(on, ask, wait) { a ->
+            if (a.has("now")) clocks[on] = a.getLong("now") - now
+            // One that was really late must not be carried out even later.
+            if (a.has("now") && SystemClock.elapsedRealtime() - since < AGAIN_MS) askOnce(on, ask, wait, done) else done(a)
+        }
+    }
+
+    private fun askOnce(on: String, ask: JSONObject, wait: Long, done: (JSONObject) -> Unit): String {
         val req = randomBytes(16).toHex()
         pending[req] = Pending(on, now + wait, done)
-        question(on, JSONObject().put("kind", "ask").put("req", req).put("ts", now).put("ask", ask))
+        question(on, JSONObject().put("kind", "ask").put("req", req).put("ts", now + (clocks[on] ?: 0)).put("ask", ask))
         check()
         return req
     }

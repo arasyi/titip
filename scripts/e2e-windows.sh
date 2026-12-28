@@ -25,6 +25,30 @@ A get "$b" shared/marked.txt "$(w "$tmp/got")" 2>/dev/null; [[ -e $tmp/got/marke
 A get-folder "$b" shared "$(w "$tmp/got")" 2>/dev/null; cmp -s "$tmp/one.bin" "$tmp/got/shared/two.bin" && [[ -f $tmp/got/shared/deep/x.txt ]] && ok "a folder comes" || no "folder: $(find "$tmp/got")"
 A ask "$b" '{"what":"control","key":"next"}' 2>/dev/null | grep -q '"windows":true' && grep -qx next "$tmp/keys" && ok "a key would be pressed" || no "key"
 kill $l; wait $l 2>/dev/null
+# Real keys and a real pointer, in a window that writes down what it gets.
+cat >"$tmp/keys.ps1" <<'P'
+param($log)
+Add-Type -AssemblyName System.Windows.Forms
+$f = New-Object Windows.Forms.Form; $f.Text = 'Keys'; $f.KeyPreview = $true; $f.TopMost = $true; $f.StartPosition = 'Manual'; $f.Location = '100,100'; $f.Size = '600,400'
+$t = New-Object Windows.Forms.TextBox; $t.Multiline = $true; $t.Dock = 'Fill'; $f.Controls.Add($t)
+$say = { param($s) [IO.File]::AppendAllText($log, "$s`n") }
+$f.add_KeyDown({ & $say "key $($_.KeyData)" }); $t.add_MouseDown({ & $say "mouse $($_.Button)" }); $t.add_MouseWheel({ & $say "wheel $($_.Delta)" })
+$t.add_TextChanged({ & $say "text $($t.Text -replace "`r`n", '|')" })
+$f.add_Shown({ $f.Activate(); [Windows.Forms.Cursor]::Position = '300,300'; & $say 'ready' })
+$timer = New-Object Windows.Forms.Timer; $timer.Interval = 40000; $timer.add_Tick({ $f.Close() }); $timer.Start()
+[void]$f.ShowDialog()
+P
+(unset TITIP_KEYS; export TITIP_HOME; TITIP_HOME=$(w "$tmp/b"); exec "$bin" listen "$(w "$tmp/in")") >/dev/null 2>"$tmp/b.log" & l=$!; expect "it listens for real keys" 20 'grep -q connected "$tmp/b.log"'
+: >"$tmp/got.txt"; powershell -NoProfile -STA -ExecutionPolicy Bypass -File "$(w "$tmp/keys.ps1")" "$(w "$tmp/got.txt")" & expect "a window waits for them" 20 'grep -q ready "$tmp/got.txt"'; sleep 1
+press() { A ask "$b" "{\"what\":\"control\",\"key\":\"$1\"}" 2>/dev/null; }
+echo "      in front: $(press hello)"
+press start >/dev/null; expect "F5 starts a talk" 5 'grep -qx "key F5" "$tmp/got.txt"'
+press resume >/dev/null; expect "Shift and F5 go on with it" 5 'grep -q "key F5, Shift" "$tmp/got.txt"'
+press next >/dev/null; expect "the next slide" 5 'grep -qx "key Right" "$tmp/got.txt"'
+A ask "$b" '{"what":"control","key":"pointer","acts":[["type","Grüße 👋\nok"],["press","a",["control"]],["click","left",1],["scroll",0,-200]]}' 2>/dev/null
+expect "text is typed" 5 'grep -q "text Grüße 👋|ok" "$tmp/got.txt"'
+expect "a shortcut" 5 'grep -q "key A, Control" "$tmp/got.txt"'; expect "a click and scrolling" 5 'grep -q "mouse Left" "$tmp/got.txt" && grep -q "wheel -" "$tmp/got.txt"'
+cat "$tmp/got.txt"; kill $l; wait $l 2>/dev/null; powershell -NoProfile -Command "Get-Process powershell | Where-Object MainWindowTitle -eq Keys | Stop-Process"
 # The app itself, first new, then as the second device.
 shot() { powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \$b=[Windows.Forms.SystemInformation]::VirtualScreen; \$i=New-Object Drawing.Bitmap \$b.Width,\$b.Height; [Drawing.Graphics]::FromImage(\$i).CopyFromScreen(\$b.Location,[Drawing.Point]::Empty,\$b.Size); \$i.Save('$(w "$out/$1.png")')"; }
 mkdir -p "$tmp/c"; TITIP_HOME=$(w "$tmp/c") "$bin" 2>"$out/new.log" & app=$!; sleep 12; kill -0 $app 2>/dev/null && ok "the app starts" || no "the app ended: $(cat "$out/new.log")"; shot new; kill $app; wait $app 2>/dev/null

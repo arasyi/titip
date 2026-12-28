@@ -47,6 +47,8 @@ says "a file is moved" 'c "\"op\":\"move\",\"to\":\"Shared/new\",\"paths\":[\"Sh
 undo=$(c '"op":"delete","paths":["Shared/new"]' | python3 -c 'import sys,json; print(json.load(sys.stdin)["undo"])'); ok "a folder is deleted" '[[ ! -e $s/new ]]'
 says "and comes back" "c '\"op\":\"restore\",\"to\":\"$undo\",\"paths\":[\"Shared/new\"]'" '"done":1'; ok "with everything in it" '[[ $(<$s/new/one.txt) == one ]]'
 says "the shared folder itself cannot be deleted" 'c "\"op\":\"delete\",\"paths\":[\"Shared\"]"' "is shared"
+kill $pid; wait $pid 2>/dev/null; pid=; TITIP_CLOCK=-300000 serve
+says "a clock that is five minutes behind does not matter" 'c "\"op\":\"folder\",\"to\":\"Shared\",\"name\":\"late\""' '"name":"late"'
 kill $pid; wait $pid 2>/dev/null; pid=; as mac unshare $s; serve; says "sharing can end" 'as lap ls $mac Shared' "shares no folders"
 ok "nothing is left behind" '[[ -z $(ls -A $tmp/mac/outgoing 2>/dev/null) && -z $(ls -A $tmp/got | grep "^\.") ]]'
 exit $fail

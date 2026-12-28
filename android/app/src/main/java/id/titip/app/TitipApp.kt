@@ -84,7 +84,7 @@ class TitipApp : Application() {
         val answer = JSONObject()
         when {
             isGuest(from) || group?.isGuest == true -> answer.put("error", "This phone belongs to somebody else, so it does not ring for this device.")
-            late -> answer.put("error", "It does not ring, because the clocks of the two devices differ.")
+            late -> answer.put("error", "It does not ring, because the clocks of the two devices differ.").put("now", System.currentTimeMillis())
             else -> {
                 ringers += from
                 if (m.getJSONObject("ask").optBoolean("on", true)) ringer.start(nameOf(from)) else ringer.stop()

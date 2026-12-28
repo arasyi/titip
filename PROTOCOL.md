@@ -169,6 +169,7 @@ Files that were changed or deleted since they were listed are left out.
 A device asks for a folder in bundles of about 48 MiB, two at a time, and asks again for one that does not come.
 
 A change is made once per `req`, and refused if `ts` is more than two minutes off.
+A refusal because of `ts` has `now`, the time of the device that refuses. The other one uses the difference from then on, and asks again at once if that was just now.
 Nothing is ever replaced: a taken name gets a number.
 Deleted files are kept in `.Titip Trash/<unix ms>/` for a week, on a computer in each shared folder.
 

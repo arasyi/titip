@@ -17,7 +17,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{sync::{Semaphore, oneshot}, sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel}, time::timeout};
 use tokio_tungstenite::{
@@ -58,6 +58,8 @@ const SEEN: usize = 1000;
 const CHANGE_MS: u64 = 120_000;
 /// A key that arrives later than this would surprise everybody.
 const PRESS_MS: u64 = 10_000;
+/// A question that was refused because of the time is asked again if it is not older than this.
+const AGAIN: Duration = Duration::from_secs(4);
 const SILENT: &str = "The device does not answer. It may be offline, or need a newer Titip.";
 
 /// How files get to another device now.
@@ -218,7 +220,11 @@ pub enum Event {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    // Lets the end-to-end checks have a clock that is wrong by some milliseconds.
+    #[cfg(debug_assertions)]
+    if let Some(n) = std::env::var("TITIP_CLOCK").ok().and_then(|n| n.parse().ok()) { return now.saturating_add_signed(n) }
+    now
 }
 
 fn clean_name(name: &str) -> String {
@@ -233,6 +239,18 @@ struct Invite {
     /// For a device of somebody else.
     guest: bool,
 }
+
+/// An open question to another device.
+struct Asking {
+    on: String,
+    /// When to give up.
+    until: u64,
+    /// To ask again if the clocks differ, and since when, unless that was done already.
+    again: Option<(Value, Instant)>,
+}
+
+/// A refusal because of the time, with the own time, so that the other device can correct its question.
+fn wrong_time(why: &str) -> Value { json!({ "error": why, "now": now_ms() }) }
 
 /// A question that is being worked on.
 struct Working {
@@ -326,7 +344,9 @@ pub struct Client {
     finish: bool,
     leaving: bool,
     active: usize, // running transfers
-    asking: HashMap<String, (String, u64)>, // open questions: the device, and when to give up
+    asking: HashMap<String, Asking>,
+    /// How far the clocks of other devices are ahead of this one, if that got in the way.
+    clocks: HashMap<String, i64>,
     /// Files asked for: the device, the state, and when it last gave news.
     fetching: HashMap<String, (String, Transfer, u64)>,
     jobs: Vec<Job>,
@@ -392,6 +412,7 @@ impl Client {
             leaving: false,
             active: 0,
             asking: HashMap::new(),
+            clocks: HashMap::new(),
             fetching: HashMap::new(),
             jobs: vec![],
             lan: None,
@@ -691,7 +712,7 @@ impl Client {
         for d in gone {
             self.set_route(&d, Route::Offline);
         }
-        let late: Vec<_> = self.asking.iter().filter(|(_, a)| now > a.1).map(|(r, _)| r.clone()).collect();
+        let late: Vec<_> = self.asking.iter().filter(|(_, a)| now > a.until).map(|(r, _)| r.clone()).collect();
         for req in late {
             self.asking.remove(&req);
             // Must not be carried out much later, when nobody expects it any more.
@@ -714,8 +735,13 @@ impl Client {
     }
 
     fn ask(&mut self, on: &str, req: String, ask: Value) {
-        self.asking.insert(req.clone(), (on.to_owned(), now_ms() + ANSWER_MS));
-        let p = Plain::Ask { req: req.clone(), ts: now_ms(), ask };
+        self.ask_once(on, req, ask.clone(), Some((ask, Instant::now())));
+    }
+
+    fn ask_once(&mut self, on: &str, req: String, ask: Value, again: Option<(Value, Instant)>) {
+        self.asking.insert(req.clone(), Asking { on: on.to_owned(), until: now_ms() + ANSWER_MS, again });
+        let ts = now_ms().saturating_add_signed(self.clocks.get(on).copied().unwrap_or(0));
+        let p = Plain::Ask { req: req.clone(), ts, ask };
         let way = self.near.now(on).filter(|_| self.lan.is_some());
         let (Some(http), Some(own)) = (way, self.own.upgrade()) else {
             if self.lan.is_some() && self.near.knows(on) {
@@ -912,7 +938,7 @@ impl Client {
             }
             if now_ms().abs_diff(ts) > CHANGE_MS {
                 let why = "Nothing was changed, because the clocks of the two devices differ.";
-                return self.give(from, req, json!({ "error": why }), reply);
+                return self.give(from, req, wrong_time(why), reply);
             }
             self.changed.push_back((req.clone(), None));
             if self.changed.len() > SEEN { self.changed.pop_front(); }
@@ -942,7 +968,7 @@ impl Client {
             return a.1.clone();
         }
         if now_ms().abs_diff(ts) > PRESS_MS {
-            return json!({ "error": "The key came too late, so it was not pressed. If this happens every time, the clocks of the two devices differ." });
+            return wrong_time("The key came too late, so it was not pressed. If this happens every time, the clocks of the two devices differ.");
         }
         let answer = match if pointer { keys::point(ask["acts"].as_array().map_or(&[], |a| a)) } else { keys::press(key) } {
             Ok(app) => json!({ "app": app, "windows": cfg!(windows) }),
@@ -1859,12 +1885,19 @@ impl Client {
                 }
             }
             Plain::Answer { req, done, answer } => {
-                let Some(open) = self.asking.get_mut(&req).filter(|a| a.0 == from) else { return };
+                let Some(open) = self.asking.get_mut(&req).filter(|a| a.on == from) else { return };
                 if done {
-                    self.asking.remove(&req);
+                    let again = self.asking.remove(&req).and_then(|a| a.again);
+                    if let Some(theirs) = answer["now"].as_i64() {
+                        self.clocks.insert(from.to_owned(), theirs.saturating_sub(now_ms() as i64));
+                        // One that was really late must not be carried out even later.
+                        if let Some((ask, _)) = again.filter(|(_, since)| since.elapsed() < AGAIN) {
+                            return self.ask_once(from, req, ask, None);
+                        }
+                    }
                     self.answered(req, answer);
                 } else {
-                    open.1 = now_ms() + ANSWER_MS;
+                    open.until = now_ms() + ANSWER_MS;
                 }
             }
             Plain::Progress { files, lan } => {

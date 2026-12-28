@@ -16,6 +16,21 @@ use sha2::Sha256;
 use std::collections::BTreeMap;
 use x25519_dalek::{PublicKey, StaticSecret};
 
+/// What a device tells the others of the same person about itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    /// How full its battery is, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plugged: bool,
+    /// It can ring, so that somebody finds it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ring: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ringing: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Plain {
@@ -102,6 +117,8 @@ pub enum Plain {
         /// It has keys that others can press, if it allows that.
         #[serde(default)]
         control: bool,
+        #[serde(flatten)]
+        state: State,
     },
     Refused { file: String, error: String },
     Roster {

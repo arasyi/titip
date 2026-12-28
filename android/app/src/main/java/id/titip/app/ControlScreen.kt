@@ -20,47 +20,103 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import org.json.JSONArray
 import org.json.JSONObject
 
 private const val PRESS_MS = 6_000L
 
 /** Presses keys on one other device. */
-class Control(val device: String, private val remote: Remote) {
+class Control(val device: String, private val remote: Remote, private val way: () -> TitipApp.Way?) {
+    enum class Part(val text: String) { SLIDES("Slides"), MEDIA("Media"), TOUCHPAD("Touchpad") }
+
     /** The app on the computer that gets the keys. */
     var app by mutableStateOf<String?>(null)
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    var media by mutableStateOf(false)
+    var part by mutableStateOf(Part.SLIDES)
+        private set
     /** When the talk began, in the time of [SystemClock.elapsedRealtime]. */
     var began by mutableStateOf<Long?>(null)
 
     private val main = Handler(Looper.getMainLooper())
-    private val look = Runnable { press("hello") }
+    private val look = Runnable { look() }
+    private val flush = Runnable { flush() }
+    /** What the fingers did since the last message. Only one is on its way at a time, so nothing overtakes. */
+    private val acts = mutableListOf<Array<Any>>()
+    private var busy = false
+    private var lastSent = 0L
 
-    init { press("hello") }
+    init { look() }
 
     fun stop() = main.removeCallbacksAndMessages(null)
 
-    fun press(key: String) {
-        if (key == "start" || (key == "resume" && began == null)) began = SystemClock.elapsedRealtime()
-        remote.ask(device, JSONObject().put("what", "control").put("key", key), PRESS_MS) { a ->
-            error = a.optString("error").ifEmpty { null }
-            if (a.has("app")) app = a.getString("app").ifEmpty { null }
-        }
-        // Another app can come to the front, and the permission can be given meanwhile.
+    fun show(p: Part) {
+        if (p == part) return
+        part = p
+        error = null // each part has its own permission
+        look()
+    }
+
+    private fun look() { if (part != Part.TOUCHPAD) press("hello") else if (busy) lookLater() else send(JSONArray()) }
+
+    /** Another app can come to the front, and the permission can be given meanwhile. A finger that holds something also has to show that it is still there. */
+    private fun lookLater() {
         main.removeCallbacks(look)
         main.postDelayed(look, 5000)
     }
 
+    /** Something for the pointer or the keyboard of the computer, as in PROTOCOL.md. */
+    fun act(vararg a: Any) {
+        val last = acts.lastOrNull()
+        if ((a[0] == "move" || a[0] == "scroll") && last?.get(0) == a[0]) {
+            for (i in 1..2) last[i] = last[i] as Float + a[i] as Float
+        } else acts += arrayOf(*a)
+        flush()
+    }
+
+    private fun flush() {
+        main.removeCallbacks(flush)
+        if (busy || acts.isEmpty()) return
+        val wait = lastSent + (if (way() == TitipApp.Way.LAN) 12 else 40) - SystemClock.elapsedRealtime()
+        if (wait > 0) return Unit.also { main.postDelayed(flush, wait) }
+        val a = JSONArray()
+        for (x in acts) a.put(JSONArray(x.map { if (it is Float) Math.round(it * 10) / 10.0 else it }))
+        acts.clear()
+        send(a)
+    }
+
+    private fun send(a: JSONArray) {
+        busy = true
+        lastSent = SystemClock.elapsedRealtime()
+        remote.ask(device, JSONObject().put("what", "control").put("key", "pointer").put("acts", a), PRESS_MS) { m ->
+            busy = false
+            if (part == Part.TOUCHPAD) heard(m)
+            // What was meant for a screen that did not react would only surprise later.
+            if (m.has("error")) acts.clear() else flush()
+        }
+        lookLater()
+    }
+
+    private fun heard(a: JSONObject) {
+        error = a.optString("error").ifEmpty { null }
+        if (a.has("app")) app = a.getString("app").ifEmpty { null }
+    }
+
+    fun press(key: String) {
+        if (key == "start" || (key == "resume" && began == null)) began = SystemClock.elapsedRealtime()
+        remote.ask(device, JSONObject().put("what", "control").put("key", key), PRESS_MS) { a -> if (part != Part.TOUCHPAD || key != "hello") heard(a) }
+        lookLater()
+    }
+
     /** The volume buttons of the phone. */
     fun volumeKey(up: Boolean, repeat: Int) {
-        if (media) { if (repeat % 3 == 0) press(if (up) "louder" else "quieter") }
+        if (part == Part.MEDIA) { if (repeat % 3 == 0) press(if (up) "louder" else "quieter") }
         else if (repeat == 0) press(if (up) "previous" else "next")
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ControlScreen(x: Control, name: String, way: TitipApp.Way?, close: () -> Unit) {
     val view = LocalView.current
@@ -78,11 +134,12 @@ fun ControlScreen(x: Control, name: String, way: TitipApp.Way?, close: () -> Uni
                 navigationIcon = { IconButton(close) { Symbol(R.drawable.ic_back, "Back") } },
             )
         }) { inner ->
-            Column(Modifier.fillMaxSize().padding(inner).padding(horizontal = 16.dp, vertical = 8.dp),
+            Column(Modifier.fillMaxSize().padding(inner).imePadding().padding(horizontal = 16.dp, vertical = 8.dp),
                 Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    SegmentedButton(!x.media, { x.media = false }, SegmentedButtonDefaults.itemShape(0, 2)) { Text("Slides") }
-                    SegmentedButton(x.media, { x.media = true }, SegmentedButtonDefaults.itemShape(1, 2)) { Text("Media") }
+                    Control.Part.entries.forEachIndexed { i, p ->
+                        SegmentedButton(x.part == p, { x.show(p) }, SegmentedButtonDefaults.itemShape(i, 3), icon = {}) { Text(p.text) }
+                    }
                 }
                 x.error?.let {
                     Surface(Modifier.fillMaxWidth(), RoundedCornerShape(24.dp), MaterialTheme.colorScheme.errorContainer) {
@@ -92,8 +149,8 @@ fun ControlScreen(x: Control, name: String, way: TitipApp.Way?, close: () -> Uni
                         }
                     }
                 }
-                if (x.media) Media(x) else Slides(x)
-                Text(if (x.media) "The volume buttons of this phone change the volume of the computer."
+                when (x.part) { Control.Part.SLIDES -> Slides(x); Control.Part.MEDIA -> Media(x); Control.Part.TOUCHPAD -> Touchpad(x) }
+                if (!WindowInsets.isImeVisible) Text(if (x.part == Control.Part.MEDIA) "The volume buttons of this phone change the volume of the computer."
                     else "The volume buttons of this phone change slides too: down for next, up for back.",
                     Modifier.padding(bottom = 8.dp), MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)

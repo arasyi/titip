@@ -45,6 +45,7 @@ interface Actions {
     fun sendFile(d: Device)
     fun browse(d: Device)
     fun control(d: Device)
+    fun ring(d: Device, on: Boolean)
     fun setReadonly(d: Device, on: Boolean)
     fun open(t: Transfer)
     fun allowBrowsing(d: Device, on: Boolean)
@@ -187,7 +188,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
 private fun DeviceCard(d: Device, state: UiState, actions: Actions, manage: () -> Unit) = Section(null) {
     Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainer)) {
         val way = state.ways[d.id]
-        val more = "Someone else's".takeIf { d.guest }
+        val more = more(d, state)
         Line(start = { Badge(kind(d, state.computers, way)) }, title = d.name, detail = if (way == null && more == null) null else {{ Route(way, more) }}) {
             IconButton(manage, Modifier.offset(x = 12.dp)) { Symbol(R.drawable.ic_tune, "Settings for ${d.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
@@ -264,12 +265,29 @@ private fun SettingsSheet(state: UiState, status: Status, actions: Actions, unpa
 @Composable
 private fun badColors() = ButtonDefaults.filledTonalButtonColors(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
 
+/** The battery of a device, and whether it belongs to somebody else. */
+private fun more(d: Device, state: UiState) = listOfNotNull(
+    state.abouts[d.id]?.takeIf { it.battery != null && state.ways[d.id].let { w -> w != null && w != TitipApp.Way.OFFLINE } }
+        ?.let { "battery ${it.battery}%" + if (it.plugged) ", plugged in" else "" },
+    "Someone else's".takeIf { d.guest }).joinToString(", ").ifEmpty { null }
+
+/** Another device looks for this phone. */
+@Composable
+fun Ringing(by: String, stop: () -> Unit) = AlertDialog(stop, { Button(stop) { Text("Stop") } },
+    icon = { Symbol(R.drawable.ic_bell, null) }, title = { Text("Here is your phone") }, text = { Text("“$by” is looking for it.") })
+
 /** What this phone shares with a device. */
 @Composable
 private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -> Unit, remove: () -> Unit, close: () -> Unit) {
     val perm = state.perms[d.id] ?: return
     val way = state.ways[d.id]
-    Sheet(d.name, if (way == null) null else {{ Route(way) }}, close) {
+    Sheet(d.name, if (way == null) null else {{ Route(way, more(d, state)) }}, close) {
+        val about = state.abouts[d.id]
+        if (about?.ring == true) Section("Find it") {
+            Item(R.drawable.ic_bell, "Ring this phone", if (about.ringing) "It is ringing now" else "For a minute, even if it is on silent") {
+                FilledTonalButton({ actions.ring(d, !about.ringing) }) { Text(if (about.ringing) "Stop" else "Ring") }
+            }
+        }
         Section("Shared with it") {
             Choice(R.drawable.ic_clipboard, if (state.isGuest) "Clipboard" else "Part of the shared clipboard", when {
                 !state.isGuest -> "When off, none of your devices share with it automatically"

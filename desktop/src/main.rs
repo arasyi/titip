@@ -2,6 +2,7 @@
 mod app;
 #[cfg(target_os = "macos")]
 mod clipboard;
+mod battery;
 mod browse;
 mod config;
 mod crypto;
@@ -44,7 +45,7 @@ Titip: clipboard sync between your own devices
   titip ls <device id> [folder]  list a folder of a device that allows it
   titip pair guest               the same for a device of somebody else
   titip role <device id> mine|guest
-  titip allow <device id> clipboard|files|browse|readonly|control on|off
+  titip allow <device id> clipboard|files|browse|readonly|control|pointer on|off
   titip share [<folder>]         share a folder with devices that may browse, or list them
   titip unshare <folder>
   titip routes                   how each device is connected now
@@ -115,12 +116,13 @@ fn main() -> Result<()> {
             let c = Config::load()?;
             for d in &c.devices {
                 let p = c.perm(&d.id);
-                println!("{}  {}{}{}{}{}{}{}", d.id, d.name, if d.id == c.device { " (this device)" } else { "" },
+                println!("{}  {}{}{}{}{}{}{}{}", d.id, d.name, if d.id == c.device { " (this device)" } else { "" },
                     if d.guest { " (guest)" } else { "" },
                     if d.id != c.device && !p.clipboard { ", no clipboard" } else { "" },
                     if d.id != c.device && !p.files { ", no files" } else { "" },
                     match p { _ if !p.browse => "", _ if p.readonly => ", can look at my files", _ => ", can change my files" },
-                    if p.control { ", can control this computer" } else { "" });
+                    if p.control { ", can control this computer" } else { "" },
+                    if p.pointer { ", can use its mouse and keyboard" } else { "" });
             }
             Ok(())
         }
@@ -150,7 +152,7 @@ fn main() -> Result<()> {
             let _lock = config::lock()?;
             let mut c = Config::load()?;
             if !c.allow(id, what, on == "on") {
-                bail!("use `titip allow <device id> clipboard|files|browse|readonly|control on|off`");
+                bail!("use `titip allow <device id> clipboard|files|browse|readonly|control|pointer on|off`");
             }
             if what != "clipboard" || c.is_guest() {
                 return c.save();

@@ -62,7 +62,9 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
 .row .grow { flex:1; min-width:0; } .row .grow > * { overflow:hidden; text-overflow:ellipsis; } .row .name, .one { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .row .name { font-weight:550; } .row .sub { font-size:12px; color:var(--dim); } .row .sub.bad { color:var(--bad); } .row .end { display:flex; gap:8px; align-items:center; flex:none; } .end:empty { display:none; } .row + .empty { border-top:1px solid var(--line); }
 .badge { width:36px; height:36px; border-radius:10px; display:grid; place-items:center; background:var(--soft); color:var(--accent); flex:none; } .badge.warn { background:var(--bad-bg); color:var(--bad); }
-.route::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin:0 7px 1px 0; background:#9aa3a3; } .route.lan::before { background:var(--lan); } .route.relay::before { background:var(--relay); }
+.route::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin:0 7px 1px 0; background:#9aa3a3; } #toast { position:fixed; z-index:60; left:50%; bottom:26px; transform:translate(-50%,12px); max-width:min(520px,calc(100vw - 48px)); padding:10px 18px; border-radius:20px; background:#2a3030; color:#f2f5f5; box-shadow:0 6px 24px #0004; opacity:0; visibility:hidden; transition:opacity .2s, transform .2s, visibility .2s; }
+#toast.on { opacity:1; visibility:visible; transform:translate(-50%,0); } @media (prefers-color-scheme: dark) { #toast { background:#e6ebeb; color:#1a1e1e; } }
+.low { color:var(--bad); font-weight:600; } .route.lan::before { background:var(--lan); } .route.relay::before { background:var(--relay); }
 .empty { padding:36px 24px; text-align:center; color:var(--dim); display:flex; flex-direction:column; align-items:center; } .empty .badge { width:48px; height:48px; border-radius:14px; margin-bottom:12px; } .empty .badge svg { width:24px; height:24px; }
 .empty b { color:var(--text); font-size:14px; font-weight:600; } .empty p { max-width:380px; margin-top:4px; text-wrap:balance; } .empty button { margin-top:16px; }
 .notice { background:var(--soft); border-radius:10px; padding:10px 14px; user-select:text; -webkit-user-select:text; } .notice.bad { background:var(--bad-bg); color:var(--bad); margin-bottom:16px; }
@@ -148,7 +150,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
 <div id="setup" hidden><div class="box">
   <div class="top"><div class="logo"><svg class="i"><use href="#sync"/></svg></div>
     <h1 id="setupTitle"></h1><p class="dim" id="setupText"></p></div>
-  <div class="notice bad" data-notice hidden role="alert"></div>
+  <div class="notice bad" id="problem" hidden role="alert"></div>
   <div id="choose" class="choices">
     <button class="choice" data-step="join"><span class="badge"><svg class="i"><use href="#code"/></svg></span><span><b>Join my devices</b><span class="dim">Titip already runs on another device</span></span><svg class="i"><use href="#right"/></svg></button>
     <button class="choice" data-step="create"><span class="badge"><svg class="i"><use href="#plus"/></svg></span><span><b>Start a new group</b><span class="dim">This is the first device, and I have a Titip server</span></span><svg class="i"><use href="#right"/></svg></button>
@@ -177,8 +179,8 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
       <button data-tab="files"><svg class="i"><use href="#transfer"/></svg>Files<span class="n" id="moving" hidden></span></button>
       <button data-tab="settings"><svg class="i"><use href="#gear"/></svg>Settings</button></nav>
     <div class="state" id="state" role="status"><span class="dot"></span><span></span></div></aside>
+  <div id="toast" role="status"></div>
   <main>
-    <div class="notice" data-notice hidden role="status"></div>
     <div class="notice" id="update" hidden role="status"></div>
     <section id="devices-tab">
       <div class="page" id="overview">
@@ -298,7 +300,7 @@ const option = (name, sub, end) => el("div", { className: "row" }, el("div", { c
 function devicePage(d) {
   const toggle = (what, label) => { const x = el("input", { type: "checkbox", className: "switch", checked: d[what], onchange: () => send("allow", { id: d.id, what, on: x.checked }) }); x.ariaLabel = label; return x; };
   const card = (title, ...rows) => [el("h2", { textContent: title }), el("div", { className: "card" }, ...rows)], old = $("#device .scroll"), top = old?.scrollTop ?? 0;
-  const page = el("div", { className: "scroll", onscroll: scrolled },
+  const page = el("div", { className: "scroll", onscroll: scrolled }, ...findCard(d),
     ...card("Shared with it",
       s.me?.guest ? option("Clipboard", s.me.clip ? "What you copy on this computer goes to it, and the other way around" : "This computer is a guest, and the group does not share its clipboard with it", Object.assign(toggle("clipboard", "Clipboard"), { disabled: !s.me.clip }))
         : option("Part of the shared clipboard", "When off, none of your devices share what they copy with it automatically", toggle("clipboard", "Part of the shared clipboard")),
@@ -307,7 +309,9 @@ function devicePage(d) {
       option("Browse files", !d.browse ? "It cannot see any files here" : s.shares.length ? "It can see the folders you share, which are listed in Settings" : "No folder is shared yet. Add one in Settings.", toggle("browse", "Browse files")),
       !d.browse ? null : option("Read-only", d.readonly ? "It can look and download, but not change anything" : "Off, so it can also add, change and delete files, without asking", toggle("readonly", "Read-only")),
       option("Control slides and music", !d.control ? "It cannot change slides, music or volume" : s.canPress ? "It can change slides, music and volume" : "macOS has to allow this first. Turn on Titip under Accessibility.",
-        el("span", { className: "end" }, d.control && !s.canPress ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, toggle("control", "Control slides and music")))),
+        el("span", { className: "end" }, d.control && !s.canPress ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, toggle("control", "Control slides and music"))),
+      option("Touchpad and keyboard", !d.pointer ? "It cannot use the mouse or type" : s.canPress ? "It can use the mouse and type, so it can do anything you can do here" : "macOS has to allow this first. Turn on Titip under Accessibility.",
+        el("span", { className: "end" }, d.pointer && !s.canPress ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, toggle("pointer", "Touchpad and keyboard")))),
     ...(s.me?.guest ? [] : card("Device",
       option("Whose device is it?", INFO[d.guest ? "guest" : "mine"], whose(d.guest ? "guest" : "mine", (guest) => send("role", { id: d.id, guest }))),
       option("Remove this device", "It stops syncing with all your devices at once", el("span", { className: "end" }, ...confirmed(d.id, "Remove", "Remove Device", () => { opened = null; send("remove", { id: d.id }); }))))));
@@ -322,7 +326,28 @@ const actions = (d, all) => el("span", { className: "tools" },
   !d.files ? null : el("button", { textContent: "Send File…", onclick: () => send("pickFiles", { to: d.id }) }),
   d.phone === false ? null : el("button", { textContent: "Browse", className: all ? "main" : "", onclick: () => { tab = "browse"; draw(); go(d.id, ""); } }));
 const scrolled = (e) => e.target.parentElement.classList.toggle("scrolled", e.target.scrollTop > 2);
-const about = (d) => { const r = route(d); if (!d.guest) return r; if (!r) return text("Someone else's device"); r.textContent += ", someone else's"; return r; };
+/** How a device is connected, how full its battery is, and whether it belongs to somebody else. */
+function about(d) {
+  const r = route(d); if (!r) return d.guest ? text("Someone else's device") : null;
+  if (d.route !== "offline" && d.state?.battery != null) r.append(", ", battery(d.state));
+  if (d.guest) r.append(", someone else's");
+  return r;
+}
+const battery = ({ battery: n, plugged }) => el("span", { className: n <= 15 && !plugged ? "low" : "", textContent: `battery ${n}%${plugged ? ", plugged in" : ""}`, title: "Battery" });
+/** Lets a phone ring, or stops it. */
+let ringing = null;
+async function ring(d, on) {
+  ringing = { id: d.id, text: on ? "Asking the phone…" : "" }; draw();
+  const a = await ask("ring", { on }, d.id);
+  ringing = a.error ? { id: d.id, text: a.error, bad: true } : null; draw();
+}
+function findCard(d) {
+  if (!d.state?.ring) return [];
+  const on = !!d.state.ringing, now = ringing?.id === d.id ? ringing : null;
+  return [el("h2", { textContent: "Find it" }), el("div", { className: "card" }, el("div", { className: "row" },
+    el("div", { className: "grow" }, text("Ring this phone", "name"), text(now?.text || (on ? "It is ringing now" : "It rings for a minute, even if it is on silent"), now?.bad ? "sub bad" : "sub")),
+    el("button", { textContent: on ? "Stop" : "Ring", disabled: !!now && !now.bad, onclick: () => ring(d, !on) })))];
+}
 
 /** A button that asks once more before it acts. */
 function confirmed(key, label, question, act) {
@@ -376,12 +401,21 @@ function drawClips() {
 
 function render(next) { s = next; if (s.invite) deadline = Date.now() + s.invite.left * 1000; draw(); }
 
+let fading, toasted = "";
+/** Shows a message for a while. Pointing at it keeps it, and a click closes it. */
+function toast(t) {
+  if (t === toasted) return;
+  const x = $("#toast"), close = () => { x.className = ""; send("seen"); }, wait = () => { clearTimeout(fading); fading = setTimeout(close, 2500 + 60 * t.length); };
+  toasted = t; clearTimeout(fading); x.className = t ? "on" : "";
+  if (!t) return; // the text stays while it fades
+  x.textContent = t; x.onclick = close; x.onmouseenter = () => clearTimeout(fading); x.onmouseleave = wait; wait();
+}
 function draw() {
   $("#setup").hidden = s.ready; $("#app").hidden = !s.ready;
   const u = $("#update"); u.hidden = !s.update;
   if (s.update) u.replaceChildren(el("div", { className: "grow" }, el("div", { className: "name", textContent: `Titip ${s.update.version} is available` }), text(s.update.notes)),
     el("button", { className: "main", textContent: s.updating ? "Installing…" : "Install and Restart", disabled: !!s.updating, onclick: () => send("installUpdate") }));
-  for (const n of all("[data-notice]")) { n.hidden = !s.notice; n.textContent = s.notice; }
+  $("#problem").hidden = !s.notice; $("#problem").textContent = s.notice; toast(s.ready ? s.notice : "");
   if (!s.ready) {
     for (const id of ["choose", "join", "create"]) $("#" + id).hidden = s.trying || step !== id;
     $("#trying").hidden = !s.trying; const [title, about] = s.trying ? ["One moment", s.status.text] : { join: ["Join my devices", "On the other device, choose Add Device and copy its code."],
@@ -450,9 +484,9 @@ const count = (n, one = "item") => `${n.toLocaleString()} ${one}${n === 1 ? "" :
 
 const waiting = new Map();
 /** Asks the device. Resolves with its answer, which has `error` if there is none. */
-function ask(what, args) {
+function ask(what, args, on = b.on) {
   const req = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, "0")).join("");
-  send("ask", { on: b.on, req, ask: { what, ...args } });
+  send("ask", { on, req, ask: { what, ...args } });
   return Object.assign(new Promise((ok) => waiting.set(req, ok)), { req });
 }
 function answered(req, a) { waiting.get(req)?.(a); waiting.delete(req); }

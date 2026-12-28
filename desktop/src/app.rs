@@ -1,6 +1,6 @@
 //! The Mac app: menu bar item, window, and clipboard watcher.
 use crate::{
-    clipboard::{Clipboard, Content}, history::{self, History, Image, What}, keys, updates::{self, Update},
+    clipboard::{Clipboard, Content}, crypto::State, history::{self, History, Image, What}, keys, updates::{self, Update},
     config::{self, Config, Device, Perm},
     net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, Progress, Route, Transfer, now_ms},
     settings::{Settings, autostart},
@@ -91,6 +91,8 @@ enum Do {
     History { on: bool },
     Small { id: String },
     KeySettings,
+    /// The user has had time to read the notice.
+    Seen,
     CheckUpdate,
     InstallUpdate,
     Updates { on: bool },
@@ -153,7 +155,7 @@ struct App {
     others: Vec<Device>,
     routes: HashMap<String, Route>,
     /// Whether it can be browsed, and whether it is a computer.
-    phones: HashMap<String, (bool, bool)>,
+    phones: HashMap<String, (bool, bool, State)>,
     invite: Option<(String, Instant)>,
     invite_guest: bool,
     perms: HashMap<String, Perm>,
@@ -427,10 +429,12 @@ impl App {
             Event::Route { device, route } => {
                 self.routes.insert(device, route);
             }
-            Event::Phone { device, phone, computer } => {
-                if self.phones.insert(device, (phone, computer)) == Some((phone, computer)) {
+            Event::Phone { device, phone, computer, state } => {
+                let new = (phone, computer, state);
+                if self.phones.get(&device) == Some(&new) {
                     return;
                 }
+                self.phones.insert(device, new);
             }
             Event::Invite(code) => self.invite = Some((code, Instant::now())),
             Event::Sent => self.status = (Status::On, "Clipboard sent".into()),
@@ -544,10 +548,11 @@ impl App {
             // Without a folder there would be nothing to see.
             Do::Allow { what, on: true, .. } if what == "browse" && self.shares.is_empty() && !self.pick_share() => {}
             Do::Allow { id, what, on } => {
-                if on && what == "control" { keys::request() }
+                if on && (what == "control" || what == "pointer") { keys::request() }
                 self.command(Cmd::Allow { id, what, on });
             }
             Do::KeySettings => keys::open_settings(),
+            Do::Seen => {} // the notice was cleared above
             Do::CheckUpdate => self.check_update(true),
             Do::InstallUpdate => self.install_update(),
             Do::Updates { on } => {
@@ -950,7 +955,8 @@ impl App {
                     // Among my own devices, this is about the other one alone.
                     "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files,
                     "browse": self.perms[&d.id].browse, "readonly": self.perms[&d.id].readonly,
-                    "control": self.perms[&d.id].control})
+                    "state": self.phones.get(&d.id).map(|p| &p.2),
+                    "control": self.perms[&d.id].control, "pointer": self.perms[&d.id].pointer})
             }).collect::<Vec<_>>(),
             "server": self.server,
             "shares": self.shares,

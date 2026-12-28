@@ -56,6 +56,9 @@ data class UiState(
     val clips: List<Clip> = emptyList(),
     /** Whether anything shares the clipboard with this phone. */
     val sharing: Boolean = false,
+    val abouts: Map<String, TitipApp.About> = emptyMap(),
+    /** The device that lets this phone ring now. */
+    val ringing: String? = null,
 )
 
 class MainActivity : ComponentActivity() {
@@ -91,6 +94,7 @@ class MainActivity : ComponentActivity() {
                 override fun sendFile(d: Device) { fileTarget = d.id; fileDir = null; pickFiles.launch("*/*") }
                 override fun browse(d: Device) = app.explore(d.id)
                 override fun control(d: Device) = app.control(d.id)
+                override fun ring(d: Device, on: Boolean) = app.ringOther(d.id, on)
                 override fun setReadonly(d: Device, on: Boolean) = app.setReadonly(d.id, on)
                 override fun open(t: Transfer) = this@MainActivity.open(t)
                 override fun send() =
@@ -113,6 +117,7 @@ class MainActivity : ComponentActivity() {
                 override fun allowBackground() = this@MainActivity.allowBackground()
                 override fun addTile() = this@MainActivity.addTile()
             })
+            state.ringing?.let { by -> TitipTheme { Ringing(by) { app.ringer.stop() } } }
         }
     }
 
@@ -155,7 +160,8 @@ class MainActivity : ComponentActivity() {
             group.peers.associate { it.id to group.perm(it.id) },
             if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap(), app.lookers, app.computers,
             app.updates.version, app.updates.available, app.updates.busy, app.updates.daily, app.theme,
-            app.history.on, app.history.items, app.clipTargets.isNotEmpty())
+            app.history.on, app.history.items, app.clipTargets.isNotEmpty(),
+            app.abouts, app.ringer.by)
         app.toOpen?.let { app.toOpen = null; open(it) }
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&

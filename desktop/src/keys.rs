@@ -1,9 +1,10 @@
-//! Presses keys for another device: slides, music and volume.
+//! Presses keys for another device: slides, music and volume. Moves the pointer and types for it, too.
 //! macOS allows this only after the user has turned on Titip under Accessibility.
 use objc2::{encode::{Encoding, RefEncode}, msg_send, rc::Retained};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSWorkspace};
-use objc2_foundation::{NSDictionary, NSNumber, NSPoint, NSString};
-use std::{ffi::c_void, io::Write, process::Command, sync::atomic::{AtomicBool, Ordering}, time::Duration};
+use objc2_foundation::{NSDictionary, NSNumber, NSPoint, NSRect, NSString};
+use serde_json::Value;
+use std::{ffi::c_void, io::Write, process::Command, sync::{Mutex, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 
 #[repr(C)]
 struct CGEvent { _p: [u8; 0] }
@@ -17,6 +18,14 @@ unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
     fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut CGEvent;
+    fn CGEventCreate(source: *const c_void) -> *mut CGEvent;
+    fn CGEventCreateMouseEvent(source: *const c_void, kind: u32, at: NSPoint, button: u32) -> *mut CGEvent;
+    fn CGEventCreateScrollWheelEvent2(source: *const c_void, units: u32, wheels: u32, y: i32, x: i32, z: i32) -> *mut CGEvent;
+    fn CGEventKeyboardSetUnicodeString(e: *mut CGEvent, length: usize, text: *const u16);
+    fn CGEventSetIntegerValueField(e: *mut CGEvent, field: u32, value: i64);
+    fn CGEventGetLocation(e: *mut CGEvent) -> NSPoint;
+    fn CGGetDisplaysWithPoint(at: NSPoint, max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayBounds(display: u32) -> NSRect;
     fn CGEventSetFlags(e: *mut CGEvent, flags: u64);
     fn CGEventPost(tap: u32, e: *mut CGEvent);
     fn CFRelease(o: *const c_void);
@@ -127,19 +136,23 @@ fn front() -> (String, String) {
         .map(|a| (s(a.localizedName()), s(a.bundleIdentifier()))).unwrap_or_default())
 }
 
+/// Why no key can be pressed now, if so. Asks the user once.
+fn refused() -> Option<String> {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if allowed() { return None }
+    if !ASKED.swap(true, Ordering::Relaxed) { request() }
+    Some("macOS does not let Titip press keys yet. On the computer, open System Settings, Privacy & \
+        Security, Accessibility, and turn on Titip. If it is already on, remove it there and add it again.".into())
+}
+
 /// Presses a key, and returns the name of the app in front. With the name `hello` it presses nothing.
 pub fn press(name: &str) -> Result<String, String> {
-    static ASKED: AtomicBool = AtomicBool::new(false);
     let (app, id) = if test_file().is_some() { ("Test".into(), String::new()) } else { front() };
     let k = key(name, &id);
     if k.is_none() && name != "hello" {
         return Err("This key needs a newer Titip on the computer.".into());
     }
-    if !allowed() {
-        if !ASKED.swap(true, Ordering::Relaxed) { request() }
-        return Err("macOS does not let Titip press keys yet. On the computer, open System Settings, Privacy & \
-            Security, Accessibility, and turn on Titip. If it is already on, remove it there and add it again.".into());
-    }
+    if let Some(why) = refused() { return Err(why) }
     let Some(k) = k else { return Ok(app) };
     if let Some(f) = test_file() {
         let done = std::fs::OpenOptions::new().append(true).create(true).open(f).and_then(|mut f| writeln!(f, "{name}"));
@@ -156,9 +169,215 @@ pub fn press(name: &str) -> Result<String, String> {
     if done { Ok(app) } else { Err("The key could not be pressed.".into()) }
 }
 
+/// What a finger on the touchpad of another device does.
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Move(f64, f64),
+    Scroll(f64, f64),
+    /// With the right button if true, and as the first, second or third click in a row.
+    Click(bool, i64),
+    /// Holds the left button, to drag something.
+    Down,
+    Up,
+    Type(String),
+    Press(u16, u64),
+}
+
+fn act(v: &Value) -> Option<Act> {
+    let n = |i: usize| v[i].as_f64().filter(|n| n.is_finite()).map(|n| n.clamp(-5000.0, 5000.0));
+    Some(match v[0].as_str()? {
+        "move" => Act::Move(n(1)?, n(2)?),
+        "scroll" => Act::Scroll(n(1)?, n(2)?),
+        "click" => Act::Click(v[1] == "right", v[2].as_i64().unwrap_or(1).clamp(1, 3)),
+        "down" => Act::Down,
+        "up" => Act::Up,
+        "type" => Act::Type(v[1].as_str()?.chars().take(5000).collect()),
+        "press" => match v[1].as_str()? {
+            "return" => Act::Press(36, NONE),
+            "tab" => Act::Press(48, NONE),
+            "delete" => Act::Press(51, NONE),
+            "escape" => Act::Press(53, NONE),
+            "left" => Act::Press(123, ARROW),
+            "right" => Act::Press(124, ARROW),
+            "down" => Act::Press(125, ARROW),
+            "up" => Act::Press(126, ARROW),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// Keeps the pointer on the screens. `from` is where it is now.
+fn on_screen(from: NSPoint, to: NSPoint) -> NSPoint {
+    let display = |p| {
+        let (mut d, mut n) = (0, 0);
+        // SAFETY: there is room for the one display that is asked for.
+        unsafe { CGGetDisplaysWithPoint(p, 1, &mut d, &mut n) };
+        (n > 0).then_some(d)
+    };
+    if display(to).is_some() { return to }
+    let Some(d) = display(from) else { return from };
+    // SAFETY: takes a number.
+    let b = unsafe { CGDisplayBounds(d) };
+    NSPoint::new(to.x.clamp(b.origin.x, b.origin.x + b.size.width - 1.0), to.y.clamp(b.origin.y, b.origin.y + b.size.height - 1.0))
+}
+
+fn pointer() -> NSPoint {
+    // SAFETY: an event that is made here, and released after its use.
+    unsafe {
+        let e = CGEventCreate(std::ptr::null());
+        if e.is_null() { return NSPoint::new(0.0, 0.0) }
+        let p = CGEventGetLocation(e);
+        CFRelease(e.cast());
+        p
+    }
+}
+
+/// The parts of a text that fit in one event each, and where a line ends, nothing.
+fn pieces(text: &str) -> Vec<Vec<u16>> {
+    let mut all = vec![];
+    for (i, line) in text.replace("\r\n", "\n").split('\n').enumerate() {
+        if i > 0 { all.push(vec![]) }
+        let mut part = vec![];
+        for c in line.chars() {
+            if part.len() + c.len_utf16() > 20 { all.push(std::mem::take(&mut part)) }
+            part.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+        }
+        if !part.is_empty() { all.push(part) }
+    }
+    all
+}
+
+/// Since when the left button is held, and when the finger was last heard of.
+static HELD: Mutex<Option<Instant>> = Mutex::new(None);
+/// A phone that drags something says every few seconds that it is still there.
+const LOST: Duration = Duration::from_secs(12);
+
+/// Makes the events of an act, and passes them on if `post`. `at` is where the pointer is.
+fn perform(a: &Act, at: &mut NSPoint, held: bool, post: bool) -> bool {
+    // SAFETY: the events are valid while they are used, and only what was created here is released.
+    let give = |e: *mut CGEvent, fields: &[(u32, i64)]| unsafe {
+        if e.is_null() { return false }
+        for (f, v) in fields { CGEventSetIntegerValueField(e, *f, *v) }
+        CGEventSetFlags(e, NONE);
+        if post { CGEventPost(0, e) }
+        CFRelease(e.cast());
+        true
+    };
+    // SAFETY: these take numbers only.
+    let mouse = |kind, at, button| unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, at, button) };
+    const CLICKS: u32 = 1;
+    match a {
+        Act::Move(x, y) => {
+            let to = on_screen(*at, NSPoint::new(at.x + x, at.y + y));
+            let by = [(4, (to.x - at.x) as i64), (5, (to.y - at.y) as i64)];
+            *at = to;
+            give(mouse(if held { 6 } else { 5 }, to, 0), &by)
+        }
+        // SAFETY: takes numbers only.
+        Act::Scroll(x, y) => give(unsafe { CGEventCreateScrollWheelEvent2(std::ptr::null(), 0, 2, y.round() as i32, x.round() as i32, 0) }, &[]),
+        Act::Click(right, n) => {
+            let (down, up, button) = if *right { (3, 4, 1) } else { (1, 2, 0) };
+            give(mouse(down, *at, button), &[(CLICKS, *n)]) && give(mouse(up, *at, button), &[(CLICKS, *n)])
+        }
+        Act::Down => give(mouse(1, *at, 0), &[(CLICKS, 1)]),
+        Act::Up => give(mouse(2, *at, 0), &[(CLICKS, 1)]),
+        Act::Press(code, flags) => event(Key::Plain(*code, *flags), true, post) && event(Key::Plain(*code, *flags), false, post),
+        Act::Type(text) => pieces(text).iter().all(|p| {
+            if p.is_empty() { return perform(&Act::Press(36, NONE), at, held, post) }
+            [true, false].iter().all(|down| {
+                // SAFETY: the text is as long as it says, and is copied.
+                let e = unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0, *down) };
+                if !e.is_null() { unsafe { CGEventKeyboardSetUnicodeString(e, p.len(), p.as_ptr()) } }
+                give(e, &[])
+            })
+        }),
+    }
+}
+
+/// Lets go of the left button if the device that held it is gone.
+fn watch_held() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let mut held = HELD.lock().unwrap();
+        match *held {
+            None => return,
+            Some(t) if t.elapsed() > LOST => {
+                *held = None;
+                if note(&Act::Up).is_none() { perform(&Act::Up, &mut pointer(), true, true); }
+                return;
+            }
+            _ => {}
+        }
+    });
+}
+
+/// In tests, writes down what would happen.
+fn note(a: &Act) -> Option<std::io::Result<()>> {
+    test_file().map(|f| std::fs::OpenOptions::new().append(true).create(true).open(f).and_then(|mut f| writeln!(f, "{a:?}")))
+}
+
+/// Moves the pointer, clicks and types, and returns the name of the app in front.
+pub fn point(acts: &[Value]) -> Result<String, String> {
+    if let Some(why) = refused() { return Err(why) }
+    let mut held = HELD.lock().unwrap();
+    if held.is_some() { *held = Some(Instant::now()) }
+    let mut at = pointer();
+    // Newer phones may know more than this computer.
+    for a in acts.iter().take(500).filter_map(act) {
+        match a {
+            Act::Down if held.is_some() => continue,
+            Act::Up if held.is_none() => continue,
+            _ => {}
+        }
+        match note(&a) {
+            Some(r) => r.map_err(|e| e.to_string())?,
+            None => if !objc2::rc::autoreleasepool(|_| perform(&a, &mut at, held.is_some(), true)) {
+                return Err("This did not work on the computer.".into());
+            }
+        }
+        match a {
+            Act::Down => { *held = Some(Instant::now()); watch_held() }
+            Act::Up => *held = None,
+            _ => {}
+        }
+    }
+    Ok(if test_file().is_some() { "Test".into() } else { front().0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_finger_can_do_everything() {
+        let acts = [json!(["move", 3, -4.5]), json!(["scroll", 0, 12]), json!(["click", "left", 2]), json!(["click", "right"]), json!(["down"]),
+            json!(["up"]), json!(["type", "Grüße 👋, a long text with more than twenty letters\nand a line"]), json!(["press", "delete"])];
+        let mut at = pointer();
+        for a in &acts {
+            assert!(perform(&act(a).unwrap(), &mut at, false, false), "{a}"); // made, but not carried out
+        }
+        assert_eq!(act(&json!(["click", "right"])), Some(Act::Click(true, 1)));
+        assert_eq!(act(&json!(["move", "far", 1])), None);
+        assert_eq!(act(&json!(["format"])), None);
+        assert_eq!(act(&json!("move")), None);
+    }
+
+    #[test]
+    fn texts_are_split_between_characters() {
+        let p = pieces("1234567890123456789👋\n\nx");
+        assert_eq!(p.iter().map(Vec::len).collect::<Vec<_>>(), [19, 2, 0, 0, 1]);
+        assert_eq!(String::from_utf16(&p[1]).unwrap(), "👋");
+    }
+
+    #[test]
+    fn the_pointer_stays_on_the_screens() {
+        let at = pointer();
+        let p = on_screen(at, NSPoint::new(1e6, -1e6));
+        assert!(p.x < 1e5 && p.y > -1e5);
+        assert_eq!(on_screen(at, at), at);
+    }
 
     #[test]
     fn every_key_can_be_made() {

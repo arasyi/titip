@@ -6,10 +6,12 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
@@ -57,6 +59,55 @@ class TitipApp : Application() {
         History(this, ui.getBoolean("history", true)).apply { current = ui.getString("on-clipboard", null); sweep(0) }
     }
 
+    /** What another device says about itself. */
+    data class About(val battery: Int?, val plugged: Boolean, val ring: Boolean, val ringing: Boolean)
+    var abouts = emptyMap<String, About>()
+        private set
+
+    val ringer by lazy { Ringer(this) { tellRinging(); changed() } }
+    /** The devices that want to know when this phone stops ringing. */
+    private val ringers = mutableSetOf<String>()
+
+    private fun tellRinging() {
+        ringers.forEach(::sayHow)
+        if (ringer.by == null) ringers.clear()
+    }
+
+    /** Another device looks for this phone. Only my own ones may do that. */
+    private fun ring(from: String, m: JSONObject) {
+        val late = kotlin.math.abs(System.currentTimeMillis() - m.getLong("ts")) > 120_000
+        val answer = JSONObject()
+        when {
+            isGuest(from) || group?.isGuest == true -> answer.put("error", "This phone belongs to somebody else, so it does not ring for this device.")
+            late -> answer.put("error", "It does not ring, because the clocks of the two devices differ.")
+            else -> {
+                ringers += from
+                if (m.getJSONObject("ask").optBoolean("on", true)) ringer.start(nameOf(from)) else ringer.stop()
+                answer.put("ringing", ringer.by != null)
+            }
+        }
+        relay?.tell(from, JSONObject().put("kind", "answer").put("req", m.getString("req")).put("done", true).put("answer", answer))
+    }
+
+    /** Lets another phone ring, or stops it. */
+    fun ringOther(device: String, on: Boolean) {
+        remote?.ask(device, JSONObject().put("what", "ring").put("on", on)) { a -> a.optString("error").ifEmpty { null }?.let(::toast) }
+    }
+
+    /** Tells a device how it is connected to this phone, and how this phone is. This phone does not accept connections, so only its own view counts. */
+    private fun sayHow(to: String) {
+        files?.checkNear(to) { near ->
+            val m = JSONObject().put("kind", "route").put("lan", near).put("phone", true)
+            if (!isGuest(to) && group?.isGuest == false) {
+                val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val (level, of) = (b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1) to (b?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100)
+                if (level >= 0 && of > 0) m.put("battery", level * 100 / of).put("plugged", (b?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0)
+                m.put("ring", true).put("ringing", ringer.by != null)
+            }
+            relay?.tell(to, m)
+        }
+    }
+
     /** Whether the history is on the screen. */
     var showHistory by mutableStateOf(false)
 
@@ -79,7 +130,7 @@ class TitipApp : Application() {
 
     fun control(device: String?) {
         control?.stop()
-        control = device?.let { d -> remote?.let { Control(d, it) } }
+        control = device?.let { d -> remote?.let { Control(d, it) { ways[d] } } }
     }
 
     /** Devices that have keys to press. They say so when they answer. */
@@ -189,6 +240,7 @@ class TitipApp : Application() {
         super.onCreate()
         Notifications.createChannels(this)
         group = prefs.getString("group", null)?.let(Group::parse)
+        ringer // makes alarms as loud as before, if Titip was ended while it rang
     }
 
     /** Leaves the group, and tells the other devices if possible. */
@@ -209,6 +261,8 @@ class TitipApp : Application() {
         toOpen = null
         transfers = emptyList()
         ways = emptyMap()
+        abouts = emptyMap()
+        ringer.stop()
         unanswered.clear()
         wasConnected = false
         stopService(Intent(this, SyncService::class.java))
@@ -243,22 +297,21 @@ class TitipApp : Application() {
             }, { from, m ->
                 when (m.getString("kind")) {
                     "lan" -> m.getJSONArray("urls").let { a -> f.setAddresses(from, List(a.length()) { a.getString(it) }) }
-                    // This phone does not accept connections, so only its own view counts.
-                    "check" -> f.checkNear(from) { near ->
-                        relay?.tell(from, JSONObject().put("kind", "route").put("lan", near).put("phone", true))
-                    }
+                    "check" -> sayHow(from)
                     "route" -> {
                         if (m.optBoolean("control") != from in computers) {
                             prefs.edit().putStringSet("computers", if (from in computers) computers - from else computers + from).apply()
                             changed()
                         }
+                        val about = About(m.optInt("battery", -1).takeIf { it in 0..100 }, m.optBoolean("plugged"), m.optBoolean("ring"), m.optBoolean("ringing"))
+                        if (abouts[from] != about) { abouts = abouts + (from to about); changed() }
                         f.checkNear(from) { near -> setWay(from, if (near) Way.LAN else Way.RELAY) }
                     }
                     "offer" -> if (accepts(from, m)) f.receiveDirectly(from, m, b.folder(from, m.optString("dir").takeIf { m.has("dir") })) { ok ->
                         relay?.tell(from, JSONObject().put("kind", "offered").put("file", m.getString("file")).put("ok", ok))
                     }
                     "answer", "progress", "refused" -> answered(from, m)
-                    else -> b.receive(from, m)
+                    else -> if (m.optJSONObject("ask")?.optString("what") == "ring") ring(from, m) else b.receive(from, m)
                 }
             })
                 .also { it.connect() }

@@ -1,0 +1,109 @@
+package id.titip.app
+
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+
+/** A tap this soon after another one belongs to it. */
+private const val AGAIN_MS = 280L
+private const val TAP_MS = 300L
+
+/** What the fingers do, told to [act] in the words of PROTOCOL.md. */
+private fun Modifier.fingers(tapped: () -> Unit, act: (Array<Any>) -> Unit) = pointerInput(Unit) {
+    var lastTap = 0L
+    var taps = 0
+    awaitEachGesture {
+        val first = awaitFirstDown()
+        val again = first.uptimeMillis - lastTap < AGAIN_MS
+        var way = Offset.Zero
+        var most = 1
+        var moved = false
+        var dragging = false
+        try {
+            while (true) {
+                val e = awaitPointerEvent()
+                val on = e.changes.filter { it.pressed && it.previousPressed }
+                most = maxOf(most, e.changes.count { it.pressed })
+                e.changes.forEach { it.consume() }
+                if (e.changes.none { it.pressed }) {
+                    if (!moved && e.changes[0].uptimeMillis - first.uptimeMillis < TAP_MS) {
+                        tapped()
+                        if (most > 1) act(arrayOf("click", "right", 1)) else {
+                            taps = if (again) minOf(taps + 1, 3) else 1
+                            lastTap = e.changes[0].uptimeMillis
+                            act(arrayOf("click", "left", taps))
+                        }
+                    }
+                    break
+                }
+                if (on.isEmpty()) continue
+                val by = on.fold(Offset.Zero) { a, c -> a + c.positionChangeIgnoreConsumed() } / on.size.toFloat() / density
+                way += by
+                if (!moved && way.getDistance() > 4) {
+                    moved = true
+                    // A tap, and then a finger that stays and moves: this drags.
+                    if (again && most == 1) { dragging = true; tapped(); act(arrayOf("down")) }
+                }
+                if (!moved || by == Offset.Zero) continue
+                if (most == 1) {
+                    // Slow fingers are precise, and fast ones cross the screen.
+                    val speed = by.getDistance() / maxOf(1, on[0].uptimeMillis - on[0].previousUptimeMillis)
+                    val gain = 1.1f + minOf(speed * 1.8f, 3.2f)
+                    act(arrayOf("move", by.x * gain, by.y * gain))
+                } else if (on.size > 1) act(arrayOf("scroll", by.x * 2, by.y * 2))
+            }
+        } finally { if (dragging) act(arrayOf("up")) }
+    }
+}
+
+@Composable
+fun ColumnScope.Touchpad(x: Control) {
+    val view = LocalView.current
+    val c = MaterialTheme.colorScheme
+    val tick = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); Unit }
+    Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(c.surfaceContainerHigh)
+        .semantics { contentDescription = "Touchpad" }.fingers(tick) { x.act(*it) }, contentAlignment = Alignment.Center) {
+        Text("Tap to click, with two fingers for a right click.\nMove two fingers to scroll.\nTap, then hold and move to drag.",
+            Modifier.padding(24.dp), c.onSurfaceVariant, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
+    }
+    @Composable
+    fun RowScope.Small(text: String, label: String, vararg act: Any) = FilledTonalButton({ tick(); x.act(*act) },
+        Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = label }, shape = RoundedCornerShape(16.dp), contentPadding = PaddingValues(4.dp)) {
+        Text(text, maxLines = 1)
+    }
+    Row(Modifier.fillMaxWidth().height(56.dp), Arrangement.spacedBy(8.dp)) {
+        Small("Left", "Left click", "click", "left", 1)
+        Small("Right", "Right click", "click", "right", 1)
+    }
+    Row(Modifier.fillMaxWidth().height(48.dp), Arrangement.spacedBy(8.dp)) {
+        Small("Esc", "Escape key", "press", "escape")
+        Small("Tab", "Tab key", "press", "tab")
+        Small("Delete", "Delete key", "press", "delete")
+        Small("Return", "Return key", "press", "return")
+    }
+    var text by remember { mutableStateOf("") }
+    val type = { if (text.isNotEmpty()) { x.act("type", text); text = "" } }
+    OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("Type on ${x.app ?: "the computer"}", maxLines = 1) },
+        shape = RoundedCornerShape(24.dp), maxLines = 3, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(onSend = { type() }),
+        trailingIcon = { IconButton({ type() }, enabled = text.isNotEmpty()) { Symbol(R.drawable.ic_send, "Type it") } })
+}

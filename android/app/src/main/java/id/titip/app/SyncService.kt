@@ -22,6 +22,7 @@ import android.os.SystemClock
 private const val CHANNEL = "sync"
 private const val FILES = "files"
 private const val UPDATES = "updates"
+private const val RING = "ring"
 
 object Notifications {
     private val last = mutableMapOf<String, Long>()
@@ -31,7 +32,24 @@ object Notifications {
             NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW)
                 .apply { setShowBadge(false) },
             NotificationChannel(FILES, "Files", NotificationManager.IMPORTANCE_DEFAULT),
-            NotificationChannel(UPDATES, "Updates", NotificationManager.IMPORTANCE_LOW)))
+            NotificationChannel(UPDATES, "Updates", NotificationManager.IMPORTANCE_LOW),
+            // Its sound is played apart from it, as loud as an alarm.
+            NotificationChannel(RING, "Find this phone", NotificationManager.IMPORTANCE_HIGH)
+                .apply { setSound(null, null); lockscreenVisibility = Notification.VISIBILITY_PUBLIC }))
+
+    /** Says who lets this phone ring, or nothing any more. */
+    fun ring(c: Context, by: String?) {
+        val manager = c.getSystemService(NotificationManager::class.java)
+        if (by == null) return manager.cancel(4)
+        val stop = PendingIntent.getBroadcast(c, 4, Intent(c, QuietReceiver::class.java), PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(4, Notification.Builder(c, RING).setSmallIcon(R.drawable.ic_bell)
+            .setContentTitle("Here is your phone").setContentText("“$by” is looking for it")
+            .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(PendingIntent.getActivity(c, 4, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .setDeleteIntent(stop)
+            .addAction(Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_mute), "Stop", stop).build())
+            .setOngoing(true).build())
+    }
 
     fun update(c: Context, u: Update) = c.getSystemService(NotificationManager::class.java).notify(3,
         Notification.Builder(c, UPDATES).setSmallIcon(R.drawable.ic_sync)
@@ -134,6 +152,11 @@ class SyncService : Service() {
             .setOngoing(true)
             .build()
     }
+}
+
+/** The button in the notification while the phone rings. */
+class QuietReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) = (c.applicationContext as TitipApp).ringer.stop()
 }
 
 class StartReceiver : BroadcastReceiver() {

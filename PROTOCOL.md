@@ -102,6 +102,7 @@ If that fails, or takes more than 10 seconds, it asks the same question through 
 Questions to a phone always go through the relay, because phones do not accept connections.
 
 `{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>,"control":<bool>}`, which says whether it can reach the asking device directly (a computer that gets a no then looks for itself), whether it can be browsed at all, and whether it has keys to press.
+To devices of the same person it adds `"battery":<percent>` and `"plugged":true` if it has a battery, `"ring":true` if it can ring, and `"ringing":true` while it does.
 Both have no slot. The apps ask every 15 seconds, but only while their window shows the answer.
 `progress` messages can have `"lan":{id:<bool>}` for the files whose way is known.
 
@@ -160,6 +161,29 @@ The names are `next`, `previous`, `start` (at the first slide), `resume` (at the
 The answer is `{"app":<name of the app in front>}` or `{"error":<text>}`.
 A phone waits 1.5 seconds for a direct answer, and then sends the same question through the relay.
 The computer presses a key once for each `req`, and not at all if `ts` is more than 10 seconds away from its own time.
+
+The touchpad and the keyboard have a permission of their own, because they can do everything. They use the same question, with the key `pointer` and a list of acts:
+
+`{"what":"control","key":"pointer","acts":[...]}`
+
+| Act | Meaning |
+|---|---|
+| `["move",<x>,<y>]` | Moves the pointer by this many points. |
+| `["scroll",<x>,<y>]` | Scrolls by this many pixels. What is on the screen follows the fingers. |
+| `["click","left" or "right",<n>]` | A click, the `n`th in a row. |
+| `["down"]`, `["up"]` | Holds the left button, and lets go of it. |
+| `["type",<text>]` | Types a text. |
+| `["press",<name>]` | `return`, `tab`, `delete`, `escape`, `left`, `right`, `up` or `down`. |
+
+Unknown acts are left out, and an empty list only asks whether this is allowed.
+A phone has one such question open at a time, so that nothing arrives in the wrong order, and joins the movements in between.
+While the button is held it asks at least every 5 seconds. The computer lets go after 12 seconds without a question.
+
+## Finding a phone
+
+`{"what":"ring","on":<bool>}`, an `ask` as under "Browsing", lets a phone ring as loud as an alarm, or stops it.
+The answer is `{"ringing":<bool>}` or `{"error":<text>}`. It rings for a minute at most, and only for devices of the same person.
+When it starts or stops, the phone also sends a `route` message to the devices that asked.
 
 ## Pairing
 

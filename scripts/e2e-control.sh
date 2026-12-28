@@ -33,6 +33,17 @@ tap Media; shot 8-media; : >$TITIP_KEYS; tap "Play or pause"; tap "Next track"; 
 : >$TITIP_KEYS; key VOLUME_UP; sleep 1; key VOLUME_DOWN; expect "also with the volume buttons" 5 'pressed "louder quieter"'
 : >$TITIP_KEYS; $adb shell "input keyevent VOLUME_UP VOLUME_UP VOLUME_UP VOLUME_UP VOLUME_UP VOLUME_UP VOLUME_UP VOLUME_UP"; sleep 3
 [[ $(grep -c louder $TITIP_KEYS) == 8 ]] && echo "ok    fast presses all arrive, once" || { echo "FAIL  $(grep -c louder $TITIP_KEYS) of 8 fast presses"; fail=1; }
+acts() { [[ "$(tr '\n' ' ' <$TITIP_KEYS)" == "$1"* ]]; }
+at() { $adb shell input $*; }
+tap Touchpad; expect "the touchpad needs its own permission" 8 'has "Touchpad and keyboard"'; shot 8-touchpad-refused
+stop; $bin allow $phone pointer on; serve; expect "which can be given" 12 '! has "Touchpad and keyboard"'; shot 8-touchpad
+: >$TITIP_KEYS; at tap 540 1000; expect "a tap clicks" 5 'acts "Click(false, 1) "'
+sleep 1; : >$TITIP_KEYS; at swipe 300 700 800 1000 300; expect "a finger moves the pointer" 5 'acts "Move("'
+awk -F'[(,)]' '{x+=$2;y+=$3} END{exit !(x>150&&y>80&&x>y)}' $TITIP_KEYS && echo "ok    the right way, in $(grep -c . $TITIP_KEYS) steps" || { echo "FAIL  $(cat $TITIP_KEYS)"; fail=1; }
+: >$TITIP_KEYS; $adb shell "input tap 540 1000 & sleep 0.12; input swipe 540 1000 800 1200 300; wait"; expect "a tap and a finger that stays drags" 5 'acts "Click(false, 1) Down Move(" && [[ $(tail -1 $TITIP_KEYS) == Up ]]'
+: >$TITIP_KEYS; tap "Right click"; tap "Return key"; expect "the buttons work" 5 'acts "Click(true, 1) Press(36, 0) "'
+: >$TITIP_KEYS; tap "Type on Test"; $adb shell input text "hello%sworld"; sleep 1; shot 8-typing; tap "Type it"; expect "texts are typed" 5 'grep -qxF "Type(\"hello world\")" $TITIP_KEYS'
+$adb shell input keyevent BACK; sleep 1; tap Media
 direct=$(grep -c 'answered directly' $TITIP_HOME/log); [[ $TITIP_LAN == on && $direct -eq 0 ]] && { echo "FAIL  no key went directly"; fail=1; } || echo "ok    $direct answers went directly, local network $TITIP_LAN"
 : >$TITIP_KEYS; stop; tap Mute; expect "a missing computer is noticed" 12 'has "does not answer"'; sleep 8
 serve; expect "and it works again" 20 '! has "does not answer"'

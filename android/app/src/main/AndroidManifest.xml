@@ -9,6 +9,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Only to ring when another device looks for this phone. Android 17 asks for the second one
+         before an app in the background may sound like an alarm. Titip sets no alarms. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <!-- Only for browsing from a computer. The user turns it on in the system settings. -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
@@ -98,6 +102,8 @@
         </provider>
 
         <receiver android:name=".InstallReceiver" android:exported="false" />
+
+        <receiver android:name=".QuietReceiver" android:exported="false" />
 
         <receiver android:name=".StartReceiver" android:exported="false">
             <intent-filter>

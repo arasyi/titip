@@ -89,6 +89,9 @@ pub struct Perm {
     /// It may change slides, and control music and volume.
     #[serde(default)]
     pub control: bool,
+    /// It may use the mouse and the keyboard, which means everything.
+    #[serde(default)]
+    pub pointer: bool,
 }
 
 fn yes() -> bool {
@@ -256,7 +259,7 @@ impl Config {
     pub fn perm(&self, id: &str) -> Perm {
         // Unknown devices get nothing.
         let Some(d) = self.peers().find(|d| d.id == id) else {
-            return Perm { guest: true, clipboard: false, files: false, browse: false, readonly: true, control: false };
+            return Perm { guest: true, clipboard: false, files: false, browse: false, readonly: true, control: false, pointer: false };
         };
         let mut p = self.choice(d);
         p.clipboard &= d.clip() && self.shares_clipboard();
@@ -272,7 +275,7 @@ impl Config {
     fn choice(&self, d: &Device) -> Perm {
         self.perms.get(&d.id).copied().filter(|p| p.guest == d.guest)
             .unwrap_or(Perm { guest: d.guest, clipboard: !(d.guest && self.is_guest()), files: true,
-                browse: false, readonly: d.guest, control: false })
+                browse: false, readonly: d.guest, control: false, pointer: false })
     }
 
     /// Turns the clipboard of a device on or off for the whole group.
@@ -350,6 +353,7 @@ impl Config {
             "browse" => p.browse = on,
             "readonly" => p.readonly = on,
             "control" => p.control = on,
+            "pointer" => p.pointer = on,
             _ => return false,
         }
         self.perms.insert(id.into(), p);

@@ -3,7 +3,7 @@
 use crate::{
     keys, browse::{self, Shares},
     config::{Config, Device, Key32, Perm, random_hex},
-    crypto::{self, Plain},
+    crypto::{self, Plain, State},
     files::{MAX_IMAGE, Picture, Gone, Http, Outgoing},
     folder::{self, Job},
     lan::{self, Lan},
@@ -197,7 +197,7 @@ pub enum Event {
     /// How files reach a device now. Only sent when it changes.
     Route { device: String, route: Route },
     /// A device can be browsed, or not.
-    Phone { device: String, phone: bool, computer: bool },
+    Phone { device: String, phone: bool, computer: bool, state: State },
     Transfer(Transfer),
     /// `direct` if it came over the local network.
     Answer { req: String, answer: Value, direct: bool },
@@ -296,6 +296,8 @@ pub struct Client {
     working: HashMap<String, Working>,
     /// Changes that must not be made twice, with their answers.
     changed: VecDeque<(String, Option<Value>)>,
+    /// The answers to the last keys and movements.
+    pressed: VecDeque<(String, Value)>,
     serving: Arc<Mutex<HashMap<String, Serving>>>,
     serves: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
@@ -315,6 +317,7 @@ impl Client {
             shares: Arc::new(Shares::new(&cfg.shares)),
             working: HashMap::new(),
             changed: VecDeque::new(),
+            pressed: VecDeque::new(),
             serving: Arc::default(),
             serves: Arc::new(Semaphore::new(3)),
             pictures: Arc::new(Semaphore::new(4)),
@@ -715,8 +718,11 @@ impl Client {
 
     fn on_ask(&mut self, from: &str, req: String, ts: u64, ask: Value, reply: Option<oneshot::Sender<String>>) {
         if ask["what"] == "control" {
-            let answer = self.on_control(from, &req, ts, ask["key"].as_str().unwrap_or_default());
+            let answer = self.on_control(from, &req, ts, &ask);
             return self.give(from, req, answer, reply);
+        }
+        if ask["what"] == "ring" {
+            return self.give(from, req, json!({ "error": "Only phones can ring." }), reply);
         }
         if let Some(why) = self.refusal(from) {
             return self.give(from, req, json!({ "error": why }), reply);
@@ -749,24 +755,27 @@ impl Client {
     }
 
     /// Presses a key for another device. The same press can arrive directly and through the relay.
-    fn on_control(&mut self, from: &str, req: &str, ts: u64, key: &str) -> Value {
-        if !self.cfg.perm(from).control {
+    fn on_control(&mut self, from: &str, req: &str, ts: u64, ask: &Value) -> Value {
+        let key = ask["key"].as_str().unwrap_or_default();
+        let (p, pointer) = (self.cfg.perm(from), key == "pointer");
+        if !(if pointer { p.pointer } else { p.control }) {
             let me = self.cfg.devices.iter().find(|d| d.id == self.cfg.device).map(|d| d.name.as_str()).unwrap_or_default();
             return json!({ "error": format!("This device may not control “{me}” yet. Open Titip there, and turn on \
-                “Control slides and music” in the settings of this device.") });
+                “{}” in the settings of this device.", if pointer { "Touchpad and keyboard" } else { "Control slides and music" }) });
         }
-        if let Some(a) = self.changed.iter().find(|c| c.0 == req).and_then(|c| c.1.clone()) {
-            return a;
+        if let Some(a) = self.pressed.iter().find(|c| c.0 == req) {
+            return a.1.clone();
         }
         if now_ms().abs_diff(ts) > PRESS_MS {
             return json!({ "error": "The key came too late, so it was not pressed. If this happens every time, the clocks of the two devices differ." });
         }
-        let answer = match keys::press(key) {
+        let answer = match if pointer { keys::point(ask["acts"].as_array().map_or(&[], |a| a)) } else { keys::press(key) } {
             Ok(app) => json!({ "app": app }),
             Err(e) => json!({ "error": e }),
         };
-        self.changed.push_back((req.into(), Some(answer.clone())));
-        if self.changed.len() > SEEN { self.changed.pop_front(); }
+        // Kept apart from the changes, which must not be pushed out by the many movements of a finger.
+        self.pressed.push_back((req.into(), answer.clone()));
+        if self.pressed.len() > SEEN { self.pressed.pop_front(); }
         answer
     }
 
@@ -1007,7 +1016,11 @@ impl Client {
                 }
             }
             Cmd::Near { device, ok, then: Then::Answer } => {
-                self.queue_live(format!("route-{device}"), &device, &Plain::Route { lan: ok, phone: true, control: true });
+                let state = match crate::battery::read() {
+                    Some((level, plugged)) if !self.cfg.perm(&device).guest => State { battery: Some(level), plugged, ..State::default() },
+                    _ => State::default(),
+                };
+                self.queue_live(format!("route-{device}"), &device, &Plain::Route { lan: ok, phone: true, control: true, state });
             }
             Cmd::Near { device, ok, then: Then::Show } => self.set_route(&device, if ok { Route::Lan } else { Route::Relay }),
             Cmd::Near { .. } => {}
@@ -1570,8 +1583,8 @@ impl Client {
                 }
             }
             Plain::Check {} => self.look_near(from, Then::Answer),
-            Plain::Route { lan, phone, control } => {
-                (self.emit)(Event::Phone { device: from.into(), phone, computer: control });
+            Plain::Route { lan, phone, control, state } => {
+                (self.emit)(Event::Phone { device: from.into(), phone, computer: control, state });
                 // One direction is enough.
                 if !lan && self.lan.is_some() && self.near.knows(from) {
                     return self.look_near(from, Then::Show);

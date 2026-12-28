@@ -39,5 +39,5 @@ expect "it arrives" 20 'same $tmp/one.bin $tmp/in/one.bin'
 [[ $(A routes) == *Relay ]] && ok "and the route says so" || no "route off"
 kill $l; wait $l 2>/dev/null
 [[ $(ls -A $tmp/in | wc -l) -eq 1 ]] && ok "nothing is there twice" || no "copies: $(ls -A $tmp/in)"
-(( fail )) && cat $tmp/b.log
+(( fail )) && cat $tmp/b.log $tmp/how
 exit $fail

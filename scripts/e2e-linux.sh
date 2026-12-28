@@ -40,7 +40,10 @@ for l in sys.stdin:
     for x in reversed(k): c(s, S, 'NotifyKeyboardKeysym', GLib.Variant('(ub)', (x, False)))
     time.sleep(.2)
 P
-mkfifo "$tmp/keyb"; python3 "$tmp/keyb.py" <"$tmp/keyb" & exec 9>"$tmp/keyb"; type_() { echo "$*" >&9; sleep .6; }; sleep 1; type_ ff1b
+mkfifo "$tmp/keyb"; python3 "$tmp/keyb.py" <"$tmp/keyb" & exec 9>"$tmp/keyb"; type_() { echo "$*" >&9; sleep .6; }; sleep 1
+# GNOME starts with the overview, which would get the keys.
+leave() { gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive "<false>" >/dev/null 2>>"$out/shot.log"; sleep 1; }
+leave
 # A Wayland window that copies with F7, pastes with F8, copies a picture with F9, and writes down what it gets.
 cat >"$tmp/win.py" <<'P'
 import sys, gi
@@ -70,8 +73,8 @@ echo shared >"$tmp/shared/x.txt"; B share "$tmp/shared" >/dev/null; for what in 
 (export TITIP_HOME=$tmp/a; exec "$bin" listen "$tmp/in") >"$tmp/a.out" 2>"$tmp/a.log" & l=$!; expect "one listens" 20 'grep -q connected "$tmp/a.log"'
 
 # Started by hand, so its window opens although it is set up. Later it stays in the background.
-(export TITIP_HOME=$tmp/b; exec "$bin") 2>"$out/app.log" & app=$!; sleep 6; shot window; kill -0 $app && ok "the app runs" || { no "the app ended"; cat "$out/app.log"; }
-python3 "$tmp/win.py" "$tmp/win.log" & win=$!; sleep 2; : >"$tmp/win.log"
+(export TITIP_HOME=$tmp/b; exec "$bin") 2>"$out/app.log" & app=$!; sleep 5; leave; shot window; kill -0 $app && ok "the app runs" || { no "the app ended"; cat "$out/app.log"; }
+python3 "$tmp/win.py" "$tmp/win.log" & win=$!; sleep 2; leave; : >"$tmp/win.log"
 type_ ffc4; expect "what is copied in a Wayland window goes to the other device" 10 'grep -q "copied in a window: é" "$tmp/a.out"'
 type_ ffc6; expect "also a picture" 15 'grep -q "^image:" "$tmp/a.out"'
 kill $l; wait $l 2>/dev/null
@@ -83,8 +86,9 @@ head -c 3000000 /dev/urandom >"$tmp/one.bin"; A send-file "$tmp/one.bin" "$b" 2>
 # Pressing keys. GNOME asks first.
 : >"$tmp/win.log"; press() { A ask "$b" "{\"what\":\"control\",\"key\":\"$1\"}" 2>&1; }
 press start | tee "$tmp/first" | grep -q "asks whether" && ok "GNOME asks first" || no "first press: $(cat "$tmp/first")"
-sleep 2; shot asks; type_ ff0d; sleep 1; shot asks2
-for t in 1 2 3 4 5 6; do [[ -s $tmp/b/control-token ]] && break; type_ ff09; type_ ff0d; sleep 1; done; shot asks3
+sleep 2; leave; shot asks
+# To the switch, on, and then to the button.
+type_ ff09; shot tab1; type_ ff09; shot tab2; type_ ff09; shot tab3; type_ 20; shot switched; type_ ff0d; sleep 1; shot shared
 expect "which can be allowed" 5 '[[ -s $tmp/b/control-token ]]'
 press start; expect "then F5 starts a talk" 5 'grep -q "key F5" "$tmp/win.log"'
 press resume >/dev/null; expect "Shift and F5 go on with it" 5 'grep -q "key F5 shift" "$tmp/win.log"'

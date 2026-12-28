@@ -330,12 +330,10 @@ pub fn device_name() -> String {
     NAME.get_or_init(|| {
         #[cfg(windows)]
         let name = win::computer_name();
-        #[cfg(not(windows))]
-        let name = if cfg!(target_os = "macos") {
-            std::process::Command::new("scutil").args(["--get", "ComputerName"]).output()
-        } else {
-            std::process::Command::new("hostname").output()
-        }.ok().and_then(|o| String::from_utf8(o.stdout).ok());
+        #[cfg(target_os = "linux")]
+        let name = linux::computer_name();
+        #[cfg(target_os = "macos")]
+        let name = std::process::Command::new("scutil").args(["--get", "ComputerName"]).output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
         name.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Computer".into())
     }).clone()
 }

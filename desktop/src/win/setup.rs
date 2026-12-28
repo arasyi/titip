@@ -8,7 +8,6 @@ use windows_sys::Win32::{
 };
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn hide(p: &Path) {
     // SAFETY: the path ends with a zero.
@@ -86,10 +85,14 @@ pub fn install(ask: bool) -> Result<bool> {
 
 fn shortcut(exe: &Path) -> Result<()> {
     let link = dirs::data_dir().context("no Start menu")?.join(r"Microsoft\Windows\Start Menu\Programs\Titip.lnk");
-    let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TITIP_LINK); $s.TargetPath = $env:TITIP_EXE; $s.Save()";
-    let done = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("TITIP_LINK", link).env("TITIP_EXE", exe).creation_flags(NO_WINDOW).status()?;
-    ensure!(done.success(), "PowerShell refused it");
+    use windows::{Win32::{System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile}, UI::Shell::{IShellLinkW, ShellLink}}, core::{HSTRING, Interface}};
+    // SAFETY: the usual calls for a shortcut. This copy ends soon, so nothing has to be put back.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // may have been done already
+        let s: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        s.SetPath(&HSTRING::from(exe))?;
+        s.cast::<IPersistFile>()?.Save(&HSTRING::from(link.as_path()), true)?;
+    }
     Ok(())
 }
 

@@ -3724,6 +3724,7 @@ dependencies = [
  "tokio-tungstenite",
  "tray-icon",
  "url",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
  "wry",

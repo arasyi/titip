@@ -288,6 +288,8 @@ pub fn run() -> Result<()> {
     })));
 
     let settings = Settings::load();
+    #[cfg(target_os = "linux")]
+    { crate::linux::look::choose(settings.theme()); crate::linux::look::follow(); }
     let mut app = App {
         proxy: events.create_proxy(),
         history: History::load(settings.history),
@@ -789,6 +791,8 @@ impl App {
             }
             Do::Theme { theme } => {
                 self.settings.theme = theme;
+                #[cfg(target_os = "linux")]
+                crate::linux::look::choose(self.settings.theme());
                 if let Some((window, _)) = &self.page {
                     window.set_theme(self.settings.theme());
                 }

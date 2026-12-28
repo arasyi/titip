@@ -81,7 +81,7 @@ echo shared >"$tmp/shared/x.txt"; B share "$tmp/shared" >/dev/null; for what in 
 
 # Started by hand, so its window opens although it is set up. Later it stays in the background.
 (export TITIP_HOME=$tmp/b; exec "$bin") 2>"$out/app.log" & app=$!; sleep 5; leave; shot window; kill -0 $app && ok "the app runs" || { no "the app ended"; cat "$out/app.log"; }
-python3 "$tmp/win.py" "$tmp/win.log" & win=$!; sleep 2; leave; : >"$tmp/win.log"
+python3 "$tmp/win.py" "$tmp/win.log" & win=$!; sleep 2; leave; type_ ff1b; sed "s/^/      first key: /" "$tmp/win.log"; : >"$tmp/win.log"
 type_ ffc4; expect "what is copied in a Wayland window goes to the other device" 10 'grep -q "copied in a window: é" "$tmp/a.out"'
 echo '      what the other device got:'; cat "$tmp/a.out" "$tmp/a.log" | sed 's/^/      /'; sed 's/^/      app: /' "$out/app.log"; xclip -selection clipboard -t TARGETS -o | tr '\n' ' ' | sed 's/^/      targets: /'; echo
 type_ ffc6; expect "also a picture" 15 'grep -q "^image:" "$tmp/a.out"'
@@ -99,8 +99,8 @@ type_ click 883 323; sleep .5; shot switched; type_ click 925 188; sleep 1; shot
 expect "which can be allowed" 5 '[[ -s $tmp/b/control-token ]]'
 press start; expect "then F5 starts a talk" 5 'grep -q "key F5" "$tmp/win.log"'
 press resume >/dev/null; expect "Shift and F5 go on with it" 5 'grep -q "key F5 shift" "$tmp/win.log"'
-A ask "$b" '{"what":"control","key":"pointer","acts":[["type","Hi é 👋\nok"],["press","a",["control"]]]}' 2>/dev/null
-expect "text is typed" 5 'grep -q "text Hi é 👋|ok" "$tmp/win.log"'; expect "a shortcut" 5 'grep -q "key a  control" "$tmp/win.log"'
+A ask "$b" '{"what":"control","key":"pointer","acts":[["type","Hi “é”…\nok"],["press","a",["control"]]]}' 2>/dev/null | tee "$tmp/typed"
+expect "text is typed" 5 'grep -q "text Hi \"\"...|ok" "$tmp/win.log"'; grep -q "“é” is not on the keyboard" "$tmp/typed" && ok "and what cannot be typed is said" || no "nothing is said"; expect "a shortcut" 5 'grep -q "key a  control" "$tmp/win.log"'
 A ask "$b" '{"what":"control","key":"pointer","acts":[["move",-3000,-3000],["move",640,400],["click","left",1],["scroll",0,-200]]}' 2>/dev/null
 expect "a click and scrolling" 5 'grep -q "button 1" "$tmp/win.log" && grep -q scroll "$tmp/win.log"'
 tail -40 "$tmp/win.log" | sed 's/^/      /'; cat "$out/app.log"

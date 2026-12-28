@@ -57,9 +57,28 @@ fn sign(c: char) -> i32 {
     match c as u32 {
         10 => RETURN,
         9 => 0xff09,
-        n @ (0x20..=0x7e | 0xa0..=0xff) => n as i32,
+        n @ 0..=0xff => n as i32,
         n => 0x0100_0000 + n as i32,
     }
+}
+
+/// GNOME drops signs that are not on the keyboard, without saying so. Phones like to write some that have a simple form.
+/// Returns what can be typed, and the first sign that cannot.
+fn typeable(text: &str) -> (String, Option<char>) {
+    let (mut out, mut lost) = (String::new(), None);
+    for c in text.replace("\r\n", "\n").chars().take(5000) {
+        match c {
+            '\n' | '\t' | ' '..='~' => out.push(c),
+            '‘' | '’' | '‚' | '′' => out.push('\''),
+            '“' | '”' | '„' | '″' => out.push('"'),
+            '–' | '—' | '−' | '‐' | '‑' => out.push('-'),
+            '…' => out.push_str("..."),
+            '\u{a0}' | '\u{202f}' => out.push(' '),
+            '\u{200b}'..='\u{200d}' | '\u{fe0f}' => {} // cannot be seen
+            _ => lost = lost.or(Some(c)),
+        }
+    }
+    (out, lost)
 }
 
 fn modifiers(v: &Value) -> Vec<i32> {
@@ -84,7 +103,7 @@ fn act(v: &Value) -> Option<Vec<Do>> {
         }
         "down" => vec![Do::Button(LEFT, true)],
         "up" => vec![Do::Button(LEFT, false)],
-        "type" => v[1].as_str()?.replace("\r\n", "\n").chars().take(5000).flat_map(|c| stroke(sign(c), &[])).collect(),
+        "type" => typeable(v[1].as_str()?).0.chars().flat_map(|c| stroke(sign(c), &[])).collect(),
         "press" => {
             let k = match v[1].as_str()? {
                 "return" => RETURN,
@@ -146,7 +165,10 @@ pub fn point(acts: &[Value]) -> Result<String, String> {
     }
     if std::env::var_os("TITIP_KEYS").is_some() { return Ok("Test".into()) }
     if !all.is_empty() { send(all)? }
-    Ok(String::new())
+    match acts.iter().filter(|a| a[0] == "type").find_map(|a| typeable(a[1].as_str()?).1) {
+        Some(c) => Err(format!("“{c}” is not on the keyboard of that computer, so it was left out. Copy it here, and paste it there.")),
+        None => Ok(String::new()),
+    }
 }
 
 struct Job { what: Vec<Do>, at: Instant, done: Sender<Result<(), String>> }
@@ -288,8 +310,9 @@ mod tests {
         assert_eq!(act(&json!(["click", "right"])), Some(vec![Do::Button(RIGHT, true), Do::Button(RIGHT, false)]));
         assert_eq!(act(&json!(["press", "c", ["control"]])), Some(vec![Do::Key(CTRL, true), Do::Key(99, true), Do::Key(99, false), Do::Key(CTRL, false)]));
         assert_eq!(act(&json!(["scroll", 0, 5])), Some(vec![Do::Scroll(-0.0, -5.0)]));
-        assert_eq!(act(&json!(["type", "a👋\n"])).unwrap().iter().filter_map(|d| match d { Do::Key(k, true) => Some(*k), _ => None }).collect::<Vec<_>>(),
-            [97, 0x0101_f44b, RETURN]);
+        assert_eq!(act(&json!(["type", "a’👋\n"])).unwrap().iter().filter_map(|d| match d { Do::Key(k, true) => Some(*k), _ => None }).collect::<Vec<_>>(),
+            [97, 39, RETURN]);
+        assert_eq!(typeable("Hi… é"), ("Hi... ".into(), Some('é')));
         for bad in [json!(["move", "far", 1]), json!(["format"]), json!("move"), json!(["press", "nothing"])] { assert_eq!(act(&bad), None, "{bad}") }
     }
 

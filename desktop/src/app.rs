@@ -333,6 +333,9 @@ pub fn run() -> Result<()> {
         app.connect(Config::load()?);
     }
     let (mut next_poll, mut next_draw) = (Instant::now(), Instant::now());
+    // Here, `ControlFlow::WaitUntil` waits for the next event, however long that takes. This is one.
+    #[cfg(target_os = "linux")]
+    gtk::glib::timeout_add_local(Duration::from_millis(150), || gtk::glib::ControlFlow::Continue);
 
     events.run(move |event, target, flow| {
         let _keep = &lock;

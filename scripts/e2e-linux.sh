@@ -20,13 +20,14 @@ fi
 root=$(cd "$(dirname "$0")/.." && pwd); bin=$root/desktop/target/debug/titip; out=$1; fail=0; tmp=$(mktemp -d)
 ok() { echo "ok    $1"; }; no() { echo "FAIL  $1"; fail=1; }
 expect() { local i; for ((i = 0; i < $2 * 4; i++)); do eval "$3" && { ok "$1"; return; }; sleep .25; done; no "$1"; shot "fail-${1// /-}"; }
+gsettings set org.gnome.desktop.interface enable-hot-corners false
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 99999
 gnome-shell --headless --unsafe-mode --virtual-monitor 1280x800 >"$out/gnome.log" 2>&1 & 
 for i in {1..60}; do [[ -S $XDG_RUNTIME_DIR/wayland-0 ]] && ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* >/dev/null 2>&1 && break; sleep .5; done; sleep 4
 export WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 XAUTHORITY; XAUTHORITY=$(ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.*)
 pipewire >/dev/null 2>&1 & wireplumber >/dev/null 2>&1 &
 dbus-update-activation-environment --all 2>/dev/null
-shot() { gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell/Screenshot -m org.gnome.Shell.Screenshot.Screenshot false false "$out/$1.png" >/dev/null 2>>"$out/shot.log"; }
+shot() { gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell/Screenshot -m org.gnome.Shell.Screenshot.Screenshot true false "$out/$1.png" >/dev/null 2>>"$out/shot.log"; }
 
 # A keyboard for this session.
 cat >"$tmp/keyb.py" <<'P'
@@ -119,6 +120,6 @@ sed 's/^/      app: /' "$out/app.log"
 kill $l $cover; wait $l 2>/dev/null
 kill $win; sleep 1; TITIP_HOME=$tmp/b timeout 5 "$bin"; [[ $? == 0 ]] && ok "starting it again shows the one that runs" || no "a second copy"; sleep 2; shot again
 printf quit >"$tmp/b/signal"; expect "it ends when it is asked to" 5 '! kill -0 $app 2>/dev/null'; kill -0 $app 2>/dev/null && { stuck; kill -9 $app; }
-(export TITIP_HOME=$tmp/b; exec "$bin" run) 2>>"$out/app.log" & app=$!; sleep 4; press start >/dev/null; sleep 1; shot background
+(export TITIP_HOME=$tmp/b; exec "$bin" run) 2>>"$out/app.log" & app=$!; sleep 4; press start >/dev/null; sleep 1; shot background; echo -n "from the background" | xclip -selection clipboard -i; sleep 2; grep -q "copied: text of 19" "$out/app.log" && ok "it also works without a window" || no "nothing happens without a window"
 printf quit >"$tmp/b/signal"; sleep 1; HOME=$tmp B autostart on; grep -q "titip\" run" "$tmp/.config/autostart/id.titip.Titip.desktop" && ok "it can start at login" || no "autostart"
 exec 9>&-; exit $fail

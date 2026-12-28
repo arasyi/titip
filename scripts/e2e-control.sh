@@ -26,7 +26,14 @@ serve; expect "the app in front is shown" 15 'has "Test is in front"'
 expect "the refusal goes away" 5 '! has "may not control"'; shot 8-slides
 tap Next; tap Next; tap Previous; expect "slides change" 5 'pressed "next next previous"'
 : >$TITIP_KEYS; tap Start; tap Black; tap End; tap Resume; expect "a talk starts, goes black, ends and resumes" 5 'pressed "start black end resume"'
-expect "the timer runs" 5 'has "Reset timer"'; shot 8-slides
+expect "the timer runs" 5 'has "Pause"'; shot 8-slides
+timer() { ui | grep -oE 'text="[0-9]+:[0-9]{2}"' | head -1; }
+a=$(timer); sleep 2; b=$(timer); [[ -n $a && $a != $b ]] && echo "ok    and counts" || { echo "FAIL  the timer shows $a, then $b"; fail=1; }
+tap End; sleep 1; a=$(timer); sleep 3; b=$(timer); [[ -n $a && $a != 'text="0:00"' && $a == $b ]] && echo "ok    ending the talk stops it at ${a#text=}" || { echo "FAIL  after the end the timer shows $a, then $b"; fail=1; }
+tap Resume; sleep 3; b=$(timer); [[ -n $b && $a != $b ]] && echo "ok    and resuming goes on" || { echo "FAIL  after resuming the timer shows $b"; fail=1; }
+tap Pause; sleep 1; a=$(timer); shot 8-paused; sleep 2; b=$(timer); [[ -n $a && $a == $b ]] && echo "ok    it can be paused" || { echo "FAIL  paused, the timer shows $a, then $b"; fail=1; }
+tap Continue; sleep 3; b=$(timer); [[ -n $b && $a != $b ]] && echo "ok    and continued" || { echo "FAIL  continued, the timer shows $b"; fail=1; }
+tap Reset; expect "and reset" 5 'has "Start timer"'
 : >$TITIP_KEYS; key VOLUME_DOWN; sleep 1; key VOLUME_UP; expect "the volume buttons change slides" 5 'pressed "next previous"'
 tap Media; shot 8-media; : >$TITIP_KEYS; tap "Play or pause"; tap "Next track"; tap "Previous track"; expect "music is controlled" 5 'pressed "play next-track previous-track"'
 : >$TITIP_KEYS; tap "Volume up"; tap "Volume down"; tap Mute; expect "and the volume" 5 'pressed "louder quieter mute"'

@@ -41,6 +41,10 @@ class Control(val device: String, private val remote: Remote, private val way: (
         private set
     /** When the talk began, in the time of [SystemClock.elapsedRealtime]. */
     var began by mutableStateOf<Long?>(null)
+        private set
+    /** When it ended or was paused. The time stays visible then. */
+    var ended by mutableStateOf<Long?>(null)
+        private set
 
     private val main = Handler(Looper.getMainLooper())
     private val look = Runnable { look() }
@@ -111,10 +115,26 @@ class Control(val device: String, private val remote: Remote, private val way: (
     }
 
     fun press(key: String) {
-        if (key == "start" || (key == "resume" && began == null)) began = SystemClock.elapsedRealtime()
-        remote.ask(device, JSONObject().put("what", "control").put("key", key), PRESS_MS) { a -> if (part != Part.TOUCHPAD || key != "hello") heard(a) }
+        val now = SystemClock.elapsedRealtime()
+        val stops = key == "end" && began != null && ended == null
+        when {
+            key == "start" || (key == "resume" && began == null) -> startTimer()
+            // The time in between was not part of the talk.
+            key == "resume" -> continueTimer()
+            stops -> ended = now
+        }
+        remote.ask(device, JSONObject().put("what", "control").put("key", key), PRESS_MS) { a ->
+            // The talk goes on if the computer did not press the key.
+            if (stops && a.has("error") && ended == now) ended = null
+            if (part != Part.TOUCHPAD || key != "hello") heard(a)
+        }
         lookLater()
     }
+
+    fun startTimer() { began = SystemClock.elapsedRealtime(); ended = null }
+    fun pauseTimer() { if (began != null && ended == null) ended = SystemClock.elapsedRealtime() }
+    fun continueTimer() { ended?.let { began = began!! + SystemClock.elapsedRealtime() - it; ended = null } }
+    fun resetTimer() { began = null; ended = null }
 
     /** The volume buttons of the phone. */
     fun volumeKey(up: Boolean, repeat: Int) {
@@ -211,16 +231,19 @@ private fun Key(x: Control, key: String, text: String, @DrawableRes icon: Int?, 
 private fun Clock(x: Control) {
     val began = x.began
     var now by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(began) {
-        while (began != null) { now = SystemClock.elapsedRealtime(); delay(250) }
+    val ended = x.ended
+    LaunchedEffect(began, ended) {
+        while (began != null && ended == null) { now = SystemClock.elapsedRealtime(); delay(250) }
     }
-    val s = if (began == null) 0 else maxOf(0, now - began) / 1000
+    val s = if (began == null) 0 else maxOf(0, (ended ?: now) - began) / 1000
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(if (s < 3600) "%d:%02d".format(s / 60, s % 60) else "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60),
             style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.width(8.dp))
-        TextButton({ x.began = if (began == null) SystemClock.elapsedRealtime() else null }) {
-            Text(if (began == null) "Start timer" else "Reset timer")
+        if (began == null) TextButton(x::startTimer) { Text("Start timer") }
+        else {
+            if (ended == null) TextButton(x::pauseTimer) { Text("Pause") } else TextButton(x::continueTimer) { Text("Continue") }
+            TextButton(x::resetTimer) { Text("Reset") }
         }
     }
 }

@@ -11,7 +11,8 @@ Devices keep a connection to a small Cloudflare Worker, which forwards messages 
 | Relay (Cloudflare Worker) | `relay/` | deployed |
 | Mac app and CLI (Rust) | `desktop/` | clipboard with pictures and history, files, browsing, control |
 | Android app (Kotlin, Android 13+) | `android/` | clipboard with pictures and history, files, browsing, control |
-| Windows, Linux | | planned, in that order |
+| Windows app and CLI (Rust) | `desktop/`, `desktop/src/win/` | the same as on the Mac |
+| Linux | | planned |
 
 Each device has its own keys. A pairing code works for one device and expires after five minutes.
 Any of your devices can remove another one, for example a lost phone.

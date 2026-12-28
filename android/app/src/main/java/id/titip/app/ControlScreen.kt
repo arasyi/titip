@@ -32,6 +32,9 @@ class Control(val device: String, private val remote: Remote, private val way: (
     /** The app on the computer that gets the keys. */
     var app by mutableStateOf<String?>(null)
         private set
+    /** Its keys have other names. */
+    var windows by mutableStateOf(false)
+        private set
     var error by mutableStateOf<String?>(null)
         private set
     var part by mutableStateOf(Part.SLIDES)
@@ -101,7 +104,10 @@ class Control(val device: String, private val remote: Remote, private val way: (
 
     private fun heard(a: JSONObject) {
         error = a.optString("error").ifEmpty { null }
-        if (a.has("app")) app = a.getString("app").ifEmpty { null }
+        if (a.has("app")) {
+            app = a.getString("app").ifEmpty { null }
+            windows = a.optBoolean("windows")
+        }
     }
 
     fun press(key: String) {

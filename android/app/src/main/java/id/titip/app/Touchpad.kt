@@ -93,7 +93,9 @@ private fun Modifier.fingers(tapped: () -> Unit, act: (Array<Any>) -> Unit) = po
 }
 
 /** Keys that are held together with another one. */
-enum class Modifiers(val key: String, val text: String) { CONTROL("control", "Ctrl"), OPTION("option", "Option"), COMMAND("command", "Cmd"), SHIFT("shift", "Shift") }
+enum class Modifiers(val key: String, val text: String, val windows: String) {
+    CONTROL("control", "Ctrl", "Ctrl"), OPTION("option", "Option", "Alt"), COMMAND("command", "Cmd", "Win"), SHIFT("shift", "Shift", "Shift")
+}
 
 /** Stands at the start of the field, because a keyboard does not say that somebody deletes in an empty one. */
 private const val START = "\u200B"
@@ -175,7 +177,8 @@ fun ColumnScope.Touchpad(x: Control) {
         @Composable
         fun Hold(m: Modifiers) {
             val on = typing.held[m]
-            Pressed(small.semantics { stateDescription = when (on) { null -> "Off"; false -> "For the next key"; true -> "On" } }, m.text, "${m.text} key",
+            val text = if (x.windows) m.windows else m.text
+            Pressed(small.semantics { stateDescription = when (on) { null -> "Off"; false -> "For the next key"; true -> "On" } }, text, "$text key",
                 when (on) { null -> c.surfaceContainerHighest; false -> c.primaryContainer; true -> c.primary },
                 when (on) { null -> c.onSurface; false -> c.onPrimaryContainer; true -> c.onPrimary }, false) { tick(); typing.hold(m) }
         }
@@ -190,8 +193,8 @@ fun ColumnScope.Touchpad(x: Control) {
     }
     // The keyboard of the phone has these.
     if (!WindowInsets.isImeVisible) Row(Modifier.fillMaxWidth().height(44.dp), Arrangement.spacedBy(8.dp)) {
-        Key(Modifier.weight(1f), "Delete", "Delete key", "press", "delete")
-        Key(Modifier.weight(1f), "Return", "Return key", "press", "return")
+        Key(Modifier.weight(1f), if (x.windows) "Backspace" else "Delete", "Delete key", "press", "delete")
+        Key(Modifier.weight(1f), if (x.windows) "Enter" else "Return", "Return key", "press", "return")
     }
     OutlinedTextField(typing.field, typing::change, Modifier.fillMaxWidth().semantics { contentDescription = "Keyboard" },
         label = { Text("Type on ${x.app ?: "the computer"}", maxLines = 1) }, singleLine = true, shape = RoundedCornerShape(24.dp),

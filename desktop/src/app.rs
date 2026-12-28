@@ -192,7 +192,7 @@ pub fn run() -> Result<()> {
     let lock = {
         let start = std::env::args().nth(1).unwrap_or_default();
         if !cfg!(debug_assertions) { crate::win::setup::log()? }
-        if start.is_empty() && crate::win::setup::install()? { return Ok(()) }
+        if (start.is_empty() || start == "install") && crate::win::setup::install(start.is_empty())? { return Ok(()) }
         // The one that is being replaced needs a moment to end.
         let tries = if start.is_empty() { 1 } else { 50 };
         let Some(lock) = (0..tries).find_map(|i| {

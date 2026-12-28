@@ -1,0 +1,32 @@
+# Builds the Windows app for release.sh, which starts this and signs what comes out.
+name: Windows app
+run-name: "Windows app ${{ inputs.version }} ${{ inputs.tag }}"
+on:
+  workflow_dispatch:
+    inputs:
+      version: { required: true }
+      tag: { required: true, description: Finds the run again }
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: relay/package-lock.json }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/target
+          key: "windows-release-${{ hashFiles('desktop/Cargo.lock') }}"
+      - run: npm ci
+        working-directory: relay
+      - run: rustup update stable --no-self-update && scripts/build-windows.sh "$VERSION"
+        shell: bash
+        env: { VERSION: "${{ inputs.version }}" }
+      - run: scripts/test-windows-setup.sh desktop/target/Titip.exe
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-app, path: desktop/target/Titip.exe, retention-days: 3 }

@@ -29,11 +29,16 @@ details { margin-top: 24px; } code { overflow-wrap: anywhere; font-size: 13px; }
       <ol><li>Open the zip file, and move Titip to Applications.</li><li>Open Titip. macOS refuses the first time, because Titip is not from the App Store.</li><li>In System Settings, open Privacy &amp; Security, scroll down, and choose Open Anyway.</li></ol>
     </section>
     <section class="card">
+      <h2>Windows</h2><p class="dim">Windows 10 or 11, 64-bit, {{EXE_SIZE}}</p>
+      <a class="button" href="{{EXE}}">Download for Windows</a>
+      <ol><li>Open the downloaded file. Windows warns the first time, because it does not know Titip yet.</li><li>Choose More info, then Run anyway.</li><li>Choose Yes to install it. Its icon is then at the clock, maybe behind the arrow.</li></ol>
+    </section>
+    <section class="card">
       <h2>Android</h2><p class="dim">Android 13 or newer, {{APK_SIZE}}</p>
       <a class="button" href="{{APK}}">Download for Android</a>
       <ol><li>Open the downloaded file.</li><li>If Android asks, allow your browser to install apps.</li><li>Open Titip, and scan the pairing code that the computer shows under Add Device.</li></ol>
     </section>
   </div>
-  <details><summary>Version {{VERSION}}</summary><p>{{NOTES}}</p><p class="dim">SHA-256 of the Mac file: <code>{{MAC_SHA}}</code></p><p class="dim">SHA-256 of the Android file: <code>{{APK_SHA}}</code></p></details>
+  <details><summary>Version {{VERSION}}</summary><p>{{NOTES}}</p><p class="dim">SHA-256 of the Mac file: <code>{{MAC_SHA}}</code></p><p class="dim">SHA-256 of the Windows file: <code>{{EXE_SHA}}</code></p><p class="dim">SHA-256 of the Android file: <code>{{APK_SHA}}</code></p></details>
 </main>
 </html>

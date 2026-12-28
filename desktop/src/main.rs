@@ -70,7 +70,8 @@ While the app runs, use its window instead.
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] | ["run"] => run(),
+        // Windows: `install` does not ask first, and the others say why the app was started.
+        [] | ["run" | "install" | "installed" | "restarted"] => run(),
         ["init", relay] => {
             let _lock = ensure_new()?;
             let cfg = Config::new(relay, stdin()?.trim(), &device_name())?;

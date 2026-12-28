@@ -66,13 +66,13 @@ pub fn start(exe: &Path) -> Result<()> {
 }
 
 /// Offers to install a copy that was just downloaded. Returns true if that one goes on.
-pub fn install() -> Result<bool> {
+pub fn install(ask: bool) -> Result<bool> {
     let (me, to) = (std::env::current_exe()?, home()?);
     let _ = fs::remove_file(to.with_extension("old"));
     if cfg!(debug_assertions) || me.canonicalize().ok() == to.canonicalize().ok() { return Ok(false) }
     let text = if to.exists() { "Replace the installed Titip with this version?" } else { "Install Titip for this user? It then starts with Windows, and is in the Start menu." };
-    let answer = rfd::MessageDialog::new().set_title("Titip").set_description(text).set_buttons(rfd::MessageButtons::YesNo).show();
-    if answer != rfd::MessageDialogResult::Yes { return Ok(false) }
+    if ask && rfd::MessageDialog::new().set_title("Titip").set_description(text).set_buttons(rfd::MessageButtons::YesNo).show()
+        != rfd::MessageDialogResult::Yes { return Ok(false) }
     let first = !to.exists();
     fs::create_dir_all(to.parent().unwrap())?;
     let new = to.with_extension("new");

@@ -1055,6 +1055,9 @@ impl App {
 
     fn take_read(&mut self, got: Content, since: Duration) {
         let share = self.settings.auto_send && self.ready;
+        #[cfg(all(target_os = "linux", debug_assertions))]
+        eprintln!("copied: {}, shared: {share}, again: {}", match &got { Content::Nothing => "nothing".into(), Content::Private => "private".into(), Content::Text(t) => format!("text of {}", t.len()), Content::Picture(d, x) => format!("{x} of {}", d.len()) },
+            matches!(&got, Content::Text(t) if self.last.as_ref() == Some(&Ok(t.clone()))));
         match got {
             Content::Nothing if since <= GIVE_UP => return,
             Content::Nothing | Content::Private => {}

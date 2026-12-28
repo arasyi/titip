@@ -36,8 +36,8 @@ b = Gio.bus_get_sync(Gio.BusType.SESSION); n = 'org.gnome.Mutter.RemoteDesktop'
 c = lambda path, i, m, a=None: b.call_sync(n, path, i, m, a, None, 0, 5000, None)
 s = c('/org/gnome/Mutter/RemoteDesktop', n, 'CreateSession').unpack()[0]; S = n + '.Session'; c(s, S, 'Start')
 def click(x, y):
-    # There is no other way to say where, without a picture of the screen.
-    for d in ((-4000, -4000), (x, y)): c(s, S, 'NotifyPointerMotionRelative', GLib.Variant('(dd)', d)); time.sleep(.1)
+    # From the last corner, because the first one opens the overview.
+    for d in ((4000, 4000), (x - 1279, y - 799)): c(s, S, 'NotifyPointerMotionRelative', GLib.Variant('(dd)', d)); time.sleep(.1)
     for down in (True, False): c(s, S, 'NotifyPointerButton', GLib.Variant('(ib)', (0x110, down))); time.sleep(.05)
 for l in sys.stdin:
     if l.startswith('click'): click(*map(float, l.split()[1:])); continue
@@ -82,6 +82,7 @@ echo shared >"$tmp/shared/x.txt"; B share "$tmp/shared" >/dev/null; for what in 
 (export TITIP_HOME=$tmp/b; exec "$bin") 2>"$out/app.log" & app=$!; sleep 5; leave; shot window; kill -0 $app && ok "the app runs" || { no "the app ended"; cat "$out/app.log"; }
 python3 "$tmp/win.py" "$tmp/win.log" & win=$!; sleep 2; leave; : >"$tmp/win.log"
 type_ ffc4; expect "what is copied in a Wayland window goes to the other device" 10 'grep -q "copied in a window: é" "$tmp/a.out"'
+echo '      what the other device got:'; cat "$tmp/a.out" "$tmp/a.log" | sed 's/^/      /'; sed 's/^/      app: /' "$out/app.log"; xclip -selection clipboard -t TARGETS -o | tr '\n' ' ' | sed 's/^/      targets: /'; echo
 type_ ffc6; expect "also a picture" 15 'grep -q "^image:" "$tmp/a.out"'
 kill $l; wait $l 2>/dev/null
 echo "Grüße from A" | A send 2>/dev/null; sleep 1; type_ ffc5; expect "what the other device sends can be pasted" 5 'grep -q "pasted Grüße from A" "$tmp/win.log"'
@@ -110,10 +111,11 @@ import gi; gi.require_version('Gtk', '3.0')
 from gi.repository import Gtk
 w = Gtk.Window(title='Cover'); w.fullscreen(); w.show_all(); Gtk.main()
 P
-python3 "$tmp/cover.py" & cover=$!; sleep 2; shot covered
+python3 "$tmp/cover.py" & cover=$!; sleep 2; leave; shot covered
 (export TITIP_HOME=$tmp/a; exec "$bin" listen "$tmp/in") >"$tmp/a.out" 2>"$tmp/a.log" & l=$!; sleep 3
 for n in 1 2 3 4 5; do echo -n "hidden $n" | xclip -selection clipboard -i; sleep 1.5; done
-grep -q "hidden 5" "$tmp/a.out" && ok "it goes on while its window is hidden" || { no "a hidden window stops it"; cat "$tmp/a.out"; stuck; }
+grep -q "hidden 5" "$tmp/a.out" && ok "it goes on while its window is hidden" || { no "a hidden window stops it"; cat "$tmp/a.out" "$tmp/a.log"; stuck; }
+sed 's/^/      app: /' "$out/app.log"
 kill $l $cover; wait $l 2>/dev/null
 kill $win; sleep 1; TITIP_HOME=$tmp/b timeout 5 "$bin"; [[ $? == 0 ]] && ok "starting it again shows the one that runs" || no "a second copy"; sleep 2; shot again
 printf quit >"$tmp/b/signal"; expect "it ends when it is asked to" 5 '! kill -0 $app 2>/dev/null'; kill -0 $app 2>/dev/null && { stuck; kill -9 $app; }

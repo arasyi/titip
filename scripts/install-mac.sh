@@ -4,7 +4,10 @@
 # With --build-only, just create the app in desktop/target/Titip.app.
 set -eu
 root=${0:A:h:h}; id=id.titip.desktop
-cd $root/desktop && cargo build --release
+cd $root/desktop; mkdir -p target
+# What is published has neither the readable page nor the folders of this computer in it.
+node $root/scripts/small-page.mjs src/ui.html target/page.html
+TITIP_PAGE=$root/desktop/target/page.html RUSTFLAGS="--remap-path-prefix=$root=titip --remap-path-prefix=$HOME=home" cargo build --release
 version=$(awk -F\" '/^version/{print $2; exit}' Cargo.toml)
 app=$root/desktop/target/Titip.app
 rm -rf $app && mkdir -p $app/Contents/{MacOS,Resources}

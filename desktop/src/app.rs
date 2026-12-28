@@ -904,7 +904,7 @@ impl App {
             .build(target)?;
         let (ipc, drop_) = (self.proxy.clone(), self.proxy.clone());
         let view = WebViewBuilder::new()
-            .with_html(include_str!("ui.html"))
+            .with_html(include_str!(env!("TITIP_PAGE")))
             .with_ipc_handler(move |r| match serde_json::from_str(r.body()) {
                 Ok(d) => drop(ipc.send_event(Ui::Page(d))),
                 Err(e) => eprintln!("page: {e}: {}", if cfg!(debug_assertions) { r.body() } else { "" }),

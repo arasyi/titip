@@ -16,7 +16,8 @@ jobs:
       - run: |
           mkdir -p out/files
           # Two, because an announcement can stay in caches for some minutes.
-          for t in $(gh release list --limit 2 --exclude-drafts --json tagName -q '.[].tagName' | tac); do
+          # 0.2.0 and 0.3.0 had the readable page of the Mac app in them, so they are not offered any more.
+          for t in $(gh release list --limit 2 --exclude-drafts --json tagName -q '.[].tagName' | grep -vxE 'v0\.[23]\.0' | tac); do
             gh release download "$t" --dir out/files --pattern 'Titip-*' --clobber
             gh release download "$t" --dir out --pattern latest.json --clobber
           done

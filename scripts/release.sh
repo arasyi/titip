@@ -22,6 +22,10 @@ sed -i '' "s/versionCode = .*/versionCode = $((n[1]*10000 + n[2]*100 + n[3]))/; 
 (cd relay && npm test >/dev/null)
 (cd android && ./gradlew --quiet testDebugUnitTest assembleRelease)
 scripts/install-mac.sh --build-only
+# The source is not public. This also looks for the key of the relay, if it is here.
+check=$(mktemp -d); unzip -qo android/app/build/outputs/apk/release/app-release.apk -d $check/apk; cp -R desktop/target/Titip.app $check/
+bad=$(grep -rlaE "$HOME|^/\*\* |^// ----" $check || true); [[ -f .relay-key ]] && bad+=$(grep -rlaF -- "$(<.relay-key)" $check || true)
+rm -rf "${check:?}"; [[ -z $bad ]] || { echo "this must not be published: $bad"; exit 1; }
 
 mkdir -p $out $work; mac=Titip-$v-mac.zip; apk=Titip-$v.apk
 /usr/bin/ditto -c -k --keepParent desktop/target/Titip.app $out/$mac

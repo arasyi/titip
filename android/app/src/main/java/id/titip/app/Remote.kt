@@ -3,6 +3,7 @@ package id.titip.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.lazy.LazyListState
@@ -16,6 +17,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.Base64
 import java.util.concurrent.Executors
@@ -30,6 +33,9 @@ class Remote(
     private val question: (String, JSONObject) -> Unit, // directly if possible
     private val tell: (String, JSONObject) -> Unit,
     private val onChange: (Transfer) -> Unit,
+    private val downloads: File,
+    /** Lets other apps know about new files, and says how to open them. */
+    private val publish: (File) -> Uri?,
 ) {
     private class Pending(val on: String, var until: Long, val done: (JSONObject) -> Unit)
     private class Wanted(val on: String, var transfer: Transfer, val open: Boolean, var news: Long)
@@ -39,8 +45,17 @@ class Remote(
     private val wanted = mutableMapOf<String, Wanted>()
     private val check = Runnable { check() }
     private val now get() = System.currentTimeMillis()
+    private val jobs = mutableListOf<FolderJob>()
+    /** Large files that should be opened when they are here. */
+    private val toOpen = mutableSetOf<String>()
+    private val disk = Executors.newSingleThreadExecutor()
+
+    init { now.let { t -> disk.execute { FolderJob.clean(downloads, t) } } }
 
     fun stop() {
+        for (j in jobs) disk.execute(j::end)
+        jobs.clear()
+        disk.shutdown()
         main.removeCallbacks(check)
         pending.clear()
         wanted.clear()
@@ -53,7 +68,11 @@ class Remote(
             p.done(JSONObject().put("error", SILENT))
         }
         for ((id, w) in wanted.filter { it.value.transfer.waiting && now - it.value.news > FETCH_MS }) fail(id, w, SILENT)
-        if (pending.isNotEmpty() || wanted.values.any { it.transfer.waiting }) main.postDelayed(check, 1000)
+        for (j in jobs.toList()) {
+            for (file in j.silent(now, FETCH_MS)) batchFailed(j, file, SILENT, 5)
+            carryOn(j)
+        }
+        if (pending.isNotEmpty() || jobs.isNotEmpty() || wanted.values.any { it.transfer.waiting }) main.postDelayed(check, 1000)
     }
 
     /** [done] gets the answer, which has `error` if there is none. */
@@ -74,6 +93,74 @@ class Remote(
         check()
     }
 
+    /** Gets a folder, or a [large] file, in many parts. */
+    fun fetchMany(on: String, path: String, large: Entry?, open: Boolean = false) {
+        val j = try { FolderJob(on, path, downloads, large, open) } catch (e: IOException) {
+            return onChange(Transfer(randomBytes(16).toHex(), path.substringAfterLast('/'), true, large?.size ?: 0, error = e.message))
+        }
+        jobs += j
+        onChange(j.shown(true))
+        if (j.listing) list(j, 0)
+        check()
+    }
+
+    private fun list(j: FolderJob, from: Int): Unit = ask(j.on, JSONObject().put("what", "tree").put("path", j.base).put("from", from)) { a ->
+        if (j in jobs) try { j.list(a)?.let { list(j, it) } ?: carryOn(j) } catch (e: Exception) { end(j, e.message ?: "The list of files is damaged") }
+    }.let { }
+
+    /** Asks for the next parts, or finishes. */
+    private fun carryOn(j: FolderJob) {
+        if (j !in jobs || j.listing) return
+        while (true) {
+            val (file, items) = j.next(now) ?: break
+            tell(j.on, JSONObject().put("kind", "fetch").put("file", file).put("path", j.base).put("items", items))
+        }
+        if (!j.isComplete) return onChange(j.shown())
+        jobs -= j
+        disk.execute {
+            val t = try {
+                val (at, missing) = j.finish()
+                j.shown().copy(done = j.size, finished = true, uri = publish(at),
+                    note = if (missing > 0) "${count(missing, "file")} changed or gone meanwhile" else null)
+            } catch (e: Exception) { j.shown().copy(error = e.message ?: e.javaClass.simpleName) }
+            j.end()
+            main.post { if (j.open) toOpen += j.id; onChange(t) }
+        }
+    }
+
+    private fun end(j: FolderJob, why: String) {
+        jobs -= j
+        disk.execute(j::end)
+        onChange(j.shown(false).copy(error = why))
+    }
+
+    fun cancel(id: String) { jobs.find { it.id == id }?.let { end(it, "Cancelled") } }
+
+    private fun batchFailed(j: FolderJob, file: String, why: String, weight: Int) {
+        if (j in jobs && !j.failed(file, weight, now)) end(j, why)
+    }
+
+    /** Parts of a folder can be fetched: directly, or from the relay. [answer] is told whether that worked. */
+    fun bundle(from: String, m: JSONObject, files: Files, direct: Boolean, answer: (Boolean) -> Unit) {
+        val file = m.getString("file")
+        val j = jobs.find { it.on == from && it.has(file) }
+        val (part, to) = j?.arrived(file) ?: return if (direct) answer(false) else files.discard(file)
+        j.direct = direct
+        var got = emptyList<Int>()
+        files.receiveBundle(from.takeIf { direct }, m, { j.working { part } }, { f -> got = j.working { FolderJob.unpack(f.inputStream(), to) } }) { why ->
+            if (why == null) j.unpacked(file, got) else if (direct) j.lost(file, now) else batchFailed(j, file, why, 1)
+            answer(why == null)
+            carryOn(j)
+        }
+    }
+
+    /** How much of some parts has come. */
+    fun bundleChanged(t: Transfer) {
+        val j = jobs.find { it.has(t.id) } ?: return
+        j.came(t.id, t.done)
+        onChange(j.shown())
+    }
+
     private fun fail(id: String, w: Wanted, why: String) {
         wanted.remove(id)
         onChange(w.transfer.copy(waiting = false, error = why))
@@ -90,20 +177,28 @@ class Remote(
                 } else p.until = now + ANSWER_MS
             }
             "progress" -> m.getJSONObject("files").let { f ->
-                for (id in f.keys()) wanted[id]?.takeIf { it.on == from }?.news = now
+                for (id in f.keys()) {
+                    wanted[id]?.takeIf { it.on == from }?.news = now
+                    jobs.find { it.on == from && it.has(id) }?.let { it.sent(id, f.getLong(id), now); onChange(it.shown()) }
+                }
             }
             "refused" -> {
                 val id = m.getString("file")
                 wanted[id]?.takeIf { it.on == from }?.let { fail(id, it, m.getString("error")) }
+                jobs.find { it.on == from && it.has(id) }?.let { batchFailed(it, id, m.getString("error"), 5) }
             }
         }
     }
 
     /** What was asked for is always welcome. */
-    fun isWanted(from: String, file: String) = wanted[file]?.on == from
+    fun isWanted(from: String, file: String) = wanted[file]?.on == from || isPart(from, file)
+
+    /** Titip 0.4.1 and older on a computer does not mark parts that come directly. */
+    fun isPart(from: String, file: String) = jobs.any { it.on == from && it.has(file) }
 
     /** Returns whether the file should be opened now. */
     fun transferChanged(t: Transfer): Boolean {
+        if (t.job) return t.finished && toOpen.remove(t.id)
         val w = wanted[t.id] ?: return false
         w.transfer = t
         w.news = now
@@ -278,14 +373,13 @@ class Explorer(context: Context, val device: String, private val remote: Remote)
     val chosen get() = entries.filter { it.name in picked }
 
     fun download(some: List<Entry>, open: Boolean = false) {
-        val files = some.filter { !it.dir }
-        for (e in files) remote.fetch(device, full(e), e.size, open && files.size == 1)
-        val skipped = some.size - files.size
-        note = Note(when {
-            files.isEmpty() -> "Folders can only be downloaded to a computer so far"
-            open -> "Getting “${files[0].base}” to open it"
-            else -> "Downloading ${count(files.size, "file")} to Downloads" + if (skipped > 0) ". Folders are left out." else ""
-        })
+        for (e in some) {
+            if (e.dir || e.size >= BATCH) remote.fetchMany(device, full(e), e.takeIf { !it.dir }, open && some.size == 1)
+            else remote.fetch(device, full(e), e.size, open && some.size == 1)
+        }
+        val (folders, files) = some.partition { it.dir }.let { it.first.size to it.second.size }
+        note = Note(if (open && some.size == 1) "Getting “${some[0].base}” to open it"
+            else "Downloading ${listOfNotNull(count(folders, "folder").takeIf { folders > 0 }, count(files, "file").takeIf { files > 0 }).joinToString(" and ")} to Downloads")
         picked.clear()
     }
 

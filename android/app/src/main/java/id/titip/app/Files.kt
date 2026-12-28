@@ -56,6 +56,8 @@ data class Transfer(
     val direct: Boolean? = null, // over the local network, once that is known
     val waiting: Boolean = false, // for the other device to send it
     val clip: Boolean = false, // a picture for the clipboard, which is not shown as a file
+    val job: Boolean = false, // many transfers, which can be cancelled
+    val note: String? = null, // what is worth knowing about a finished one
 )
 
 /** The file is no longer on the relay: expired, or removed by its sender. */
@@ -92,6 +94,7 @@ class Files(
     private val main = Handler(Looper.getMainLooper())
     private val jobs = Executors.newFixedThreadPool(2)
     private val pictures = Executors.newFixedThreadPool(2) // they do not wait for files
+    private val bundles = Executors.newFixedThreadPool(2) // and files do not wait for a large folder
     private val parts = Executors.newFixedThreadPool(PARALLEL * 2)
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS).callTimeout(2, TimeUnit.MINUTES).build()
@@ -102,6 +105,7 @@ class Files(
         jobs.shutdownNow()
         parts.shutdownNow()
         pictures.shutdownNow()
+        bundles.shutdownNow()
         probes.shutdownNow()
         messages.shutdownNow()
         questions.shutdownNow()
@@ -606,6 +610,31 @@ class Files(
             }
             main.post { if (!stopped) answer(ok) }
         }
+    }
+
+    /**
+     * Fetches parts of a folder into [part], directly [from] a computer or otherwise from the relay, and uses it.
+     * [done] gets the reason if that did not work.
+     */
+    fun receiveBundle(from: String?, m: JSONObject, part: () -> File, use: (File) -> Unit, done: (String?) -> Unit) = run(bundles) {
+        val t = incoming(m, null).copy(bundle = true)
+        val why = try {
+            val file = part()
+            try {
+                save(from?.let { direct(it) ?: throw IOException("The direct connection was lost") } ?: relay, m, t) { _, download ->
+                    download(file.outputStream())
+                    use(file)
+                    null
+                }
+            } finally { file.delete() }
+            null
+        } catch (e: Exception) {
+            Log.i("Titip", "parts of a folder did not come: $e")
+            if (from != null) forget(from)
+            e.message ?: e.javaClass.simpleName
+        }
+        if (from == null) delete(relay, t.id)
+        main.post { if (!stopped) done(why) }
     }
 
     private fun keep(folder: File?): (Transfer, (OutputStream) -> Unit) -> Uri? =

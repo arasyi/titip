@@ -88,7 +88,7 @@ Double-click opens, and a right-click or the strip at the bottom has the rest: d
 Folders can be downloaded too, and files of any size. Files dropped on the window are added to the open folder.
 
 On the phone, tap *Browse* under a device. A tap opens a folder, a preview, or a file, which is first downloaded. Hold an entry to select it.
-Files up to 200 MB can be downloaded to a phone, but not whole folders yet.
+Whole folders and files of any size can be downloaded, too. They are put into Downloads.
 
 What you delete stays in a trash folder on that device for a week. *Undo* brings it back, and *Empty Trash*, shown at the top level, removes it at once.
 
@@ -151,6 +151,7 @@ scripts/e2e-outage.sh                  # the same without internet
 scripts/e2e-android.sh <relay URL>     # emulator only, clears the app's data
 scripts/e2e-browse.sh <relay URL>      # the same
 scripts/e2e-folder.sh <relay URL>      # the same
+scripts/e2e-fetch.sh <relay URL>       # the same, for folders that the phone downloads
                                        # TITIP_LAN=off tests without the local network
 scripts/e2e-image.sh <relay URL>       # pictures and the history on the phone
 scripts/e2e-routes.sh <relay URL>      # two emulators with different routes

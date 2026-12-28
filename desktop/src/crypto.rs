@@ -85,6 +85,8 @@ pub enum Plain {
         key: Key32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bundle: bool,
     },
     /// Whether the file was fetched. If not, the sender uses the relay.
     Offered { file: String, ok: bool },

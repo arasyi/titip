@@ -166,7 +166,7 @@ What can be asked:
 
 A bundle has each part after its index in `items`, as 4 bytes, big endian.
 Files that were changed or deleted since they were listed are left out.
-The computer asks for a folder in bundles of about 48 MiB, two at a time, and asks again for one that does not come.
+A device asks for a folder in bundles of about 48 MiB, two at a time, and asks again for one that does not come.
 
 A change is made once per `req`, and refused if `ts` is more than two minutes off.
 Nothing is ever replaced: a taken name gets a number.

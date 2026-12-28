@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
                 override fun ring(d: Device, on: Boolean) = app.ringOther(d.id, on)
                 override fun setReadonly(d: Device, on: Boolean) = app.setReadonly(d.id, on)
                 override fun open(t: Transfer) = this@MainActivity.open(t)
+                override fun cancel(t: Transfer) = app.cancel(t)
                 override fun send() =
                     startActivity(Intent(this@MainActivity, SendActivity::class.java))
                 override fun sendToOne() =

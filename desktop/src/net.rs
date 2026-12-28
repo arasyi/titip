@@ -1260,7 +1260,7 @@ impl Client {
                         Some(i) => Plain::Image { ts: i.ts, file: f.id.clone(), size: f.size, key: f.key,
                             format: i.format.clone(), one: i.one, lan: false, offer: true },
                         None => Plain::Offer { file: f.id.clone(), name: f.name.clone(), size: f.size, key: f.key,
-                            dir: dir.clone() },
+                            dir: dir.clone(), bundle: f.bundle },
                     };
                     self.queue_live(format!("offer-{}-{d}", f.id), &d, &p);
                 }
@@ -1779,9 +1779,10 @@ impl Client {
                     l.answered(&file, from, ok);
                 }
             }
-            Plain::Offer { file, name, size, key, dir } => {
+            Plain::Offer { file, name, size, key, dir, bundle } => {
                 let dir = self.folder_for(from, dir.as_deref());
-                let wanted = self.cfg.perm(from).files || dir.is_some() || self.fetching.contains_key(&file);
+                // Parts of something that was cancelled are not files.
+                let wanted = !bundle && (self.cfg.perm(from).files || dir.is_some() || self.fetching.contains_key(&file));
                 let part = self.jobs.iter().any(|j| j.on == from && j.has(&file));
                 // Nothing is lost by saying no: it then comes through the relay, or is refused there.
                 if !is_file_id(&file) || self.lan.is_none() || !self.near.knows(from) || !(wanted || part) {

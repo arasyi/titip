@@ -48,6 +48,7 @@ interface Actions {
     fun ring(d: Device, on: Boolean)
     fun setReadonly(d: Device, on: Boolean)
     fun open(t: Transfer)
+    fun cancel(t: Transfer)
     fun allowBrowsing(d: Device, on: Boolean)
     fun setGuest(d: Device, guest: Boolean)
     fun allowFiles(d: Device, on: Boolean)
@@ -208,14 +209,17 @@ private fun Moved(t: Transfer, actions: Actions) {
     val detail = when {
         t.error != null -> t.error
         t.waiting -> "Waiting for the other device"
-        t.finished -> (if (t.incoming) "In ${t.folder}" else "Sent") + via(t) + ", " + Formatter.formatShortFileSize(LocalContext.current, t.size)
+        t.finished -> (if (t.incoming) "In ${t.folder}" else "Sent") + via(t) + ", " + Formatter.formatShortFileSize(LocalContext.current, t.size) + t.note?.let { ". $it" }.orEmpty()
         else -> "${if (t.incoming) "Receiving" else "Sending"}${via(t)}, ${if (t.size > 0) t.done * 100 / t.size else 0}%"
     }
     Line(start = { Badge(when { t.error != null -> R.drawable.ic_warning; t.incoming -> R.drawable.ic_down; else -> R.drawable.ic_up }, t.error != null) },
         title = t.name, detail = {
             Text(detail, color = if (t.error != null) MaterialTheme.colorScheme.error else Color.Unspecified)
             if (moving) LinearProgressIndicator({ if (t.size > 0) t.done.toFloat() / t.size else 0f }, Modifier.padding(top = 8.dp).fillMaxWidth())
-        }) { if (t.uri != null) FilledTonalButton({ actions.open(t) }) { Text("Open") } }
+        }) {
+            if (t.uri != null) FilledTonalButton({ actions.open(t) }) { Text("Open") }
+            else if (t.job && t.error == null && !t.finished) FilledTonalButton({ actions.cancel(t) }) { Text("Cancel") }
+        }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

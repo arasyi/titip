@@ -1,5 +1,6 @@
 package id.titip.app
 
+import android.provider.DocumentsContract
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -23,6 +24,9 @@ private const val CHANNEL = "sync"
 private const val FILES = "files"
 private const val UPDATES = "updates"
 private const val RING = "ring"
+
+/** Shows folders, in the app for files. */
+const val FOLDERS = "com.android.externalstorage.documents"
 
 object Notifications {
     private val last = mutableMapOf<String, Long>()
@@ -71,7 +75,7 @@ object Notifications {
             .setSmallIcon(R.drawable.ic_sync)
             .setContentTitle(t.name)
             .setContentText(t.error?.let { "Failed: $it" }
-                ?: if (t.finished) "Received, tap to open" else if (t.incoming) "Receiving…" else "Sending…")
+                ?: if (t.finished) (t.note ?: "Received") + if (t.uri != null) ", tap to open" else "" else if (t.incoming) "Receiving…" else "Sending…")
             .setContentIntent(PendingIntent.getActivity(c, t.id.hashCode(), target,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setOnlyAlertOnce(active)
@@ -82,8 +86,9 @@ object Notifications {
     }
 
     fun openFile(uri: Uri, c: Context): Intent = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, c.contentResolver.getType(uri))
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        .setDataAndType(uri, if (uri.authority == FOLDERS) DocumentsContract.Document.MIME_TYPE_DIR else c.contentResolver.getType(uri))
+        // The app for files can read folders anyway, and Titip could not allow it.
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or if (uri.authority == FOLDERS) 0 else Intent.FLAG_GRANT_READ_URI_PERMISSION)
 }
 
 /** Keeps the process alive and tells the relay connection about network changes and wake-ups. */

@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      # Mac minutes count ten times on private repositories, so only use them when it matters.
+      # Only use the longer Windows run when it matters.
       - id: c
         env: { BEFORE: "${{ github.event.before }}" }
         run: |
@@ -34,9 +34,9 @@ jobs:
         with: { distribution: temurin, java-version: 21, cache: gradle }
       - run: ./gradlew --console=plain testDebugUnitTest
         working-directory: android
+  # Mac minutes cost ten times as much as Linux ones, and release.sh runs these tests on a Mac anyway. So only by hand.
   mac:
-    needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

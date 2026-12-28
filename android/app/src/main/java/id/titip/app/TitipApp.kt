@@ -1,5 +1,10 @@
 package id.titip.app
 
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import android.provider.DocumentsContract
+import android.media.MediaScannerConnection
+import android.os.Environment
 import android.app.Application
 import android.app.UiModeManager
 import android.content.ClipData
@@ -315,9 +320,11 @@ class TitipApp : Application() {
                     val quick = m.optJSONObject("ask")?.optString("what") == "control"
                     f.askNear(to, id, sealed, quick, { a -> relay?.open(to, a)?.let { answered(to, it) } ?: other() }, other)
                 }
-            }, { to, m -> relay?.tell(to, m) }, ::transferChanged).also { remote = it }
+            }, { to, m -> relay?.tell(to, m) }, ::transferChanged,
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), { publish(it) }).also { remote = it }
             relay = Relay(g, prefs.getString("last-seen", null), save, ::connectionChanged, ::receive, ::receivePicture, { from, m, again ->
                 if (!accepts(from, m)) f.discard(m.getString("file"))
+                else if (m.optBoolean("bundle") || remote?.isPart(from, m.getString("file")) == true) remote?.bundle(from, m, f, false) { }
                 else f.receive(m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), again)
             }, { from, m ->
                 when (m.getString("kind")) {
@@ -332,8 +339,10 @@ class TitipApp : Application() {
                         if (abouts[from] != about) { abouts = abouts + (from to about); changed() }
                         f.checkNear(from) { near -> setWay(from, if (near) Way.LAN else Way.RELAY) }
                     }
-                    "offer" -> if (accepts(from, m)) f.receiveDirectly(from, m, b.folder(from, m.optString("dir").takeIf { m.has("dir") })) { ok ->
-                        relay?.tell(from, JSONObject().put("kind", "offered").put("file", m.getString("file")).put("ok", ok))
+                    "offer" -> if (accepts(from, m)) {
+                        val answer = { ok: Boolean -> relay?.tell(from, JSONObject().put("kind", "offered").put("file", m.getString("file")).put("ok", ok)); Unit }
+                        if (m.optBoolean("bundle") || remote?.isPart(from, m.getString("file")) == true) remote?.bundle(from, m, f, true, answer)
+                        else f.receiveDirectly(from, m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), answer)
                     }
                     "answer", "progress", "refused" -> answered(from, m)
                     else -> if (m.optJSONObject("ask")?.optString("what") == "ring") ring(from, m) else b.receive(from, m)
@@ -412,7 +421,20 @@ class TitipApp : Application() {
         changed()
     }
 
+    /** Makes a downloaded file or folder show up in other apps. Takes a moment. */
+    private fun publish(f: File): Uri? {
+        var uri: Uri? = null
+        val scanned = CountDownLatch(1)
+        MediaScannerConnection.scanFile(this, arrayOf(f.path), null) { _, u -> uri = u; scanned.countDown() }
+        if (f.isDirectory) return DocumentsContract.buildDocumentUri(FOLDERS, "primary:${Environment.DIRECTORY_DOWNLOADS}/${f.name}")
+        scanned.await(5, TimeUnit.SECONDS)
+        return uri
+    }
+
+    fun cancel(t: Transfer) { remote?.cancel(t.id) }
+
     private fun transferChanged(t: Transfer) {
+        if (t.bundle && t.incoming) return remote?.bundleChanged(t) ?: Unit
         // Of the many parts of a folder, only the newest is worth showing.
         if (t.bundle) transfers = transfers.filter { it.id == t.id || !(it.bundle && it.name == t.name && it.finished) }
         transfers = if (transfers.any { it.id == t.id }) transfers.map { if (it.id == t.id) t else it }

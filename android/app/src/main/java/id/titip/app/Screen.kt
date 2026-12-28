@@ -218,7 +218,7 @@ private fun Moved(t: Transfer, actions: Actions) {
             if (moving) LinearProgressIndicator({ if (t.size > 0) t.done.toFloat() / t.size else 0f }, Modifier.padding(top = 8.dp).fillMaxWidth())
         }) {
             if (t.uri != null) FilledTonalButton({ actions.open(t) }) { Text("Open") }
-            else if (t.job && t.error == null && !t.finished) FilledTonalButton({ actions.cancel(t) }) { Text("Cancel") }
+            else if ((t.job || !(t.incoming || t.bundle)) && t.error == null && !t.finished) FilledTonalButton({ actions.cancel(t) }) { Text("Cancel") }
         }
 }
 

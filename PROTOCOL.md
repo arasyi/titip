@@ -92,6 +92,12 @@ A computer that sends a file first offers it with `{"kind":"offer",...}`, which 
 The other device fetches it and answers `{"kind":"offered","file":...,"ok":<bool>}`.
 Without that, or when nothing happens for 4 seconds before or 12 seconds during the transfer, the file goes through the relay under the same id.
 Receivers therefore remember the ids of files they have saved.
+
+A file larger than 200 MiB only goes these two ways, never through the relay, and to each recipient by itself.
+There the sender waits 10 seconds for the start and 80 seconds during the transfer, and both sides repeat a request for about a minute.
+A computer accepts such an upload only from devices whose files it takes. Versions before 0.4.7 refuse it with status 413.
+A sender that cancels no longer serves the file, or deletes what it has uploaded.
+
 Two computers can do both, so one open direction is enough: a computer whose offer to a single device was not taken tries to upload there before it uses the relay.
 Addresses are only used if they are in a private network.
 

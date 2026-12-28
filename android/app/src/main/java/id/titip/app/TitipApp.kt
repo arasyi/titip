@@ -431,7 +431,7 @@ class TitipApp : Application() {
         return uri
     }
 
-    fun cancel(t: Transfer) { remote?.cancel(t.id) }
+    fun cancel(t: Transfer) { if (t.job) remote?.cancel(t.id) else files?.cancel(t.id) }
 
     private fun transferChanged(t: Transfer) {
         if (t.bundle && t.incoming) return remote?.bundleChanged(t) ?: Unit

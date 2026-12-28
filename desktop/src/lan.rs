@@ -277,7 +277,8 @@ async fn answer(state: &Mutex<State>, r: Request<Incoming>) -> Response<Full<Byt
         Ok(x) => x,
         Err(e) => {
             eprintln!("local network: {e:#}");
-            (StatusCode::INTERNAL_SERVER_ERROR, vec![])
+            let full = e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull);
+            (if full { StatusCode::INSUFFICIENT_STORAGE } else { StatusCode::INTERNAL_SERVER_ERROR }, vec![])
         }
     };
     let mut r = Response::new(Full::new(Bytes::from(body)));

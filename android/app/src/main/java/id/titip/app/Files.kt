@@ -92,13 +92,23 @@ class Files(
     private val onLink: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private val jobs = Executors.newFixedThreadPool(2)
-    private val pictures = Executors.newFixedThreadPool(2) // they do not wait for files
-    private val bundles = Executors.newFixedThreadPool(2) // and files do not wait for a large folder
-    private val parts = Executors.newFixedThreadPool(PARALLEL * 2)
+    @Volatile private var stopped = false
+
+    /** [stop] interrupts what still runs. That must not end the app, whatever it was doing. */
+    private fun pool(threads: Int) = Executors.newFixedThreadPool(threads) { work ->
+        Thread(work).apply {
+            setUncaughtExceptionHandler { t, e ->
+                if (stopped) Log.i("Titip", "stopped while working: $e") else Thread.getDefaultUncaughtExceptionHandler()?.uncaughtException(t, e)
+            }
+        }
+    }
+
+    private val jobs = pool(2)
+    private val pictures = pool(2) // they do not wait for files
+    private val bundles = pool(2) // and files do not wait for a large folder
+    private val parts = pool(PARALLEL * 2)
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS).callTimeout(2, TimeUnit.MINUTES).build()
-    @Volatile private var stopped = false
 
     fun stop() {
         stopped = true
@@ -131,9 +141,9 @@ class Files(
     private val relay = Route(group.relay)
     private val usual = Ways(http, null)
     @Volatile private var beside: Pair<Network, Ways>? = null
-    private val messages = Executors.newFixedThreadPool(4)
-    private val questions = Executors.newFixedThreadPool(4)
-    private val probes = Executors.newSingleThreadExecutor()
+    private val messages = pool(4)
+    private val questions = pool(4)
+    private val probes = pool(1)
     private class Used(val route: Route, val at: Long)
     private val used = ConcurrentHashMap<String, Used>() // direct ways that just worked
     private val addresses = ConcurrentHashMap<String, List<String>>()

@@ -169,7 +169,7 @@ The touchpad and the keyboard have a permission of their own, because they can d
 | Act | Meaning |
 |---|---|
 | `["move",<x>,<y>]` | Moves the pointer by this many points. |
-| `["scroll",<x>,<y>]` | Scrolls by this many pixels. What is on the screen follows the fingers. |
+| `["scroll",<x>,<y>]` | The fingers moved this far to scroll, in pixels. The direction is the one that is set on the computer. |
 | `["click","left" or "right",<n>]` | A click, the `n`th in a row. |
 | `["down"]`, `["up"]` | Holds the left button, and lets go of it. |
 | `["type",<text>]` | Types a text. |

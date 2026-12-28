@@ -274,8 +274,9 @@ fn perform(a: &Act, at: &mut NSPoint, held: bool, post: bool) -> bool {
             *at = to;
             give(mouse(if held { 6 } else { 5 }, to, 0), &by)
         }
+        // Like a wheel: macOS turns this around for natural scrolling, so that it follows the fingers.
         // SAFETY: takes numbers only.
-        Act::Scroll(x, y) => give(unsafe { CGEventCreateScrollWheelEvent2(std::ptr::null(), 0, 2, y.round() as i32, x.round() as i32, 0) }, &[]),
+        Act::Scroll(x, y) => give(unsafe { CGEventCreateScrollWheelEvent2(std::ptr::null(), 0, 2, -y.round() as i32, -x.round() as i32, 0) }, &[]),
         Act::Click(right, n) => {
             let (down, up, button) = if *right { (3, 4, 1) } else { (1, 2, 0) };
             give(mouse(down, *at, button), &[(CLICKS, *n)]) && give(mouse(up, *at, button), &[(CLICKS, *n)])

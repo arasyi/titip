@@ -71,7 +71,8 @@ class Control(val device: String, private val remote: Remote, private val way: (
         val last = acts.lastOrNull()
         if ((a[0] == "move" || a[0] == "scroll") && last?.get(0) == a[0]) {
             for (i in 1..2) last[i] = last[i] as Float + a[i] as Float
-        } else acts += arrayOf(*a)
+        } else if (a[0] == "type" && last?.get(0) == "type") last[1] = "${last[1]}${a[1]}"
+        else acts += arrayOf(*a)
         flush()
     }
 

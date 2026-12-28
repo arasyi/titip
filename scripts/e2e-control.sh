@@ -42,7 +42,11 @@ sleep 1; : >$TITIP_KEYS; at swipe 300 700 800 1000 300; expect "a finger moves t
 awk -F'[(,)]' '{x+=$2;y+=$3} END{exit !(x>150&&y>80&&x>y)}' $TITIP_KEYS && echo "ok    the right way, in $(grep -c . $TITIP_KEYS) steps" || { echo "FAIL  $(cat $TITIP_KEYS)"; fail=1; }
 : >$TITIP_KEYS; $adb shell "input tap 540 1000 & sleep 0.12; input swipe 540 1000 800 1200 300; wait"; expect "a tap and a finger that stays drags" 5 'acts "Click(false, 1) Down Move(" && [[ $(tail -1 $TITIP_KEYS) == Up ]]'
 : >$TITIP_KEYS; tap "Right click"; tap "Return key"; expect "the buttons work" 5 'acts "Click(true, 1) Press(36, 0) "'
-: >$TITIP_KEYS; tap "Type on Test"; $adb shell input text "hello%sworld"; sleep 1; shot 8-typing; tap "Type it"; expect "texts are typed" 5 'grep -qxF "Type(\"hello world\")" $TITIP_KEYS'
+: >$TITIP_KEYS; tap "Keyboard"; $adb shell input text "ls%s-lx"; typed() { sed -nE 's/^Type\("(.*)"\)$/\1/p' $TITIP_KEYS | tr -d '\n'; }
+expect "letters are typed at once" 6 '[[ $(typed) == "ls -lx" ]]'; shot 8-typing
+: >$TITIP_KEYS; key DEL; expect "a deleted one, too" 5 'acts "Press(51, 0) "'
+: >$TITIP_KEYS; key ENTER; expect "and Enter runs it" 5 'acts "Press(36, 0) "'
+: >$TITIP_KEYS; key DEL; expect "also with nothing in the field" 5 'acts "Press(51, 0) "'; $adb shell input text "x"; expect "and it goes on" 5 'acts "Press(51, 0) Type(\"x\") "'
 $adb shell input keyevent BACK; sleep 1; tap Media
 direct=$(grep -c 'answered directly' $TITIP_HOME/log); [[ $TITIP_LAN == on && $direct -eq 0 ]] && { echo "FAIL  no key went directly"; fail=1; } || echo "ok    $direct answers went directly, local network $TITIP_LAN"
 : >$TITIP_KEYS; stop; tap Mute; expect "a missing computer is noticed" 12 'has "does not answer"'; sleep 8

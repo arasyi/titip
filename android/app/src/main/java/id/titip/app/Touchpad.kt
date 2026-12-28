@@ -19,9 +19,13 @@ import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import java.text.BreakIterator
 
 /** A tap this soon after another one belongs to it. */
 private const val AGAIN_MS = 280L
@@ -79,14 +83,18 @@ private fun Modifier.fingers(tapped: () -> Unit, act: (Array<Any>) -> Unit) = po
 fun ColumnScope.Touchpad(x: Control) {
     val view = LocalView.current
     val c = MaterialTheme.colorScheme
+    var typed by remember { mutableStateOf(Nothing) }
+    // After a click or another key, what was typed before is somewhere else.
+    val other = { a: Array<out Any> -> typed = Nothing; x.act(*a) }
+    LaunchedEffect(x.error) { if (x.error != null) typed = Nothing }
     val tick = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); Unit }
     Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(c.surfaceContainerHigh)
-        .semantics { contentDescription = "Touchpad" }.fingers(tick) { x.act(*it) }, contentAlignment = Alignment.Center) {
+        .semantics { contentDescription = "Touchpad" }.fingers(tick) { if (it[0] == "move" || it[0] == "scroll") x.act(*it) else other(it) }, contentAlignment = Alignment.Center) {
         Text("Tap to click, with two fingers for a right click.\nMove two fingers to scroll.\nTap, then hold and move to drag.",
             Modifier.padding(24.dp), c.onSurfaceVariant, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
     }
     @Composable
-    fun RowScope.Small(text: String, label: String, vararg act: Any) = FilledTonalButton({ tick(); x.act(*act) },
+    fun RowScope.Small(text: String, label: String, vararg act: Any) = FilledTonalButton({ tick(); other(act) },
         Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = label }, shape = RoundedCornerShape(16.dp), contentPadding = PaddingValues(4.dp)) {
         Text(text, maxLines = 1)
     }
@@ -100,10 +108,32 @@ fun ColumnScope.Touchpad(x: Control) {
         Small("Delete", "Delete key", "press", "delete")
         Small("Return", "Return key", "press", "return")
     }
-    var text by remember { mutableStateOf("") }
-    val type = { if (text.isNotEmpty()) { x.act("type", text); text = "" } }
-    OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), placeholder = { Text("Type on ${x.app ?: "the computer"}", maxLines = 1) },
-        shape = RoundedCornerShape(24.dp), maxLines = 3, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-        keyboardActions = KeyboardActions(onSend = { type() }),
-        trailingIcon = { IconButton({ type() }, enabled = text.isNotEmpty()) { Symbol(R.drawable.ic_send, "Type it") } })
+    OutlinedTextField(typed, { new ->
+        val now = new.text.replace(START, "")
+        if (START !in new.text && now == typed.text.replace(START, "")) x.act("press", "delete") // nothing here to delete, but maybe there
+        val (gone, added) = edits(typed.text.replace(START, ""), now)
+        repeat(gone) { x.act("press", "delete") }
+        if (added.isNotEmpty()) x.act("type", added)
+        typed = if (START in new.text) new else TextFieldValue(START + now, TextRange(1 + now.length))
+    }, Modifier.fillMaxWidth().semantics { contentDescription = "Keyboard" },
+        label = { Text("Type on ${x.app ?: "the computer"}", maxLines = 1) }, singleLine = true, shape = RoundedCornerShape(24.dp),
+        // What a keyboard corrects by itself is not welcome in a terminal.
+        keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+        keyboardActions = KeyboardActions(onGo = { typed = Nothing; x.act("press", "return") }))
+}
+
+/** Stands at the start of the field, because a keyboard does not say that somebody deletes in an empty one. */
+private const val START = "\u200B"
+private val Nothing = TextFieldValue(START, TextRange(1))
+
+private fun letters(s: String): List<String> {
+    val b = BreakIterator.getCharacterInstance().apply { setText(s) }
+    return generateSequence(b.first()) { b.next().takeIf { it != BreakIterator.DONE } }.zipWithNext { a, z -> s.substring(a, z) }.toList()
+}
+
+/** How many letters to delete at the end of [old], and what to type then, to get [new]. Keyboards also change words that are already there. */
+internal fun edits(old: String, new: String): Pair<Int, String> {
+    val (a, b) = letters(old) to letters(new)
+    val same = a.zip(b).takeWhile { it.first == it.second }.size
+    return a.size - same to b.drop(same).joinToString("")
 }

@@ -1281,7 +1281,7 @@ impl Client {
                 removed.push(self.cfg.device.clone());
                 let p = Plain::Roster { v: self.cfg.version + 1, devices: rest, removed: Some(removed) };
                 self.queue_message(format!("roster-{}", self.cfg.device), ROSTER_TTL_S, &p, None);
-                // Sent after the roster, because the outbox is in order of purpose.
+                // Sent after the roster: what is queued first goes first, and then what comes first by purpose.
                 self.queue("~leave".into(), random_hex::<16>(),
                     json!({"t": "remove", "device": self.cfg.device}));
             }
@@ -1428,6 +1428,7 @@ impl Client {
             if crate::config::is_cut_off() { return Err(WsError::ConnectionClosed) }
             connect_async(req).await
         }));
+        self.offline_work();
         loop {
             tokio::select! {
                 r = &mut ws => return Ok(Some(r.context("connect timed out")??.0)),
@@ -1464,10 +1465,11 @@ impl Client {
         // Wall-clock times: monotonic clocks can stop while the computer sleeps.
         let (mut last_tick, mut last_rx, mut last_ping) = (now_ms(), now_ms(), now_ms());
         loop {
-            let due: Vec<_> =
+            let mut due: Vec<_> =
                 self.outbox.iter().filter(|(p, f)| !sent.contains(&f.id) && (current || *p != "clip"))
-                    .map(|(_, f)| (f.id.clone(), f.text.clone())).collect();
-            for (id, frame) in due {
+                    .map(|(_, f)| (f.since, f.id.clone(), f.text.clone())).collect();
+            due.sort_by_key(|f| f.0); // others need to know the address before they can use it
+            for (_, id, frame) in due {
                 timeout(IO_TIMEOUT, tx.send(Message::text(frame))).await??;
                 sent.push_back(id);
                 if sent.len() > 256 { sent.pop_front(); }

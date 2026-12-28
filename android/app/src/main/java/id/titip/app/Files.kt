@@ -176,7 +176,7 @@ class Files(
     private fun link(device: String) = links.getOrPut(device) {
         Link(main, { found ->
             probes.execute {
-                val r = direct(device, 3000)
+                val r = direct(device, 3000, true)
                 main.post {
                     val ways = r?.ways
                     if (stopped) return@post
@@ -227,7 +227,7 @@ class Files(
     }
 
     /** The way to a computer on this network, if it answers and is the one it should be. */
-    private fun direct(device: String, maxAge: Long = Long.MAX_VALUE): Route? = synchronized(probing) {
+    private fun direct(device: String, maxAge: Long = Long.MAX_VALUE, background: Boolean = false): Route? = synchronized(probing) {
         val now = SystemClock.elapsedRealtime()
         // A busy connection may answer too late, but its use shows that it works.
         used[device]?.takeIf { now - it.at < 3000 }?.let { return it.route }
@@ -249,7 +249,8 @@ class Files(
             } catch (e: IOException) { false }
         }
         if (found != null) used[device] = Used(found, now)
-        routes[device] = Known(found, now, now + if (found != null) 30_000 else 10_000)
+        // A search in the background finds nothing while a computer is away, and must not keep a file from trying.
+        if (found != null || !background) routes[device] = Known(found, now, now + if (found != null) 30_000 else 10_000)
         found
     }
 

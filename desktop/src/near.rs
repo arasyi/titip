@@ -1,12 +1,12 @@
 //! Connects to other computers on the same network. `lan` is the server at the other end.
 use crate::{
-    config::{Config, Key32, random_hex},
+    config::{self, Config, Key32, random_hex},
     crypto::pair_key,
     files::Http,
     lan,
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::SocketAddrV4,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -18,6 +18,7 @@ const FRESH: Duration = Duration::from_secs(30);
 const JUST_NOW: Duration = Duration::from_secs(3);
 
 struct Known {
+    urls: Vec<String>,
     ways: Vec<Http>,
     /// The way that worked last, and when.
     open: Option<(usize, Instant)>,
@@ -34,14 +35,37 @@ fn is_valid(url: &str) -> bool {
 }
 
 impl Near {
+    /// With the addresses from last time, which are needed when there is no internet.
+    pub fn load(cfg: &Config) -> Self {
+        let near = Near::default();
+        let read = || serde_json::from_slice::<BTreeMap<String, Vec<String>>>(&std::fs::read(config::dir().ok()?.join("near.json")).ok()?).ok();
+        for (device, urls) in read().unwrap_or_default() {
+            near.put(cfg, &device, &urls);
+        }
+        near
+    }
+
+    fn save(&self) {
+        let all: BTreeMap<_, Vec<_>> = self.0.lock().unwrap().iter().map(|(d, k)| (d.clone(), k.urls.clone())).collect();
+        if let Err(e) = config::write_private("near.json", &serde_json::to_vec(&all).unwrap()) {
+            eprintln!("cannot remember where the other devices are: {e:#}");
+        }
+    }
+
     /// Where a device says it can be reached.
     pub fn set(&self, cfg: &Config, device: &str, urls: &[String]) {
+        self.put(cfg, device, urls);
+        self.save();
+    }
+
+    fn put(&self, cfg: &Config, device: &str, urls: &[String]) {
         let Some(d) = cfg.peers().find(|d| d.id == device) else { return };
         // Lets the end-to-end check see what happens when only the other direction is open.
         let urls = if cfg!(debug_assertions) && std::env::var_os("TITIP_NO_WAY_OUT").is_some() { &[] } else { urls };
         let key: Key32 = pair_key(&cfg.private, &d.public);
-        let ways = urls.iter().filter(|u| is_valid(u)).take(4).filter_map(|u| Http::at(cfg, u, key).ok()).collect();
-        self.0.lock().unwrap().insert(device.into(), Known { ways, open: None });
+        let urls: Vec<_> = urls.iter().filter(|u| is_valid(u)).take(4).cloned().collect();
+        let ways = urls.iter().filter_map(|u| Http::at(cfg, u, key).ok()).collect();
+        self.0.lock().unwrap().insert(device.into(), Known { urls, ways, open: None });
     }
 
     /// Forgets devices that are no longer in the group.

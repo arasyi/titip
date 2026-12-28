@@ -11,7 +11,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::{Method, Request, Response, StatusCode, body::{Bytes, Incoming}, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     net::{IpAddr, Ipv4Addr},
@@ -19,7 +19,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
-use tokio::{sync::{Semaphore, mpsc::WeakUnboundedSender}, task::JoinHandle};
+use tokio::{sync::{Notify, Semaphore, mpsc::WeakUnboundedSender}, task::JoinHandle};
 
 const KEEP: Duration = Duration::from_secs(24 * 3600);
 const MAX_WAITING: usize = 64;
@@ -27,6 +27,12 @@ const MAX_CONNECTIONS: usize = 64;
 const MAX_MESSAGE: usize = 1_000_000;
 /// After this, an answer goes through the relay.
 const ANSWER: Duration = Duration::from_secs(20);
+
+/// How long a phone's request for news stays open: shorter when one of the two is offline, to notice sooner when it is gone.
+const LINK_WAIT: Duration = Duration::from_secs(240);
+const LINK_WAIT_OFFLINE: Duration = Duration::from_secs(25);
+/// A phone asks again at once. After this time without it, it is gone.
+const LINK_GAP: Duration = Duration::from_secs(10);
 
 /// Proves that a request comes from a device in the group, without showing the key.
 pub fn token(pair: &Key32, method: &str, path: &str) -> String {
@@ -46,8 +52,45 @@ struct Offered {
     to: HashMap<String, Taken>,
 }
 
+/// A phone does not accept connections, so it keeps a request open here, which is answered when there is news for it.
+struct Link {
+    /// Sealed messages, until the phone confirms them.
+    queue: VecDeque<(String, String)>,
+    wake: Arc<Notify>,
+    /// Only the newest request counts.
+    turn: u64,
+    waiting: bool,
+    last: Instant,
+    /// Whether the phone reaches the relay.
+    online: bool,
+}
+
+impl Link {
+    fn is_open(&self) -> bool {
+        self.waiting || self.last.elapsed() < LINK_GAP
+    }
+}
+
+/// Notes when a request for news ends, also when the phone just hangs up.
+struct Waiting<'a> {
+    state: &'a Mutex<State>,
+    device: &'a str,
+    turn: u64,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if let Some(l) = self.state.lock().unwrap().links.get_mut(self.device).filter(|l| l.turn == self.turn) {
+            (l.waiting, l.last) = (false, Instant::now());
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
+    links: HashMap<String, Link>,
+    /// Whether this computer reaches the relay.
+    online: bool,
     room: String,
     me: String,
     keys: HashMap<String, Key32>,
@@ -101,9 +144,15 @@ impl Lan {
                 let _ = fs::remove_dir_all(e.path());
             }
         }
-        let listener = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        // The same port as last time, so that the others still find this computer when there is no internet.
+        let last = config::dir().ok().and_then(|d| fs::read_to_string(d.join("port")).ok()?.trim().parse::<u16>().ok()).unwrap_or(0);
+        let any = Ipv4Addr::UNSPECIFIED;
+        let listener = std::net::TcpListener::bind((any, last)).or_else(|_| std::net::TcpListener::bind((any, 0)))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
+        if port != last && let Err(e) = config::write_private("port", port.to_string().as_bytes()) {
+            eprintln!("cannot remember the port: {e:#}");
+        }
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let own = Key32::random();
         let state = Arc::new(Mutex::new(State { dir, news, ..Default::default() }));
@@ -146,6 +195,45 @@ impl Lan {
         s.me = cfg.device.clone();
         s.keys = cfg.peers().filter(|d| { let p = cfg.perm(&d.id); !p.guest || p.files || p.browse || p.clipboard }).map(|d| (d.id.clone(), pair_key(&cfg.private, &d.public))).collect();
         s.keys.insert(cfg.device.clone(), self.own);
+        let State { links, keys, .. } = &mut *s;
+        links.retain(|d, l| keys.contains_key(d) || { l.wake.notify_waiters(); false });
+    }
+
+    /// Phones want to know whether this computer reaches the relay, because they then send directly.
+    pub fn set_online(&self, on: bool) {
+        let mut s = self.state.lock().unwrap();
+        if s.online != on {
+            s.online = on;
+            s.links.values().for_each(|l| l.wake.notify_waiters());
+        }
+    }
+
+    /// Whether a phone waits for news from here.
+    pub fn is_linked(&self, device: &str) -> bool {
+        self.state.lock().unwrap().links.get(device).is_some_and(Link::is_open)
+    }
+
+    /// Whether it does, and does not reach the relay.
+    pub fn is_cut_off(&self, device: &str) -> bool {
+        self.state.lock().unwrap().links.get(device).is_some_and(|l| l.is_open() && !l.online)
+    }
+
+    /// Gives a phone a sealed message. The result comes as `Cmd::Delivered`.
+    pub fn post(&self, device: &str, id: &str, text: String) {
+        if let Some(l) = self.state.lock().unwrap().links.get_mut(device) {
+            l.queue.push_back((id.into(), text));
+            l.wake.notify_waiters();
+        }
+    }
+
+    /// Forgets phones that are gone, and returns what they did not get.
+    pub fn sweep(&self) -> Vec<(String, String)> {
+        let mut lost = vec![];
+        self.state.lock().unwrap().links.retain(|d, l| l.is_open() || {
+            lost.extend(l.queue.drain(..).map(|(id, _)| (d.clone(), id)));
+            false
+        });
+        lost
     }
 
     pub fn offer(&self, file: Arc<Outgoing>, to: &[String]) -> Offer {
@@ -194,6 +282,48 @@ async fn answer(state: &Mutex<State>, r: Request<Incoming>) -> Response<Full<Byt
     r
 }
 
+/// Answers a phone when there is something for it.
+async fn link(state: &Mutex<State>, device: &str, body: &[u8]) -> Result<(StatusCode, Vec<u8>)> {
+    let v: serde_json::Value = serde_json::from_slice(body)?;
+    let online = v["online"].as_bool().unwrap_or(true);
+    let (wake, turn, wait) = {
+        let mut s = state.lock().unwrap();
+        let (news, here) = (s.news.as_ref().and_then(|n| n.upgrade()), s.online);
+        let l = s.links.entry(device.into()).or_insert_with(|| Link { queue: VecDeque::new(), wake: Arc::default(),
+            turn: 0, waiting: false, last: Instant::now(), online });
+        for id in v["got"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
+            if let Some(i) = l.queue.iter().position(|q| q.0 == id) {
+                l.queue.remove(i);
+                if let Some(n) = &news { let _ = n.send(Cmd::Delivered { to: device.into(), id: id.into(), ok: true }); }
+            }
+        }
+        (l.turn, l.waiting, l.online) = (l.turn + 1, true, online);
+        l.wake.notify_waiters(); // an older request ends
+        if let Some(n) = news { let _ = n.send(Cmd::Linked); }
+        (l.wake.clone(), l.turn, if online && here { LINK_WAIT } else { LINK_WAIT_OFFLINE })
+    };
+    let _waiting = Waiting { state, device, turn };
+    let end = tokio::time::Instant::now() + wait;
+    let mut late = false;
+    loop {
+        let mut news = std::pin::pin!(wake.notified());
+        news.as_mut().enable(); // before looking, so that nothing is missed
+        {
+            let s = state.lock().unwrap();
+            let Some(l) = s.links.get(device).filter(|l| l.turn == turn) else { return Ok((StatusCode::CONFLICT, vec![])) };
+            if late || !l.queue.is_empty() || v["told"].as_bool() != Some(s.online) {
+                let messages: Vec<_> = l.queue.iter().take(20).filter_map(|(id, text)| {
+                    let mut m = serde_json::from_str::<serde_json::Value>(text).ok()?;
+                    m["id"] = id.as_str().into();
+                    Some(m)
+                }).collect();
+                return Ok((StatusCode::OK, serde_json::json!({ "online": s.online, "messages": messages }).to_string().into_bytes()));
+            }
+        }
+        late = tokio::time::timeout_at(end, news).await.is_err();
+    }
+}
+
 async fn handle(state: &Mutex<State>, r: Request<Incoming>) -> Result<(StatusCode, Vec<u8>)> {
     let no = |code| Ok((code, vec![]));
     let device = r.uri().query().and_then(|q| q.strip_prefix("device=")).unwrap_or_default().to_owned();
@@ -217,14 +347,19 @@ async fn handle(state: &Mutex<State>, r: Request<Incoming>) -> Result<(StatusCod
         // Shows the other device that this is really the one it knows.
         return Ok((StatusCode::OK, token(&key, "PONG", rest).into_bytes()));
     }
-    if (id == "message" || id == "ask") && method == Method::POST {
+    if id == "link" && method == Method::POST {
+        let body = Limited::new(r.into_body(), 64 * 1024).collect().await.map_err(|e| anyhow::anyhow!("{e}"))?.to_bytes();
+        return link(state, &device, &body).await;
+    }
+    // Older versions only take answers as a "message", and refuse to have anything else delivered.
+    if (id == "message" || id == "deliver" || id == "ask") && method == Method::POST {
         let text = Limited::new(r.into_body(), MAX_MESSAGE).collect().await
             .map_err(|e| anyhow::anyhow!("{e}"))?.to_bytes();
         let news = state.lock().unwrap().news.as_ref().and_then(|n| n.upgrade());
         let Some(news) = news else { return no(StatusCode::NOT_FOUND) };
         let text = String::from_utf8(text.to_vec())?;
-        if id == "message" {
-            let _ = news.send(Cmd::Message { from: device, id: rest.to_owned(), text });
+        if id != "ask" {
+            let _ = news.send(Cmd::Message { from: device, id: rest.to_owned(), text, cut_off: id == "deliver" });
             return no(StatusCode::OK);
         }
         // Answers a question at once, instead of through the relay.

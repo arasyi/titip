@@ -166,6 +166,8 @@ struct App {
     target: Option<String>,
     drop_into: Option<(String, String)>,
     status: (Status, String),
+    /// The server cannot be reached, but devices nearby can.
+    local: bool,
     /// One message for the user, such as why setting up failed.
     notice: String,
     last_local: u64,
@@ -217,6 +219,7 @@ pub fn run() -> Result<()> {
         target: None,
         drop_into: None,
         status: (Status::Wait, "Not set up".into()),
+        local: false,
         notice: String::new(),
         last_local: 0,
         last: None,
@@ -377,6 +380,12 @@ impl App {
         });
     }
 
+    /// What to say about the connection.
+    fn shown(&self) -> (Status, &str) {
+        if self.ready && self.local && self.status.0 == Status::Wait { return (Status::On, "Local network only") }
+        (self.status.0, &self.status.1)
+    }
+
     fn command(&self, c: Cmd) {
         if let Some(s) = &self.send {
             let _ = s.send(c);
@@ -385,6 +394,7 @@ impl App {
 
     fn on_net(&mut self, e: Event) {
         match e {
+            Event::Local(on) => self.local = on,
             Event::Connecting => self.status = (Status::Wait, "Connecting…".into()),
             Event::Connected => {
                 // A new group exists once its creator has connected. Joining takes one more step.
@@ -490,6 +500,7 @@ impl App {
     fn setup_failed(&mut self, why: String) {
         self.disconnect();
         self.status = (Status::Wait, "Not set up".into());
+        self.local = false;
         self.notice = why;
     }
 
@@ -498,6 +509,7 @@ impl App {
         self.ready = false;
         self.transfers.clear();
         self.status = (Status::Wait, "Not set up".into());
+        self.local = false;
         for f in ["config.json", "last-seen"] {
             if let Ok(d) = config::dir() {
                 let _ = fs::remove_file(d.join(f));
@@ -938,13 +950,13 @@ impl App {
         json!({
             "ready": self.ready,
             "trying": !self.ready && self.send.is_some(),
-            "status": { "text": self.status.1, "kind": match self.status.0 {
+            "status": { "text": self.shown().1, "kind": match self.shown().0 {
                 Status::On => "on", Status::Wait => "wait", Status::Error => "error" } },
             "notice": self.notice,
             "me": self.me.as_ref().map(device),
             "name": crate::device_name(),
             "others": self.others.iter().map(|d| {
-                let route = self.routes.get(&d.id).filter(|_| self.status.0 == Status::On).map(|r| match r {
+                let route = self.routes.get(&d.id).filter(|_| self.shown().0 == Status::On).map(|r| match r {
                     Route::Lan => "lan",
                     Route::Relay => "relay",
                     Route::Offline => "offline",
@@ -994,13 +1006,13 @@ impl App {
     /// Brings the menu bar item and the window up to date.
     fn show_status(&self) {
         if let Some(t) = &self.tray {
-            t.status.set_text(&self.status.1);
+            t.status.set_text(self.shown().1);
             t.pause.set_checked(!self.settings.auto_send);
             t.update.set_text(match &self.update {
                 Some(u) => format!("Update to {}…", u.version),
                 None => "Check for Updates…".into(),
             });
-            let _ = t.icon.set_icon_templated(Some(icon(self.status.0 == Status::On)));
+            let _ = t.icon.set_icon_templated(Some(icon(self.shown().0 == Status::On)));
         }
         if let Some((window, view)) = &self.page {
             // Keep the pairing code out of screenshots and shared screens.

@@ -14,14 +14,14 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{sync::{Semaphore, oneshot}, sync::mpsc::{UnboundedReceiver, UnboundedSender, WeakUnboundedSender, unbounded_channel}, time::timeout};
 use tokio_tungstenite::{
-    connect_async,
+    MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error as WsError, Message, client::IntoClientRequest},
 };
 
@@ -35,6 +35,8 @@ const TICK: Duration = Duration::from_secs(5);
 const PING_EVERY: Duration = Duration::from_secs(25);
 const DEAD_AFTER: Duration = Duration::from_secs(40);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The relay is not needed for a file that came directly, so this does not hold it up when it cannot be reached.
+const CONFIRM: Duration = Duration::from_secs(4);
 /// How long another device may be silent after it was asked for something.
 const ANSWER_MS: u64 = 12_000;
 const FETCH_MS: u64 = 45_000;
@@ -47,6 +49,10 @@ const CHECK_MS: u64 = 8000;
 /// A question to a computer nearby goes through the relay after this.
 const DIRECT_ANSWER: Duration = Duration::from_secs(10);
 const ADDRESS_TTL_S: u64 = 24 * 3600;
+/// When the relay has not confirmed a message after this, it also goes directly.
+const UNCONFIRMED_MS: u64 = 3000;
+/// How long a device counts as cut off from the relay after it sent something directly.
+const CUT_OFF_MS: u64 = 60_000;
 const SEEN: usize = 1000;
 /// How old a change may be when it arrives.
 const CHANGE_MS: u64 = 120_000;
@@ -123,7 +129,12 @@ pub enum Cmd {
     /// Leave the group. Answered with `Event::Left`.
     Leave,
     /// From a device on the local network.
-    Message { from: String, id: String, text: String },
+    /// `cut_off` if the sender may not be able to use the relay.
+    Message { from: String, id: String, text: String, cut_off: bool },
+    /// Whether a device got a message directly.
+    Delivered { to: String, id: String, ok: bool },
+    /// A phone waits for news on the local network.
+    Linked,
     /// The same, for something that is answered at once.
     Question { from: String, id: String, text: String, reply: oneshot::Sender<String> },
     /// Find out how each device is connected.
@@ -178,6 +189,8 @@ pub enum Event {
     Connecting,
     Connected,
     Offline(String),
+    /// Whether devices nearby can be reached although the relay cannot.
+    Local(bool),
     /// The relay does not know this device. Retrying soon will not help.
     Rejected,
     Clip { id: String, ts: u64, from: String, text: String, secret: bool },
@@ -259,10 +272,38 @@ fn transfer(emit: Emit, mut t: Transfer) -> impl Fn(Result<(u64, bool), Result<(
     }
 }
 
+/// Something for the relay that it has not accepted yet.
+struct Frame {
+    id: String,
+    text: String,
+    since: u64,
+    /// For a message: its content, and the devices that get it.
+    body: Value,
+    keys: Vec<(String, Value)>,
+    /// The devices that got it directly, and those it is on its way to.
+    got: HashSet<String>,
+    trying: HashSet<String>,
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Whether it is worth trying the relay at once because of this, instead of waiting for the next time.
+fn is_urgent(c: &Cmd) -> bool {
+    matches!(c, Cmd::Clip(_) | Cmd::ClipTo { .. } | Cmd::Image { .. } | Cmd::Invite(_) | Cmd::Remove(_) | Cmd::Role { .. }
+        | Cmd::Allow { .. } | Cmd::SendFile { .. } | Cmd::Fetch { .. } | Cmd::FetchFolder { .. } | Cmd::Rename(_) | Cmd::Leave | Cmd::Finish)
+}
+
 pub struct Client {
     cfg: Config,
+    /// Connected to the relay.
+    online: bool,
+    local: bool,
+    /// When the regular work was done last.
+    ticked: u64,
+    /// When a device last sent something directly because it may not reach the relay.
+    cut_off: HashMap<String, u64>,
     /// Frames the relay has not accepted yet. A newer frame for the same purpose replaces an older one.
-    outbox: BTreeMap<String, (String, String)>,
+    outbox: BTreeMap<String, Frame>,
     invite: Option<Invite>,
     seen: VecDeque<String>,
     removed: bool,
@@ -321,7 +362,12 @@ impl Client {
             serving: Arc::default(),
             serves: Arc::new(Semaphore::new(3)),
             pictures: Arc::new(Semaphore::new(4)),
+            near: Near::load(&cfg),
             cfg,
+            online: false,
+            local: false,
+            ticked: 0,
+            cut_off: HashMap::new(),
             outbox: BTreeMap::new(),
             invite: None,
             seen: last_seen.into_iter().collect(),
@@ -333,7 +379,6 @@ impl Client {
             fetching: HashMap::new(),
             jobs: vec![],
             lan: None,
-            near: Near::default(),
             saving: HashMap::new(),
             published: None,
             routes: HashMap::new(),
@@ -364,7 +409,17 @@ impl Client {
         let mut failures = 0u32;
         loop {
             (self.emit)(Event::Connecting);
-            let mut wait = match self.session(&mut cmds, &mut failures).await {
+            let r = match self.connect(&mut cmds).await {
+                Ok(Some(ws)) => {
+                    failures = 0;
+                    self.set_online(true);
+                    self.session(ws, &mut cmds).await
+                }
+                Ok(None) => return,
+                Err(e) => Err(e),
+            };
+            self.set_online(false);
+            let mut wait = match r {
                 Ok(()) => return,
                 Err(_) if self.leaving && self.removed => {
                     (self.emit)(Event::Left);
@@ -387,19 +442,120 @@ impl Client {
                 }
             };
             // Wait in short steps on the wall clock, so waking from sleep ends the wait.
+            let began = now_ms();
             while !wait.is_zero() {
+                if self.is_finished() { return }
                 let step = wait.min(Duration::from_secs(1));
                 let before = now_ms();
                 tokio::select! {
                     c = cmds.recv() => match c {
-                        Some(c) => { self.command(c); break }
+                        Some(c) => {
+                            let urgent = is_urgent(&c);
+                            self.command(c);
+                            // But not again and again.
+                            if urgent && now_ms() > began + 1000 { break }
+                            if urgent { wait = wait.min(Duration::from_secs(1)) }
+                        }
                         None => return,
                     },
                     _ = tokio::time::sleep(step) => {}
                 }
-                let passed = Duration::from_millis(now_ms().saturating_sub(before)).max(step);
+                self.offline_work();
+                let passed = Duration::from_millis(now_ms().saturating_sub(before)).min(Duration::from_secs(3600));
                 wait = wait.saturating_sub(passed);
             }
+        }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.finish && self.outbox.is_empty() && self.active == 0
+    }
+
+    fn set_online(&mut self, on: bool) {
+        self.online = on;
+        if let Some(l) = &self.lan { l.set_online(on) }
+        self.go_direct();
+        self.tell_local();
+    }
+
+    /// Says whether devices nearby can be reached while the relay cannot.
+    fn tell_local(&mut self) {
+        let local = !self.online && self.lan.as_ref().is_some_and(|l|
+            self.cfg.peers().any(|d| l.is_linked(&d.id) || self.near.now(&d.id).is_some()));
+        if std::mem::replace(&mut self.local, local) != local {
+            (self.emit)(Event::Local(local));
+        }
+    }
+
+    /// What is done all the time, also without the relay.
+    fn offline_work(&mut self) {
+        if now_ms().saturating_sub(self.ticked) >= TICK.as_millis() as u64 {
+            self.ticked = now_ms();
+            self.check_answers();
+            self.tell_progress();
+            self.publish_addresses();
+            let peers: Vec<_> = self.cfg.peers().map(|d| d.id.clone()).filter(|d| self.near.knows(d)).collect();
+            for d in peers {
+                self.look_near(&d, Then::Nothing);
+            }
+            self.sweep_links();
+        }
+        self.go_direct();
+        self.tell_local();
+    }
+
+    fn sweep_links(&mut self) {
+        for (to, id) in self.lan.as_ref().map(Lan::sweep).unwrap_or_default() {
+            self.delivered(&to, &id, false);
+        }
+    }
+
+    /// Sends messages to devices nearby when they may not come through the relay. They keep their ids,
+    /// so a device that gets one both ways ignores the second one.
+    fn go_direct(&mut self) {
+        let Some(lan) = &self.lan else { return };
+        let now = now_ms();
+        for f in self.outbox.values_mut() {
+            for (to, key) in &f.keys {
+                let cut_off = !self.online || now > f.since + UNCONFIRMED_MS || lan.is_cut_off(to)
+                    || self.cut_off.get(to).is_some_and(|t| now < t + CUT_OFF_MS);
+                if !cut_off || f.got.contains(to) || f.trying.contains(to) {
+                    continue;
+                }
+                let mut text = json!({ "body": f.body, "key": key });
+                if lan.is_linked(to) {
+                    text["from"] = self.cfg.device.clone().into();
+                    lan.post(to, &f.id, text.to_string());
+                } else if let (Some(http), Some(own)) = (self.near.now(to), self.own.upgrade()) {
+                    let (near, to, id) = (self.near.clone(), to.clone(), f.id.clone());
+                    tokio::spawn(async move {
+                        let ok = http.once(reqwest::Method::POST, &format!("deliver/{id}"), text.to_string().into_bytes(), DIRECT_ANSWER).await.is_ok();
+                        if ok { near.worked(&to) } else { near.failed(&to) }
+                        let _ = own.send(Cmd::Delivered { to, id, ok });
+                    });
+                } else {
+                    continue;
+                }
+                f.trying.insert(to.clone());
+            }
+        }
+    }
+
+    fn delivered(&mut self, to: &str, id: &str, ok: bool) {
+        let Some((purpose, f)) = self.outbox.iter_mut().find(|(_, f)| f.id == id) else { return };
+        f.trying.remove(to);
+        // The relay keeps these for devices that come later.
+        if !ok || !f.got.insert(to.into()) || purpose.starts_with("roster-") || purpose.starts_with("lan-") {
+            return;
+        }
+        let (purpose, all) = (purpose.clone(), f.keys.iter().all(|(d, _)| f.got.contains(d)));
+        if f.got.len() == 1 && (purpose == "clip" || purpose.starts_with("one-")) {
+            (self.emit)(Event::Sent);
+        }
+        if all {
+            self.outbox.remove(&purpose);
+            if purpose == "clip" { self.clip = None }
+            if self.outbox.is_empty() { (self.emit)(Event::Idle) }
         }
     }
 
@@ -488,7 +644,10 @@ impl Client {
     /// Keep a frame until the relay accepts it. `session` sends it.
     fn queue(&mut self, purpose: String, id: String, mut frame: Value) {
         frame["id"] = id.clone().into();
-        self.outbox.insert(purpose, (id, frame.to_string()));
+        let keys = if frame["t"] == "msg" && purpose != "join" { frame["keys"].as_object().cloned().unwrap_or_default() } else { Default::default() };
+        self.outbox.insert(purpose, Frame { id, text: frame.to_string(), since: now_ms(), body: frame["body"].clone(),
+            keys: keys.into_iter().collect(), got: HashSet::new(), trying: HashSet::new() });
+        self.go_direct();
     }
 
     fn queue_message(&mut self, slot: String, ttl: u64, p: &Plain, to: Option<&[String]>) {
@@ -559,7 +718,7 @@ impl Client {
             let _ = own.send(match (answer, id) {
                 (Some(text), Some(id)) => {
                     near.worked(&on);
-                    Cmd::Message { from: on, id, text }
+                    Cmd::Message { from: on, id, text, cut_off: false }
                 }
                 _ => {
                     near.failed(&on);
@@ -961,7 +1120,7 @@ impl Client {
                 done = true;
             } else if *saved {
                 http.drop_file(&file).await;
-                if let Some(relay) = relay { relay.drop_file(&file).await }
+                if let Some(relay) = relay { let _ = timeout(CONFIRM, relay.drop_file(&file)).await; }
             }
             let _ = own.send(Cmd::Downloaded { message: id, done });
         });
@@ -992,19 +1151,23 @@ impl Client {
             Cmd::Finish => self.finish = true,
             Cmd::ReceiveIn(dir) => self.dir = dir,
             Cmd::Check => self.check_routes(),
-            // Only answers come this way. They fit a question that is open, so an old one does nothing.
-            Cmd::Message { from, id, text } => {
+            Cmd::Message { from, id, text, cut_off } => {
                 let v: Value = serde_json::from_str(&text).unwrap_or_default();
                 let s = |k: &str| v[k].as_str().unwrap_or_default();
-                match crypto::open_message(&self.cfg, &id, &from, s("body"), s("key")) {
-                    Ok(p @ Plain::Answer { .. }) => {
-                        self.near_answer = true;
-                        self.on_message(&id, &from, p);
-                        self.near_answer = false;
-                    }
-                    Ok(_) => {}
-                    Err(e) => eprintln!("ignored a message: {e:#}"),
+                if cut_off {
+                    self.cut_off.insert(from.clone(), now_ms());
                 }
+                self.near_answer = true;
+                self.take(&id, &from, s("body"), s("key"));
+                self.near_answer = false;
+            }
+            Cmd::Delivered { to, id, ok } => {
+                self.delivered(&to, &id, ok);
+                self.go_direct();
+            }
+            Cmd::Linked => {
+                self.go_direct();
+                self.tell_local();
             }
             Cmd::Question { from, id, text, reply } => {
                 let v: Value = serde_json::from_str(&text).unwrap_or_default();
@@ -1023,7 +1186,10 @@ impl Client {
                 self.queue_live(format!("route-{device}"), &device, &Plain::Route { lan: ok, phone: true, control: true, state });
             }
             Cmd::Near { device, ok, then: Then::Show } => self.set_route(&device, if ok { Route::Lan } else { Route::Relay }),
-            Cmd::Near { .. } => {}
+            Cmd::Near { .. } => {
+                self.go_direct();
+                self.tell_local();
+            }
             Cmd::AskAgain { on, p } => {
                 if let Plain::Ask { req, .. } = &p && self.asking.contains_key(req) {
                     self.queue_live(format!("ask-{req}"), &on, &p);
@@ -1069,6 +1235,7 @@ impl Client {
                     self.lan = Lan::start(&self.cfg, Some(self.own.clone()))
                         .map_err(|e| eprintln!("cannot use the local network: {e:#}")).ok();
                 }
+                if let Some(l) = &self.lan { l.set_online(self.online) }
                 self.publish_addresses();
             }
             Cmd::Offer { file: f, to, dir } => {
@@ -1226,7 +1393,8 @@ impl Client {
         }
     }
 
-    async fn session(&mut self, cmds: &mut UnboundedReceiver<Cmd>, failures: &mut u32) -> Result<()> {
+    /// Connects to the relay, and goes on with everything else meanwhile. `None` if there is nothing left to do.
+    async fn connect(&mut self, cmds: &mut UnboundedReceiver<Cmd>) -> Result<Option<Socket>> {
         let c = &self.cfg;
         let url = format!("{}/v1/rooms/{}/ws?device={}",
             c.relay.replacen("http", "ws", 1), c.room, c.device);
@@ -1239,9 +1407,22 @@ impl Client {
         if let Some(i) = &c.invite {
             h.insert("X-Invite", hex::encode(crypto::kdf(i, "titip/v2/invite-token").0).parse()?);
         }
-        let (ws, _) = timeout(IO_TIMEOUT, connect_async(req)).await.context("connect timed out")??;
+        let mut ws = std::pin::pin!(timeout(IO_TIMEOUT, connect_async(req)));
+        loop {
+            tokio::select! {
+                r = &mut ws => return Ok(Some(r.context("connect timed out")??.0)),
+                c = cmds.recv() => match c {
+                    Some(c) => self.command(c),
+                    None => return Ok(None),
+                },
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            self.offline_work();
+        }
+    }
+
+    async fn session(&mut self, ws: Socket, cmds: &mut UnboundedReceiver<Cmd>) -> Result<()> {
         let (mut tx, mut rx) = ws.split();
-        *failures = 0;
         if self.cfg.create.take().is_some() {
             self.save();
         }
@@ -1264,14 +1445,14 @@ impl Client {
         let (mut last_tick, mut last_rx, mut last_ping) = (now_ms(), now_ms(), now_ms());
         loop {
             let due: Vec<_> =
-                self.outbox.iter().filter(|(p, (id, _))| !sent.contains(id) && (current || *p != "clip"))
-                    .map(|(_, f)| f.clone()).collect();
+                self.outbox.iter().filter(|(p, f)| !sent.contains(&f.id) && (current || *p != "clip"))
+                    .map(|(_, f)| (f.id.clone(), f.text.clone())).collect();
             for (id, frame) in due {
                 timeout(IO_TIMEOUT, tx.send(Message::text(frame))).await??;
                 sent.push_back(id);
                 if sent.len() > 256 { sent.pop_front(); }
             }
-            if self.finish && self.outbox.is_empty() && self.active == 0 {
+            if self.is_finished() {
                 let _ = timeout(IO_TIMEOUT, tx.close()).await;
                 return Ok(());
             }
@@ -1309,6 +1490,8 @@ impl Client {
                     self.check_answers();
                     self.tell_progress();
                     self.publish_addresses();
+                    self.sweep_links();
+                    self.go_direct();
                 }
             }
         }
@@ -1447,7 +1630,7 @@ impl Client {
             let report = transfer(emit, shown);
             let r = http.download(&dir, &name, &file, &key, size, |n| report(Ok((n, direct)))).await;
             if let Some(relay) = relay.filter(|_| r.is_ok()) {
-                relay.drop_file(&file).await;
+                let _ = timeout(CONFIRM, relay.drop_file(&file)).await;
             }
             *saved = r.is_ok();
             let done = r.as_ref().map_or_else(|e| e.is::<Gone>(), |_| true);
@@ -1475,9 +1658,9 @@ impl Client {
         match s("t") {
             t @ ("ack" | "err") => {
                 let Some(purpose) =
-                    self.outbox.iter().find(|(_, (i, _))| i == id).map(|(p, _)| p.clone())
+                    self.outbox.iter().find(|(_, f)| f.id == id).map(|(p, _)| p.clone())
                 else { return };
-                self.outbox.remove(&purpose);
+                let told = self.outbox.remove(&purpose).is_some_and(|f| !f.got.is_empty());
                 // Refused changes are not tried again either.
                 if let Some(d) = purpose.strip_prefix("approve-").or(purpose.strip_prefix("remove-")) {
                     self.cfg.untold.retain(|x| x != d);
@@ -1490,36 +1673,42 @@ impl Client {
                     eprintln!("relay refused {purpose}: {}", s("code"));
                 } else if purpose == "clip" {
                     self.clip = None;
-                    (self.emit)(Event::Sent);
-                } else if purpose.starts_with("one-") {
+                    if !told { (self.emit)(Event::Sent) }
+                } else if purpose.starts_with("one-") && !told {
                     (self.emit)(Event::Sent);
                 }
                 if self.outbox.is_empty() {
                     (self.emit)(Event::Idle);
                 }
             }
-            "msg" if !self.seen.iter().any(|x| x == id) => {
-                let r = if s("key") == "join" {
-                    self.on_join(id, s("from"), s("body"))
-                } else {
-                    match crypto::open_message(&self.cfg, id, s("from"), s("body"), s("key")) {
-                        // These are never stored and come often, so they are not worth remembering.
-                        Ok(p @ (Plain::Ask { .. } | Plain::Answer { .. } | Plain::Progress { .. }
-                            | Plain::Check {} | Plain::Route { .. })) => {
-                            return self.on_message(id, s("from"), p);
-                        }
-                        r => r.map(|p| self.on_message(id, s("from"), p)),
-                    }
-                };
-                match r {
-                    Ok(()) => {
-                        self.seen.push_back(id.to_owned());
-                        if self.seen.len() > SEEN { self.seen.pop_front(); }
-                    }
-                    Err(e) => eprintln!("ignored a message: {e:#}"),
-                }
-            }
+            "msg" => self.take(id, s("from"), s("body"), s("key")),
             _ => {}
+        }
+    }
+
+    /// A sealed message, through the relay or directly.
+    fn take(&mut self, id: &str, from: &str, body: &str, key: &str) {
+        if self.seen.iter().any(|x| x == id) || (self.near_answer && key == "join") {
+            return;
+        }
+        let r = if key == "join" {
+            self.on_join(id, from, body)
+        } else {
+            match crypto::open_message(&self.cfg, id, from, body, key) {
+                // These are never stored and come often, so they are not worth remembering.
+                Ok(p @ (Plain::Ask { .. } | Plain::Answer { .. } | Plain::Progress { .. }
+                    | Plain::Check {} | Plain::Route { .. })) => {
+                    return self.on_message(id, from, p);
+                }
+                r => r.map(|p| self.on_message(id, from, p)),
+            }
+        };
+        match r {
+            Ok(()) => {
+                self.seen.push_back(id.to_owned());
+                if self.seen.len() > SEEN { self.seen.pop_front(); }
+            }
+            Err(e) => eprintln!("ignored a message: {e:#}"),
         }
     }
 

@@ -282,6 +282,7 @@ fn main() -> Result<()> {
                         eprintln!("{}: {:?}", t.name, t.state);
                     }
                     Event::Connected => eprintln!("connected"),
+                    Event::Local(on) => eprintln!("local network only: {on}"),
                     _ => {}
                 }
                 None

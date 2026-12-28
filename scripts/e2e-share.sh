@@ -50,5 +50,18 @@ says "the shared folder itself cannot be deleted" 'c "\"op\":\"delete\",\"paths\
 kill $pid; wait $pid 2>/dev/null; pid=; TITIP_CLOCK=-300000 serve
 says "a clock that is five minutes behind does not matter" 'c "\"op\":\"folder\",\"to\":\"Shared\",\"name\":\"late\""' '"name":"late"'
 kill $pid; wait $pid 2>/dev/null; pid=; as mac unshare $s; serve; says "sharing can end" 'as lap ls $mac Shared' "shares no folders"
+# The window of one computer controls the other one. It presses "louder" at the end if the timer did what it should.
+kill $pid; wait $pid 2>/dev/null; pid=; export TITIP_KEYS=$tmp/keys; : >$TITIP_KEYS
+js='const nap=(n)=>new Promise((r)=>setTimeout(r,n)),click=(k)=>$(`[data-key=${k}]`).click(),type=(key)=>dispatchEvent(new KeyboardEvent("keydown",{key,cancelable:true}));
+(async()=>{while(!s?.others?.[0]?.computer){if(s?.status?.kind==="on")send("check");await nap(500)} [...document.querySelectorAll("#list button")].find((x)=>x.textContent==="Control").click();
+while(!c.app&&!c.error)await nap(100); if(c.error){send("rename",{name:"refused "+c.error.includes("may not control")});return}
+click("next");click("start");await nap(1500);type("ArrowLeft");click("end");await nap(300);const t=$("#talk").textContent;await nap(1500);const same=t===$("#talk").textContent&&t!=="0:00";
+click("resume");await nap(1500);if(same&&t!==$("#talk").textContent&&!$("#control").hidden&&$("#controlSub").textContent.includes("Test is in front"))click("louder")})()'
+window() { TITIP_HOME=$tmp/lap TITIP_PASTEBOARD=id.titip.e2e.$$ TITIP_TEST_JS=$js $bin 2>>$tmp/window.log & w=$!; }
+serve; window; for i in {1..60}; do as mac devices | grep -q "refused true" && break; sleep .25; done
+ok "the window says that it may not control yet" 'as mac devices | grep -q "refused true"'; ok "and nothing is pressed" '[[ ! -s $TITIP_KEYS ]]'
+kill $w $pid; wait $w $pid 2>/dev/null; pid=; as mac allow $lap control on; serve; window
+for i in {1..80}; do grep -q louder $TITIP_KEYS && break; sleep .25; done; kill $w; wait $w 2>/dev/null
+ok "then slides are controlled, and the timer follows the talk" '[[ "$(tr "\n" " " <$TITIP_KEYS)" == "next start previous end resume louder " ]]' || cat $TITIP_KEYS
 ok "nothing is left behind" '[[ -z $(ls -A $tmp/mac/outgoing 2>/dev/null) && -z $(ls -A $tmp/got | grep "^\.") ]]'
 exit $fail

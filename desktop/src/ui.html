@@ -57,6 +57,11 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
 .head > .back { margin-right:-4px; }
 .scroll { flex:1; min-height:0; overflow:auto; padding:2px 28px 28px; }
 
+/* The remote control of another computer */
+.keys { display:flex; gap:8px; margin-bottom:8px; } .keys button { flex:1; height:42px; display:grid; place-items:center; } .keys i { width:12px; }
+.keys .big { height:clamp(90px,26vh,190px); border-radius:14px; } .keys .big.main { flex:2; } .keys .big svg { width:34px; height:34px; } #control .dim { font-size:12px; } #controlBad { margin:0 0 14px; } #controlBad[hidden] + h2 { margin-top:2px; }
+#talk { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; margin-right:4px; }
+
 /* Cards of rows */
 .card { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; } #invite { margin-bottom:16px; }
 .row { display:flex; align-items:center; gap:12px; padding:10px 14px; min-height:58px; } .row + .row { border-top:1px solid var(--line); }
@@ -144,6 +149,13 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
   <symbol id="right" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
   <symbol id="up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
   <symbol id="down" viewBox="0 0 24 24"><path d="M12 5v14m-6-6 6 6 6-6"/></symbol>
+  <symbol id="remote" viewBox="0 0 24 24"><rect x="7.5" y="3" width="9" height="18" rx="2.5"/><circle cx="12" cy="8.5" r="1.8"/><path d="M12 13.5h.01M12 17h.01" stroke-width="2.4"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="M4 6.5v11l8-5.5zM16 6.5v11M20 6.5v11"/></symbol>
+  <symbol id="next-track" viewBox="0 0 24 24"><path d="M6 6.5v11l9-5.5zM18 6.5v11"/></symbol>
+  <symbol id="previous-track" viewBox="0 0 24 24"><path d="M18 6.5v11L9 12zM6 6.5v11"/></symbol>
+  <symbol id="quieter" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM16 12h5"/></symbol>
+  <symbol id="louder" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM16 12h5M18.5 9.5v5"/></symbol>
+  <symbol id="mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM16 9.8l4.5 4.5M20.5 9.8 16 14.3"/></symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="code" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2m4-2v6h-6"/></symbol>
 </svg>
@@ -198,6 +210,19 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
         </div>
       </div>
       <div class="page" id="device" hidden></div>
+      <div class="page" id="control" hidden>
+        <div class="head"><button class="icon back" id="controlBack" title="All devices" aria-label="Back to all devices"><svg class="i"><use href="#left"/></svg></button>
+          <div><h1 id="controlName"></h1><p id="controlSub"></p></div>
+          <span class="tools"><span id="talk" role="timer"></span><button id="talkGo"></button><button id="talkReset">Reset</button></span></div>
+        <div class="scroll"><div class="notice bad" id="controlBad" role="alert" hidden></div>
+          <h2>Slides</h2>
+          <div class="keys"><button data-key="previous" class="big" title="Previous slide (←)" aria-label="Previous slide"><svg class="i"><use href="#left"/></svg></button><button data-key="next" class="big main" title="Next slide (→)" aria-label="Next slide"><svg class="i"><use href="#right"/></svg></button></div>
+          <div class="keys"><button data-key="start" title="From the first slide (F5)">Start</button><button data-key="resume" title="From the current slide (Shift+F5)">Resume</button><button data-key="black" title="Black screen (B)">Black</button><button data-key="end" title="Ends the talk (Esc)">End</button></div>
+          <p class="dim">The presentation has to be open and in front on that computer. On this keyboard, the arrow keys, F5, B and Esc work here, too.</p>
+          <h2>Music and volume</h2>
+          <div class="keys"><button data-key="previous-track" title="Previous track" aria-label="Previous track"><svg class="i"><use href="#previous-track"/></svg></button><button data-key="play" title="Play or pause" aria-label="Play or pause"><svg class="i"><use href="#play"/></svg></button><button data-key="next-track" title="Next track" aria-label="Next track"><svg class="i"><use href="#next-track"/></svg></button><i></i>
+            <button data-key="mute" title="Mute" aria-label="Mute"><svg class="i"><use href="#mute"/></svg></button><button data-key="quieter" title="Volume down" aria-label="Volume down"><svg class="i"><use href="#quieter"/></svg></button><button data-key="louder" title="Volume up" aria-label="Volume up"><svg class="i"><use href="#louder"/></svg></button></div>
+        </div></div>
     </section>
     <section id="clips-tab" hidden>
       <div class="head"><div><h1>Clipboard</h1><p>What you copied last, here and on your other devices. Kept only on this computer.</p></div><span class="tools" id="clear"></span></div>
@@ -312,7 +337,8 @@ function devicePage(d) {
       !d.browse ? null : option("Read-only", d.readonly ? "It can look and download, but not change anything" : "Off, so it can also add, change and delete files, without asking", toggle("readonly", "Read-only")),
       option("Control slides and music", !d.control ? "It cannot change slides, music or volume" : s.canPress ? "It can change slides, music and volume" : "macOS has to allow this first. Turn on Titip under Accessibility.",
         el("span", { className: "end" }, d.control && !s.canPress ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, toggle("control", "Control slides and music"))),
-      option("Touchpad and keyboard", !d.pointer ? "It cannot use the mouse or type" : s.canPress ? "It can use the mouse and type, so it can do anything you can do here" : "macOS has to allow this first. Turn on Titip under Accessibility.",
+      // Only phones have a touchpad for others.
+      d.computer && !d.pointer ? null : option("Touchpad and keyboard", !d.pointer ? "It cannot use the mouse or type" : s.canPress ? "It can use the mouse and type, so it can do anything you can do here" : "macOS has to allow this first. Turn on Titip under Accessibility.",
         el("span", { className: "end" }, d.pointer && !s.canPress ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, toggle("pointer", "Touchpad and keyboard")))),
     ...(s.me?.guest ? [] : card("Device",
       option("Whose device is it?", INFO[d.guest ? "guest" : "mine"], whose(d.guest ? "guest" : "mine", (guest) => send("role", { id: d.id, guest }))),
@@ -326,6 +352,7 @@ function devicePage(d) {
 const actions = (d, all) => el("span", { className: "tools" },
   all ? el("button", { textContent: "Send Clipboard", title: "Sends what is on the clipboard now, only to this device", onclick: () => send("sendClipboard", { to: d.id }) }) : null,
   !d.files ? null : el("button", { textContent: "Send File…", onclick: () => send("pickFiles", { to: d.id }) }),
+  !d.computer ? null : el("button", { textContent: "Control", title: "Slides, music and volume on that computer", onclick: () => openControl(d.id) }),
   d.phone === false ? null : el("button", { textContent: "Browse", className: all ? "main" : "", onclick: () => { tab = "browse"; draw(); go(d.id, ""); } }));
 const scrolled = (e) => e.target.parentElement.classList.toggle("scrolled", e.target.scrollTop > 2);
 /** How a device is connected, how full its battery is, and whether it belongs to somebody else. */
@@ -372,6 +399,44 @@ function menuBelow(e, items) {
   m.style.left = Math.max(6, Math.min(at.left, innerWidth - m.offsetWidth - 6)) + "px";
   m.style.top = (at.bottom + 5 + m.offsetHeight > innerHeight ? at.top - 5 - m.offsetHeight : at.bottom + 5) + "px";
   m.querySelector("button:not(:disabled)")?.focus();
+}
+
+// ---- Slides, music and volume of another computer
+const c = { on: null, app: "", error: "", n: 0, heard: 0, timer: 0 }, talk = { on: "", began: null, ended: null };
+function openControl(id) {
+  Object.assign(c, { on: id, app: "", error: "" });
+  if (talk.on !== id) Object.assign(talk, { on: id, began: null, ended: null });
+  tab = "devices"; asking = null; draw(); press("hello");
+}
+function closeControl() { c.on = null; clearTimeout(c.timer); }
+/** Presses a key there. `hello` only asks which app is in front. */
+async function press(key) {
+  const on = c.on, n = ++c.n, now = Date.now(), stops = key === "end" && talk.began && !talk.ended;
+  if (key === "start" || (key === "resume" && !talk.began)) talk.began = now, talk.ended = null;
+  else if (key === "resume") goOn(); else if (stops) talk.ended = now;
+  clearTimeout(c.timer); c.timer = setTimeout(lookAgain, 5000); drawTalk();
+  const a = await ask("control", { key }, on);
+  // The talk goes on if that computer did not press the key.
+  if (stops && a.error && talk.on === on && talk.ended === now) talk.ended = null;
+  if (c.on !== on || n < c.heard) return;
+  c.heard = n; c.error = a.error ?? ""; c.app = a.app ?? ""; draw();
+}
+/** Another app can come to the front, and the permission can be given meanwhile. */
+function lookAgain() {
+  if (!c.on) return;
+  if (tab === "devices" && !document.hidden) press("hello"); else c.timer = setTimeout(lookAgain, 5000);
+}
+/** The time in between was not part of the talk. */
+function goOn() { if (talk.ended) talk.began += Date.now() - talk.ended, talk.ended = null; }
+function drawTalk() {
+  const t = talk.began ? Math.max(0, Math.floor(((talk.ended ?? Date.now()) - talk.began) / 1000)) : 0, two = (n) => String(n).padStart(2, "0");
+  $("#talk").textContent = t < 3600 ? `${Math.floor(t / 60)}:${two(t % 60)}` : `${Math.floor(t / 3600)}:${two(Math.floor(t / 60) % 60)}:${two(t % 60)}`;
+  $("#talkGo").textContent = !talk.began ? "Start Timer" : talk.ended ? "Continue" : "Pause"; $("#talkReset").hidden = !talk.began;
+}
+setInterval(() => { if (c.on && talk.began && !talk.ended) drawTalk(); }, 250);
+function drawControl(d) {
+  $("#controlName").textContent = d.name; const how = about(d) ?? el("div"); if (c.app) how.append(how.childNodes.length ? ", " : "", `${c.app} is in front`); $("#controlSub").replaceChildren(how);
+  $("#controlBad").hidden = !c.error; $("#controlBad").textContent = c.error; drawTalk();
 }
 
 // ---- The history of the clipboard
@@ -473,7 +538,10 @@ function draw() {
   $("#add").hidden = !!s.invite || !!s.me?.guest; $("#invite").hidden = !s.invite;
   $("#as").value = s.invite?.guest ? "guest" : "mine"; $("#asInfo").textContent = INFO[$("#as").value];
   if (s.invite) { $("#invite .code").innerHTML = s.invite.svg; tick(); } else $("#invite .code").textContent = "";
-  const shown = s.others.find((d) => d.id === opened); $("#overview").hidden = !!shown; $("#device").hidden = !shown;
+  const shown = s.others.find((d) => d.id === opened); const controlled = s.others.find((d) => d.id === c.on);
+  if (c.on && !controlled) closeControl();
+  $("#control").hidden = !c.on; $("#overview").hidden = !!shown || !!c.on; $("#device").hidden = !shown || !!c.on;
+  if (controlled) drawControl(controlled);
   if (shown) devicePage(shown); else { opened = null; $("#device").replaceChildren(); }
   $("#list").replaceChildren(
     ...(s.me ? [row("laptop", s.me.name, text(s.me.guest ? "This computer, a guest in this group" : "This computer"))] : []),
@@ -777,6 +845,12 @@ function step2(d) { for (let i = looking + d; b.entries[i]; i += d) if (["image"
 
 // ---- Keyboard
 addEventListener("keydown", (e) => {
+  if (!c.on || tab !== "devices" || !s.ready || e.metaKey || e.ctrlKey || e.altKey || !$("#ctx").hidden) return;
+  if (e.target.tagName === "BUTTON" && (e.key === "Enter" || e.key === " ")) return;
+  const key = { ArrowRight: "next", ArrowDown: "next", PageDown: "next", " ": "next", ArrowLeft: "previous", ArrowUp: "previous", PageUp: "previous", F5: e.shiftKey ? "resume" : "start", b: "black", B: "black", Escape: "end" }[e.key];
+  if (key) { e.preventDefault(); if (!e.repeat) press(key); }
+});
+addEventListener("keydown", (e) => {
   if (tab !== "browse" || !s.ready || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
   const cmd = e.metaKey || e.ctrlKey, k = e.key;
   if (looking >= 0) { if (k === "Escape" || k === " ") unlook(); else if (k === "ArrowLeft") step2(-1); else if (k === "ArrowRight") step2(1); else return; return e.preventDefault(); }
@@ -813,7 +887,11 @@ function tick() {
   $("#left-time").textContent = `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
 }
 setInterval(() => s.invite && tick(), 1000);
-for (const b of all("[data-tab]")) b.onclick = () => { tab = b.dataset.tab; asking = opened = null; draw(); };
+for (const b of all("[data-tab]")) b.onclick = () => { if (b.dataset.tab === "devices") closeControl(); tab = b.dataset.tab; asking = opened = null; draw(); };
+for (const x of all("[data-key]")) x.onclick = () => press(x.dataset.key);
+$("#controlBack").onclick = () => { closeControl(); draw(); };
+$("#talkGo").onclick = () => { if (!talk.began) talk.began = Date.now(); else if (talk.ended) goOn(); else talk.ended = Date.now(); drawTalk(); };
+$("#talkReset").onclick = () => { talk.began = talk.ended = null; drawTalk(); };
 for (const b of all("[data-step]")) b.onclick = () => { step = b.dataset.step; s.notice = ""; draw(); $(`#${step} :is(textarea,input)`)?.focus(); };
 $("#as").onchange = () => send("inviteAs", { guest: $("#as").value === "guest" });
 for (const b of all("[data-do]")) b.onclick = () => send(b.dataset.do);

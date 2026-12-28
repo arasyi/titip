@@ -15,7 +15,7 @@ const PAGE: &str = "https://arasyi.github.io/titip/";
 /// Its other half never leaves the computer that makes releases.
 const KEY: &str = include_str!("../../update-key.pub");
 const MAX_SIZE: u64 = 200_000_000;
-const PLATFORM: &str = if cfg!(windows) { "windows" } else { "mac" };
+const PLATFORM: &str = if cfg!(windows) { "windows" } else if cfg!(target_os = "linux") { "linux" } else { "mac" };
 
 #[derive(Deserialize)]
 struct Signed { data: String, sig: String }
@@ -87,6 +87,12 @@ pub async fn install(u: &Update) -> Result<()> {
     put(&data)
 }
 
+#[cfg(target_os = "linux")]
+fn put(data: &[u8]) -> Result<()> { crate::linux::setup::update(data) }
+
+#[cfg(target_os = "linux")]
+pub fn restart_after_exit() -> Result<()> { crate::linux::setup::restart() }
+
 #[cfg(windows)]
 fn put(data: &[u8]) -> Result<()> {
     let exe = std::env::current_exe()?;
@@ -150,7 +156,7 @@ mod tests {
     fn only_a_newer_and_signed_version_is_taken() {
         let k = SigningKey::from_slice(&[7; 32]).unwrap();
         let public = STANDARD.encode(k.verifying_key().to_public_key_der().unwrap().as_bytes());
-        let data = r#"{"version":"0.10.0","notes":"n","files":{"mac":{"path":"a.zip","size":1,"sha256":"00"},"windows":{"path":"a.zip","size":1,"sha256":"00"}}}"#;
+        let data = r#"{"version":"0.10.0","notes":"n","files":{"mac":{"path":"a.zip","size":1,"sha256":"00"},"windows":{"path":"a.zip","size":1,"sha256":"00"},"linux":{"path":"a.zip","size":1,"sha256":"00"}}}"#;
         let sig: Signature = k.sign(data.as_bytes());
         let text = |data: &str| serde_json::json!({ "data": data, "sig": STANDARD.encode(sig.to_der()) }).to_string();
         assert_eq!(read(&text(data), &public, "0.9.1").unwrap().unwrap().version, "0.10.0");

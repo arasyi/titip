@@ -185,17 +185,17 @@ impl History {
 }
 
 /// The picture in the form that goes on the clipboard.
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 pub fn png(p: &Image) -> Result<Vec<u8>> {
     let data = fs::read(p.path()?)?;
-    if p.format() == "image/png" { Ok(data) } else { crate::win::pictures::to_png(&data) }
+    if p.format() == "image/png" { Ok(data) } else { crate::pictures::to_png(&data) }
 }
 
-/// Keeps copied data as a picture in the folder: `ext` is "png" or "bmp".
-#[cfg(windows)]
+/// Keeps copied data as a picture in the folder: `ext` is "png" or another format.
+#[cfg(not(target_os = "macos"))]
 pub fn keep(data: &[u8], ext: &str) -> Result<Image> {
     let to = dir()?.join(format!("{}.png", config::random_hex::<16>()));
-    if ext == "png" { fs::write(&to, data)? } else { fs::write(&to, crate::win::pictures::to_png(data)?)? }
+    if ext == "png" { fs::write(&to, data)? } else { fs::write(&to, crate::pictures::to_png(data)?)? }
     Image::read(&to).inspect_err(|_| drop(fs::remove_file(&to)))
 }
 

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Titip
+GenericName=Clipboard and file sharing
+Comment=Clipboard and files between your devices
+Exec=/usr/bin/titip
+Icon=id.titip.Titip
+Terminal=false
+Categories=Utility;Network;
+Keywords=clipboard;copy;paste;share;phone;
+StartupWMClass=id.titip.Titip

@@ -1,0 +1,101 @@
+#!/bin/bash
+# Two devices on one Fedora computer, and the app in a real GNOME session on Wayland, without a screen.
+# Only for a computer that is thrown away, as root. Usage: scripts/e2e-linux.sh <folder for screenshots>
+set -u
+if [[ ${2:-} != inside ]]; then
+  root=$(cd "$(dirname "$0")/.." && pwd); out=${1:?folder}; mkdir -p "$out" /run/dbus /run/user/1000 /tmp/.X11-unix; chmod 1777 /tmp/.X11-unix
+  id u >/dev/null 2>&1 || useradd -m -u 1000 u; chown u "$out" /run/user/1000; chmod 700 /run/user/1000
+  [[ -S /run/dbus/system_bus_socket ]] || dbus-daemon --system --fork
+  # GNOME asks the login service about the user, and there is none here.
+  python3 -m dbusmock --system --template logind >/dev/null 2>&1 & sleep 2
+  gdbus call --system -d org.freedesktop.login1 -o /org/freedesktop/login1 -m org.freedesktop.DBus.Mock.AddSession c1 seat0 1000 u true >/dev/null
+  (cd "$root/relay" && exec npx wrangler dev --port 8796 --var RELAY_KEY:k --persist-to /tmp/relay-state) >"$out/relay.log" 2>&1 & relay=$!
+  for i in {1..90}; do curl -sf http://127.0.0.1:8796/health >/dev/null && break; sleep 1; done
+  chmod o+x "$root" "$root/.." 2>/dev/null
+  export XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_ID=c1 LIBGL_ALWAYS_SOFTWARE=1 LANG=C.UTF-8 NO_AT_BRIDGE=1 HOME=/home/u USER=u
+  cd /home/u && timeout 400 setpriv --reuid u --regid u --init-groups dbus-run-session bash "$root/scripts/e2e-linux.sh" "$out" inside; r=$?
+  pkill -u u; kill $relay; exit $r
+fi
+
+root=$(cd "$(dirname "$0")/.." && pwd); bin=$root/desktop/target/debug/titip; out=$1; fail=0; tmp=$(mktemp -d)
+ok() { echo "ok    $1"; }; no() { echo "FAIL  $1"; fail=1; }
+expect() { local i; for ((i = 0; i < $2 * 4; i++)); do eval "$3" && { ok "$1"; return; }; sleep .25; done; no "$1"; shot "fail-${1// /-}"; }
+gnome-shell --headless --unsafe-mode --virtual-monitor 1280x800 >"$out/gnome.log" 2>&1 & 
+for i in {1..60}; do [[ -S $XDG_RUNTIME_DIR/wayland-0 ]] && ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* >/dev/null 2>&1 && break; sleep .5; done; sleep 4
+export WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 XAUTHORITY; XAUTHORITY=$(ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.*)
+pipewire >/dev/null 2>&1 & wireplumber >/dev/null 2>&1 &
+dbus-update-activation-environment --all 2>/dev/null
+shot() { gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell/Screenshot -m org.gnome.Shell.Screenshot.Screenshot false false "$out/$1.png" >/dev/null 2>>"$out/shot.log"; }
+
+# A keyboard for this session.
+cat >"$tmp/keyb.py" <<'P'
+import sys, time
+from gi.repository import Gio, GLib
+b = Gio.bus_get_sync(Gio.BusType.SESSION); n = 'org.gnome.Mutter.RemoteDesktop'
+c = lambda path, i, m, a=None: b.call_sync(n, path, i, m, a, None, 0, 5000, None)
+s = c('/org/gnome/Mutter/RemoteDesktop', n, 'CreateSession').unpack()[0]; S = n + '.Session'; c(s, S, 'Start')
+for l in sys.stdin:
+    k = [int(x, 16) for x in l.split()]
+    for x in k: c(s, S, 'NotifyKeyboardKeysym', GLib.Variant('(ub)', (x, True)))
+    for x in reversed(k): c(s, S, 'NotifyKeyboardKeysym', GLib.Variant('(ub)', (x, False)))
+    time.sleep(.2)
+P
+mkfifo "$tmp/keyb"; python3 "$tmp/keyb.py" <"$tmp/keyb" & exec 9>"$tmp/keyb"; type_() { echo "$*" >&9; sleep .6; }; sleep 1; type_ ff1b
+# A Wayland window that copies with F7, pastes with F8, copies a picture with F9, and writes down what it gets.
+cat >"$tmp/win.py" <<'P'
+import sys, gi
+gi.require_version('Gtk', '3.0'); gi.require_version('Gdk', '3.0')
+from gi.repository import Gtk, Gdk, GdkPixbuf
+log = open(sys.argv[1], 'a', buffering=1); say = lambda *a: print(*a, file=log)
+w = Gtk.Window(title='Window'); w.set_default_size(500, 300); e = Gtk.TextView(); w.add(e); c = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+def key(_, ev):
+    k = Gdk.keyval_name(ev.keyval)
+    if k == 'F7': c.set_text('copied in a window: é', -1)
+    elif k == 'F8': c.request_text(lambda c, t: say('pasted', t)); c.request_image(lambda c, p: say('picture', p and p.get_width()))
+    elif k == 'F9': p = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 640, 400); p.fill(0x208040ff); c.set_image(p)
+    else: say('key', k, 'shift' if ev.state & Gdk.ModifierType.SHIFT_MASK else '', 'control' if ev.state & Gdk.ModifierType.CONTROL_MASK else '')
+w.connect('key-press-event', key); e.connect('button-press-event', lambda _, ev: say('button', ev.button)); w.connect('scroll-event', lambda *a: say('scroll')); e.connect('scroll-event', lambda *a: say('scroll'))
+e.get_buffer().connect('changed', lambda b: say('text', b.get_text(*b.get_bounds(), True).replace('\n', '|')))
+w.connect('destroy', Gtk.main_quit); w.show_all(); Gtk.main()
+P
+
+A() { TITIP_HOME=$tmp/a "$bin" "$@"; }; B() { TITIP_HOME=$tmp/b "$bin" "$@"; }
+export TITIP_LAN=on; mkdir -p "$tmp"/{a,b,in,shared}
+(cd "$root/desktop" && t=$(ls -t target/debug/deps/titip-* target/debug/build/titip/*/out/titip-* 2>/dev/null | grep -v '\.d$' | while read -r f; do "$f" --list 2>/dev/null | grep -q there_and_back && { echo "$f"; break; }; done); timeout 30 "$t" --ignored --exact linux::clipboard::tests::texts_and_large_pictures_go_there_and_back >"$out/clipboard.txt" 2>&1) && ok "texts and large pictures go over the clipboard" || { no "the clipboard"; tail -5 "$out/clipboard.txt"; }
+echo -n k | A init http://127.0.0.1:8796 >/dev/null || exit 1
+A pair >"$tmp/code" 2>/dev/null & p=$!; until [[ -s $tmp/code ]]; do sleep .2; done
+B join <"$tmp/code" >/dev/null && wait $p && ok paired || no pairing
+a=$(B devices | awk '!/this device/{print $1; exit}'); b=$(A devices | awk '!/this device/{print $1; exit}')
+echo shared >"$tmp/shared/x.txt"; B share "$tmp/shared" >/dev/null; for what in browse control pointer; do B allow "$a" $what on >/dev/null; done
+(export TITIP_HOME=$tmp/a; exec "$bin" listen "$tmp/in") >"$tmp/a.out" 2>"$tmp/a.log" & l=$!; expect "one listens" 20 'grep -q connected "$tmp/a.log"'
+
+# Started by hand, so its window opens although it is set up. Later it stays in the background.
+(export TITIP_HOME=$tmp/b; exec "$bin") 2>"$out/app.log" & app=$!; sleep 6; shot window; kill -0 $app && ok "the app runs" || { no "the app ended"; cat "$out/app.log"; }
+python3 "$tmp/win.py" "$tmp/win.log" & win=$!; sleep 2; : >"$tmp/win.log"
+type_ ffc4; expect "what is copied in a Wayland window goes to the other device" 10 'grep -q "copied in a window: é" "$tmp/a.out"'
+type_ ffc6; expect "also a picture" 15 'grep -q "^image:" "$tmp/a.out"'
+kill $l; wait $l 2>/dev/null
+echo "Grüße from A" | A send 2>/dev/null; sleep 1; type_ ffc5; expect "what the other device sends can be pasted" 5 'grep -q "pasted Grüße from A" "$tmp/win.log"'
+A send-image "$root/packaging/titip.png" 2>/dev/null; sleep 2; type_ ffc5; expect "also a picture that was sent" 5 'grep -q "picture 256" "$tmp/win.log"'
+A ls "$b" shared 2>/dev/null | grep -q x.txt && ok "a shared folder is listed" || no "list"
+head -c 3000000 /dev/urandom >"$tmp/one.bin"; A send-file "$tmp/one.bin" "$b" 2>/dev/null; expect "a file arrives" 10 'cmp -s "$tmp/one.bin" "$(ls ~/Downloads/one.bin ~/one.bin 2>/dev/null | head -1)"'
+
+# Pressing keys. GNOME asks first.
+: >"$tmp/win.log"; press() { A ask "$b" "{\"what\":\"control\",\"key\":\"$1\"}" 2>&1; }
+press start | tee "$tmp/first" | grep -q "asks whether" && ok "GNOME asks first" || no "first press: $(cat "$tmp/first")"
+sleep 2; shot asks; type_ ff0d; sleep 1; shot asks2
+for t in 1 2 3 4 5 6; do [[ -s $tmp/b/control-token ]] && break; type_ ff09; type_ ff0d; sleep 1; done; shot asks3
+expect "which can be allowed" 5 '[[ -s $tmp/b/control-token ]]'
+press start; expect "then F5 starts a talk" 5 'grep -q "key F5" "$tmp/win.log"'
+press resume >/dev/null; expect "Shift and F5 go on with it" 5 'grep -q "key F5 shift" "$tmp/win.log"'
+A ask "$b" '{"what":"control","key":"pointer","acts":[["type","Hi é 👋\nok"],["press","a",["control"]]]}' 2>/dev/null
+expect "text is typed" 5 'grep -q "text Hi é 👋|ok" "$tmp/win.log"'; expect "a shortcut" 5 'grep -q "key a  control" "$tmp/win.log"'
+A ask "$b" '{"what":"control","key":"pointer","acts":[["move",-3000,-3000],["move",640,400],["click","left",1],["scroll",0,-200]]}' 2>/dev/null
+expect "a click and scrolling" 5 'grep -q "button 1" "$tmp/win.log" && grep -q scroll "$tmp/win.log"'
+tail -40 "$tmp/win.log" | sed 's/^/      /'; cat "$out/app.log"
+
+kill $win; sleep 1; TITIP_HOME=$tmp/b timeout 5 "$bin"; [[ $? == 0 ]] && ok "starting it again shows the one that runs" || no "a second copy"; sleep 2; shot again
+printf quit >"$tmp/b/signal"; expect "it ends when it is asked to" 5 '! kill -0 $app 2>/dev/null'
+(export TITIP_HOME=$tmp/b; exec "$bin" run) 2>>"$out/app.log" & app=$!; sleep 4; press start >/dev/null; sleep 1; shot background
+printf quit >"$tmp/b/signal"; sleep 1; HOME=$tmp B autostart on; grep -q "titip\" run" "$tmp/.config/autostart/id.titip.Titip.desktop" && ok "it can start at login" || no "autostart"
+exec 9>&-; exit $fail

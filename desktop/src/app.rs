@@ -64,9 +64,10 @@ enum Read {
 enum Stale { Nothing, Transfers, Everything }
 
 enum Ui {
-    #[cfg(windows)]
+    Quit,
+    #[cfg(not(target_os = "macos"))]
     Picked(Pick, Result<Vec<PathBuf>, String>),
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     Read(Content, Read),
     /// The number tells events of an earlier connection apart.
     Net(u32, Event),
@@ -144,6 +145,7 @@ enum Do {
     PickDir,
     Rename { name: String },
     Leave,
+    Quit,
 }
 
 #[derive(Deserialize)]
@@ -217,7 +219,7 @@ struct App {
     in_tray: RefCell<String>,
     /// A dialog is open.
     picking: bool,
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     reading: bool,
 }
 
@@ -233,16 +235,36 @@ pub fn run() -> Result<()> {
             if i > 0 { std::thread::sleep(Duration::from_millis(200)) }
             config::lock().ok()
         }) else {
-            crate::win::setup::signal("open"); // it is running already, so show that one
+            config::signal("open"); // it is running already, so show that one
             return Ok(());
         };
-        crate::win::setup::signalled(); // meant for an earlier one
+        config::signalled(); // meant for an earlier one
         if start == "installed" && let Err(e) = autostart::set(true) { eprintln!("does not start with Windows: {e:#}") }
         lock
     };
     #[cfg(target_os = "macos")]
     let lock = config::lock()?;
-    #[cfg_attr(windows, allow(unused_mut))]
+    #[cfg(target_os = "linux")]
+    let (lock, by_hand) = {
+        let start = std::env::args().nth(1).unwrap_or_default();
+        // The one that is being replaced needs a moment to end.
+        let tries = if start == "restarted" { 50 } else { 1 };
+        let Some(lock) = (0..tries).find_map(|i| {
+            if i > 0 { std::thread::sleep(Duration::from_millis(200)) }
+            config::lock().ok()
+        }) else {
+            config::signal("open"); // it is running already, so show that one
+            return Ok(());
+        };
+        config::signalled(); // meant for an earlier one
+        gtk::glib::set_prgname(Some(crate::linux::setup::ID)); // Wayland takes the icon of the window from there
+        if !config::dir()?.join("settings.json").exists() && !cfg!(debug_assertions) && let Err(e) = autostart::set(true).and_then(|()| Settings::load().save()) {
+            eprintln!("does not start at login: {e:#}")
+        }
+        // GNOME has no place for the icon, so somebody who starts Titip has to see the window.
+        (lock, start.is_empty())
+    };
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut events = EventLoopBuilder::<Ui>::with_user_event().build();
     #[cfg(target_os = "macos")]
     events.set_activation_policy(ActivationPolicy::Accessory);
@@ -299,7 +321,7 @@ pub fn run() -> Result<()> {
         stale: Cell::new(Stale::Nothing),
         in_tray: RefCell::default(),
         picking: false,
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         reading: false,
     };
     // In the background, because macOS may first ask whether Titip can use this folder.
@@ -324,6 +346,8 @@ pub fn run() -> Result<()> {
                 app.tray = tray().map_err(|e| eprintln!("no menu bar icon: {e}")).ok();
                 app.show_recent();
                 app.show_status();
+                #[cfg(target_os = "linux")]
+                if by_hand { app.open(target) }
                 if !has_config || (cfg!(debug_assertions) && std::env::var_os("TITIP_TEST_JS").is_some()) {
                     app.open(target);
                 }
@@ -350,13 +374,14 @@ pub fn run() -> Result<()> {
                 }
                 id => if let Some(id) = id.strip_prefix("clip-") { app.copy_clip(&id.to_owned()) }
             },
+            TaoEvent::UserEvent(Ui::Quit) => *flow = ControlFlow::Exit,
             TaoEvent::UserEvent(Ui::Page(d)) => app.on_page(d),
             TaoEvent::UserEvent(Ui::Checked(r, asked)) => app.on_checked(r, asked),
             TaoEvent::UserEvent(Ui::Copied { got, copy, to }) => app.on_copied(got, copy, to),
             TaoEvent::UserEvent(Ui::Arrived { id, ts, from, got }) => app.on_arrived(id, ts, from, got),
-            #[cfg(windows)]
+            #[cfg(not(target_os = "macos"))]
             TaoEvent::UserEvent(Ui::Picked(what, got)) => app.on_picked(what, got),
-            #[cfg(windows)]
+            #[cfg(not(target_os = "macos"))]
             TaoEvent::UserEvent(Ui::Read(got, why)) => {
                 app.reading = false;
                 app.on_read(got, why);
@@ -388,8 +413,8 @@ pub fn run() -> Result<()> {
         if Instant::now() >= next_poll {
             next_poll = Instant::now() + POLL;
             app.poll();
-            #[cfg(windows)]
-            match crate::win::setup::signalled().as_deref() {
+            #[cfg(not(target_os = "macos"))]
+            match config::signalled().as_deref() {
                 Some("open") => app.open(target),
                 Some("quit") => *flow = ControlFlow::Exit,
                 _ => {}
@@ -717,6 +742,7 @@ impl App {
                 if self.can_press == keys::allowed() { return }
                 self.can_press = !self.can_press; // the user changed it in the system settings
             }
+            Do::Quit => return drop(self.proxy.send_event(Ui::Quit)),
             Do::Ask { on, req, ask } => return self.command(Cmd::Ask { on, req, ask }),
             Do::View { view, sort, reverse } => {
                 (self.settings.view, self.settings.sort, self.settings.reverse) = (view, sort, reverse);
@@ -737,6 +763,8 @@ impl App {
             Do::Target { to } => self.target = to,
             Do::Show { id } => {
                 if let Some(p) = self.transfers.iter().find(|t| t.id == id).and_then(|t| t.path.as_ref()) {
+                    #[cfg(target_os = "linux")]
+                    crate::linux::setup::reveal(p);
                     #[cfg(windows)]
                     crate::win::setup::reveal(p);
                     #[cfg(target_os = "macos")]
@@ -778,7 +806,7 @@ impl App {
     fn pick(&mut self, what: Pick) {
         if std::mem::replace(&mut self.picking, true) { return }
         let dialog = rfd::FileDialog::new();
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         let dialog = match &self.page { Some((window, _)) => dialog.set_parent(window), None => dialog };
         let start = self.settings.receive_dir.clone();
         let ask = move || {
@@ -790,13 +818,13 @@ impl App {
             };
             (what, got)
         };
-        // macOS only allows dialogs on the main thread, and keeps the window alive meanwhile. Windows needs its own for that.
+        // macOS only allows dialogs on the main thread, and keeps the window alive meanwhile. The others need their own for that.
         #[cfg(target_os = "macos")]
         {
             let (what, got) = ask();
             self.on_picked(what, got);
         }
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         {
             let proxy = self.proxy.clone();
             std::thread::spawn(move || {
@@ -859,7 +887,7 @@ impl App {
         #[cfg(target_os = "macos")]
         self.on_read(self.clip.read(), why);
         // Here the program that owns the clipboard may only make its content now, and can take long for that.
-        #[cfg(windows)]
+        #[cfg(not(target_os = "macos"))]
         {
             if matches!(why, Read::Copied(..)) && self.reading { return }
             self.reading = true;
@@ -1084,7 +1112,7 @@ impl App {
         let mut context = wry::WebContext::new(config::dir().ok().map(|d| d.join("window")));
         #[cfg(windows)]
         let view = WebViewBuilder::new_with_web_context(&mut context);
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         let view = WebViewBuilder::new();
         let view = view
             .with_html(include_str!(env!("TITIP_PAGE")))
@@ -1100,8 +1128,14 @@ impl App {
             })
             // Only the built-in page is ever shown.
             .with_navigation_handler(|url| url.starts_with("about:") || url.starts_with("data:"))
-            .with_devtools(false)
-            .build(&window)?;
+            .with_devtools(false);
+        #[cfg(target_os = "linux")]
+        let view = {
+            use {tao::platform::unix::WindowExtUnix, wry::WebViewBuilderExtUnix};
+            view.build_gtk(window.default_vbox().ok_or_else(|| anyhow::anyhow!("no place in the window"))?)?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let view = view.build(&window)?;
         Ok((window, view))
     }
 
@@ -1174,6 +1208,7 @@ impl App {
             }).collect::<Vec<_>>(),
             "login": autostart::is_on(),
             "windows": cfg!(windows),
+            "linux": cfg!(target_os = "linux"),
             "dir": self.settings.receive_dir,
             "version": env!("CARGO_PKG_VERSION"),
         })
@@ -1204,7 +1239,7 @@ impl App {
             let i = Some(icon(self.shown().0 == Status::On));
             #[cfg(target_os = "macos")]
             let _ = t.icon.set_icon_templated(i);
-            #[cfg(windows)]
+            #[cfg(not(target_os = "macos"))]
             let _ = t.icon.set_icon(i);
         }
         if let Some((window, view)) = &self.page {
@@ -1249,7 +1284,7 @@ fn tray() -> Result<Tray> {
     let icon = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Titip");
     #[cfg(target_os = "macos")]
     let icon = icon.with_icon_templated(self::icon(false)).with_autosave_name("Titip"); // lets macOS remember where the user put it
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     let icon = icon.with_icon(self::icon(false)).with_menu_on_left_click(false);
     let icon = icon.build()?;
     Ok(Tray { icon, status, pause, update, recent })
@@ -1314,7 +1349,7 @@ fn icon(on: bool) -> Icon {
             (x - ax - t * dx).hypot(y - ay - t * dy)
         }).fold(f32::MAX, f32::min);
         let line = (2.1 - distance).clamp(0.0, 1.0);
-        if cfg!(windows) {
+        if !cfg!(target_os = "macos") {
             let (cx, cy) = (((x - 18.0).abs() - 9.0).max(0.0), ((y - 18.0).abs() - 9.0).max(0.0));
             let back = if on { [14.0, 122.0, 109.0] } else { [120.0, 128.0, 126.0] };
             for c in 0..3 { p[c] = (back[c] + (255.0 - back[c]) * line) as u8 }

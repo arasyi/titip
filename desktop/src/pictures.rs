@@ -1,9 +1,10 @@
-//! Reads and writes pictures. The Mac has tools for this.
+//! Reads and writes pictures on Windows and Linux. The Mac has tools for this.
 use anyhow::{Context, Result, bail};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, codecs::jpeg::JpegEncoder};
 use std::{io::Cursor, path::Path};
 
 /// Makes a BMP file of a picture as it is on the clipboard, which only lacks the first header.
+#[cfg(windows)]
 pub fn bmp(dib: &[u8]) -> Option<Vec<u8>> {
     let four = |i: usize| Some(u32::from_le_bytes(dib.get(i..i + 4)?.try_into().ok()?));
     let (header, bits, compression, used) = (four(0)?, u16::from_le_bytes(dib.get(14..16)?.try_into().ok()?), four(16)?, four(32)?);
@@ -18,6 +19,7 @@ pub fn bmp(dib: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The form of a picture that most Windows programs can paste, with transparency.
+#[cfg(windows)]
 pub fn dib(png: &[u8]) -> Option<Vec<u8>> {
     let p = image::load_from_memory(png).ok()?.into_rgba8();
     let (w, h) = p.dimensions();

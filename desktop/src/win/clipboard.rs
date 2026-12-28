@@ -1,5 +1,6 @@
 //! The clipboard of Windows. Reading waits for the program that owns it, so that belongs on a thread of its own.
-use super::{pictures, wide};
+use super::wide;
+use crate::pictures;
 use std::{ptr::null_mut, time::Duration};
 use windows_sys::Win32::{
     Foundation::GlobalFree,

@@ -150,6 +150,20 @@ pub fn is_cut_off() -> bool {
     cfg!(debug_assertions) && std::env::var_os("TITIP_CUT_OFF").is_some_and(|f| PathBuf::from(f).exists())
 }
 
+/// Asks the copy that is running for something: "open" or "quit".
+#[cfg(not(target_os = "macos"))]
+pub fn signal(what: &str) {
+    if let Err(e) = write_private("signal", what.as_bytes()) { eprintln!("cannot reach the other copy: {e:#}") }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn signalled() -> Option<String> {
+    let f = dir().ok()?.join("signal");
+    let what = fs::read_to_string(&f).ok()?;
+    let _ = fs::remove_file(f);
+    Some(what)
+}
+
 /// Two copies with one device id would keep disconnecting each other.
 /// The lock lasts as long as the returned file.
 pub fn lock() -> Result<fs::File> {

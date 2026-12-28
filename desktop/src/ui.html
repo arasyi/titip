@@ -256,6 +256,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
           <div class="row"><div class="grow"><div class="name">Name</div><div class="sub">How your other devices show this computer</div></div><input type="text" id="name" maxlength="40" style="width:230px" aria-label="Name of this computer"></div>
           <div class="row"><div class="grow"><div class="name">Appearance</div><div class="sub">Automatic follows the setting of this computer</div></div><select id="theme" aria-label="Appearance"><option value="auto">Automatic</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
           <div class="row"><div class="grow"><div class="name">Open at login</div><div class="sub">Keeps the clipboard in sync without opening Titip yourself</div></div><input type="checkbox" class="switch" data-set="login" aria-label="Open at login"></div>
+          <div class="row" id="quit" hidden><div class="grow"><div class="name">Titip runs in the background</div><div class="sub">Closing this window does not end it</div></div><button data-do="quit">Quit Titip</button></div>
           <div class="row"><div class="grow"><div class="name">Use the local network</div><div class="sub">Faster with devices that are on the same network</div></div><input type="checkbox" class="switch" data-set="lan" aria-label="Use the local network"></div>
           <div class="row"><div class="grow"><div class="name">Save received files in</div><div class="sub one" id="dir"></div></div><button data-do="pickDir">Change…</button></div></div>
         <h2>Clipboard</h2>
@@ -322,6 +323,7 @@ document.addEventListener("visibilitychange", () => check(true));
 const INFO = { mine: "It shares the clipboard, and can add and remove devices.",
   guest: "It does not get what you copy, and cannot add or remove devices." };
 const whose = (value, onchange) => { const x = el("select", { onchange: () => onchange(x.value === "guest") }, new Option("My device", "mine"), new Option("Someone else's device", "guest")); x.value = value; x.ariaLabel = "Whose device is it?"; return x; };
+const FIRST = () => s.linux ? "Your desktop has to allow this once. It asks with a window on this screen." : "macOS has to allow this first. Turn on Titip under Accessibility.";
 const option = (name, sub, end) => el("div", { className: "row" }, el("div", { className: "grow" }, text(name, "name"), text(sub)), end);
 /** The page of one device: what this computer shares with it. */
 function devicePage(d) {
@@ -335,11 +337,11 @@ function devicePage(d) {
     ...card("What it may do on this computer",
       option("Browse files", !d.browse ? "It cannot see any files here" : s.shares.length ? "It can see the folders you share, which are listed in Settings" : "No folder is shared yet. Add one in Settings.", toggle("browse", "Browse files")),
       !d.browse ? null : option("Read-only", d.readonly ? "It can look and download, but not change anything" : "Off, so it can also add, change and delete files, without asking", toggle("readonly", "Read-only")),
-      option("Control slides and music", !d.control ? "It cannot change slides, music or volume" : s.canPress ? "It can change slides, music and volume" : "macOS has to allow this first. Turn on Titip under Accessibility.",
-        el("span", { className: "end" }, d.control && !s.canPress ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, toggle("control", "Control slides and music"))),
+      option("Control slides and music", !d.control ? "It cannot change slides, music or volume" : s.canPress ? "It can change slides, music and volume" : FIRST(),
+        el("span", { className: "end" }, d.control && !s.canPress ? el("button", { textContent: s.linux ? "Allow…" : "Open Settings", onclick: () => send("keySettings") }) : null, toggle("control", "Control slides and music"))),
       // Only phones have a touchpad for others.
-      d.computer && !d.pointer ? null : option("Touchpad and keyboard", !d.pointer ? "It cannot use the mouse or type" : s.canPress ? "It can use the mouse and type, so it can do anything you can do here" : "macOS has to allow this first. Turn on Titip under Accessibility.",
-        el("span", { className: "end" }, d.pointer && !s.canPress ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, toggle("pointer", "Touchpad and keyboard")))),
+      d.computer && !d.pointer ? null : option("Touchpad and keyboard", !d.pointer ? "It cannot use the mouse or type" : s.canPress ? "It can use the mouse and type, so it can do anything you can do here" : FIRST(),
+        el("span", { className: "end" }, d.pointer && !s.canPress ? el("button", { textContent: s.linux ? "Allow…" : "Open Settings", onclick: () => send("keySettings") }) : null, toggle("pointer", "Touchpad and keyboard")))),
     ...(s.me?.guest ? [] : card("Device",
       option("Whose device is it?", INFO[d.guest ? "guest" : "mine"], whose(d.guest ? "guest" : "mine", (guest) => send("role", { id: d.id, guest }))),
       option("Remove this device", "It stops syncing with all your devices at once", el("span", { className: "end" }, ...confirmed(d.id, "Remove", "Remove Device", () => { opened = null; send("remove", { id: d.id }); }))))));
@@ -476,7 +478,7 @@ function drawMoves() {
     f.state === "waiting" ? el("div", {}, text(f.size ? `Leaving the other device${via(f)}, ${size(f.done)} of ${size(f.size)}` : "Waiting for the other device"), el("progress", { max: f.size || 1, value: f.done }))
       : f.state === "active" ? el("div", {}, text(`${f.incoming ? "Receiving" : "Sending"}${via(f)}, ${size(f.done)} of ${size(f.size)}`), el("progress", { max: f.size || 1, value: f.done }))
       : f.state === "done" ? text(`${f.incoming ? "Received" : "Sent"}${via(f)}, ${size(f.size)}${f.note ? ". " + f.note : ""}`) : f.why === "cancelled" ? text("Cancelled") : text(f.why, "sub bad"),
-    f.path && f.state === "done" ? el("button", { textContent: s.windows ? "Show in Folder" : "Show in Finder", onclick: () => send("show", { id: f.id }) }) : f.canCancel ? el("button", { textContent: "Cancel", onclick: () => send("cancel", { id: f.id }) }) : null)));
+    f.path && f.state === "done" ? el("button", { textContent: s.windows || s.linux ? "Show in Folder" : "Show in Finder", onclick: () => send("show", { id: f.id }) }) : f.canCancel ? el("button", { textContent: "Cancel", onclick: () => send("cancel", { id: f.id }) }) : null)));
   if (!s.transfers.length) $("#transfers").append(blank("transfer", "No files yet", "Files you send or receive appear here."));
   const going = s.transfers.filter((f) => f.state === "active" || f.state === "waiting").length; $("#moving").hidden = !going; $("#moving").textContent = going;
   drawNow();
@@ -561,7 +563,7 @@ function draw() {
   drawClips(); drawBrowse();
 
   for (const c of all("[data-set]")) c.checked = s[c.dataset.set];
-  $("#theme").value = s.theme;
+  $("#theme").value = s.theme; $("#quit").hidden = !s.linux; // other systems have it in the menu of the icon
   const direct = clipShared(); $("#clip").disabled = !s.others.length; $("#clipTo").hidden = !(s.others.length > 1 || (s.others.length && !direct));
   $("#partRow").hidden = !!s.me?.guest; $("#part").checked = !!s.me?.clip; $("[data-set=autoSend]").disabled = !s.me?.clip;
   if (document.activeElement !== $("#name")) $("#name").value = s.me?.name ?? "";

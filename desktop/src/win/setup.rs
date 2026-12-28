@@ -79,7 +79,7 @@ pub fn install(ask: bool) -> Result<bool> {
     fs::copy(&me, &new)?;
     replace(&to, &new)?;
     shortcut(&to).unwrap_or_else(|e| eprintln!("no entry in the Start menu: {e:#}"));
-    signal("quit"); // an older one that is running
+    crate::config::signal("quit"); // an older one that is running
     Command::new(&to).arg(if first { "installed" } else { "restarted" }).spawn()?;
     Ok(true)
 }
@@ -91,18 +91,6 @@ fn shortcut(exe: &Path) -> Result<()> {
         .env("TITIP_LINK", link).env("TITIP_EXE", exe).creation_flags(NO_WINDOW).status()?;
     ensure!(done.success(), "PowerShell refused it");
     Ok(())
-}
-
-/// Asks the copy that is running for something: "open" or "quit".
-pub fn signal(what: &str) {
-    if let Err(e) = crate::config::write_private("signal", what.as_bytes()) { eprintln!("cannot reach the other copy: {e:#}") }
-}
-
-pub fn signalled() -> Option<String> {
-    let f = crate::config::dir().ok()?.join("signal");
-    let what = fs::read_to_string(&f).ok()?;
-    let _ = fs::remove_file(f);
-    Some(what)
 }
 
 /// Shows a file in its folder.

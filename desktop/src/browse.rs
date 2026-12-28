@@ -575,9 +575,9 @@ fn longest(f: &Path) -> Result<u32> {
         .filter(|&n: &u32| n > 0).context("not a picture")
 }
 
-#[cfg(windows)]
+#[cfg(not(target_os = "macos"))]
 pub fn preview(f: &Path, size: u32) -> Result<Vec<u8>> {
-    crate::win::pictures::preview(f, size, MAX_PREVIEW)
+    crate::pictures::preview(f, size, MAX_PREVIEW)
 }
 
 #[cfg(test)]

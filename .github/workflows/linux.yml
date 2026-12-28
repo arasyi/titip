@@ -1,0 +1,44 @@
+# Tests Titip on Fedora with GNOME, and builds the package. release.sh starts it, too, and signs what comes out.
+name: Linux app
+run-name: "Linux app ${{ inputs.version }} ${{ inputs.tag }}"
+on:
+  push:
+    paths: [desktop/**, packaging/**, scripts/*linux*, test-vectors.json, update-key.pub, .github/workflows/linux.yml]
+  workflow_dispatch:
+    inputs:
+      version: { required: true }
+      tag: { required: true, description: Finds the run again }
+permissions: { contents: read }
+concurrency: { group: "linux-${{ github.ref }}-${{ inputs.tag }}", cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container: { image: "fedora:44", options: --privileged }
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: >
+          dnf -qy install git tar zstd cargo rust gcc rpm-build nodejs npm which procps-ng curl
+          webkit2gtk4.1-devel gtk3-devel dbus-devel
+          gnome-shell gnome-remote-desktop xorg-x11-server-Xwayland xclip wl-clipboard python3-dbusmock python3-gobject
+          dbus-daemon xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/target
+          key: "linux-${{ hashFiles('desktop/Cargo.lock') }}"
+      - run: cargo --version && cargo test && cargo build
+        working-directory: desktop
+      - run: npm ci
+        working-directory: relay
+      - run: scripts/e2e-linux.sh /tmp/shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: linux-shots, path: /tmp/shots, retention-days: 3 }
+      - run: scripts/build-linux.sh "${VERSION:-0.0.1}"
+        env: { VERSION: "${{ inputs.version }}" }
+      - run: scripts/test-linux-package.sh desktop/target/Titip.rpm
+      - uses: actions/upload-artifact@v4
+        with: { name: linux-app, path: desktop/target/Titip.rpm, retention-days: 3 }

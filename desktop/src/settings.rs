@@ -51,6 +51,8 @@ impl Settings {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub use crate::linux::setup::autostart;
 #[cfg(windows)]
 pub use crate::win::setup::autostart;
 

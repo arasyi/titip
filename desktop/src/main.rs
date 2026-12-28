@@ -19,8 +19,14 @@ mod near;
 mod net;
 mod settings;
 mod updates;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(not(target_os = "macos"))]
+mod pictures;
 #[cfg(windows)]
 mod win;
+#[cfg(target_os = "linux")]
+use linux::{battery, clipboard, keys};
 #[cfg(windows)]
 use win::{battery, clipboard, keys};
 

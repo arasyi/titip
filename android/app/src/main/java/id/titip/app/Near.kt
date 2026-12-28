@@ -1,0 +1,155 @@
+package id.titip.app
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+
+/** The connections to computers nearby, over the default network, or over the Wi-Fi if Android prefers another one. */
+class Ways(base: OkHttpClient, network: Network?) {
+    val files: OkHttpClient = base.newBuilder().proxy(Proxy.NO_PROXY)
+        .apply { if (network != null) socketFactory(network.socketFactory) }
+        .connectTimeout(800, TimeUnit.MILLISECONDS).readTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(6, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
+    val ping: OkHttpClient = files.newBuilder().callTimeout(2, TimeUnit.SECONDS).build()
+    val ask: OkHttpClient = files.newBuilder().readTimeout(10, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS).build()
+    /** Longer than a computer waits before it answers. */
+    val link: OkHttpClient = files.newBuilder().readTimeout(250, TimeUnit.SECONDS).callTimeout(260, TimeUnit.SECONDS).build()
+    val linkOffline: OkHttpClient = files.newBuilder().readTimeout(35, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build()
+}
+
+/** Knows the Wi-Fi. Without internet there, Android uses mobile data for everything that does not ask for the Wi-Fi. */
+class Wifi(context: Context, private val changed: () -> Unit) : ConnectivityManager.NetworkCallback() {
+    private val manager = context.getSystemService(ConnectivityManager::class.java)
+    @Volatile private var network: Network? = null
+
+    /** The Wi-Fi, if it has to be asked for. */
+    val beside get() = network?.takeIf { it != manager.activeNetwork }
+
+    init {
+        manager.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
+            this, Handler(Looper.getMainLooper()))
+    }
+
+    fun stop() = manager.unregisterNetworkCallback(this)
+    override fun onAvailable(n: Network) { network = n; changed() }
+    override fun onLost(n: Network) { if (network == n) { network = null; changed() } }
+}
+
+typealias Open = (text: String) -> Call
+
+/**
+ * Keeps a request open at a computer nearby, which answers it when it has something for this phone:
+ * phones do not accept connections. This is how messages arrive without internet. On the main thread.
+ */
+class Link(
+    private val main: Handler,
+    /** Looks for the computer, and gives a way to open a request with this text there, or null. */
+    private val find: (found: (Open?) -> Unit) -> Unit,
+    private val isOnline: () -> Boolean,
+    private val onMessage: (JSONObject) -> Unit,
+    private val onChange: () -> Unit,
+) {
+    private var call: Call? = null
+    private var looking = false
+    private var stopped = false
+    private var failures = 0
+    private val got = LinkedHashSet<String>() // not confirmed yet
+    private val known = ArrayDeque<String>()
+    private val again = Runnable { start() }
+
+    var isOpen = false
+        private set
+    /** Whether the computer reaches the relay, as far as it has said so. */
+    var computerOnline: Boolean? = null
+        private set
+
+    private fun set(open: Boolean, online: Boolean?) {
+        val before = isOpen to computerOnline
+        isOpen = open
+        computerOnline = online
+        if (before != open to online) onChange()
+    }
+
+    private fun start() {
+        main.removeCallbacks(again)
+        if (looking || stopped || call != null) return
+        looking = true
+        find { open ->
+            looking = false
+            if (stopped) return@find
+            if (open == null) failed() else ask(open)
+        }
+    }
+
+    private fun ask(open: Open) {
+        val confirmed = got.toList()
+        val mine = open(JSONObject().put("online", isOnline()).put("told", computerOnline)
+            .put("got", JSONArray(confirmed)).toString())
+        call = mine
+        fun ifCurrent(f: () -> Unit) = main.post { if (call === mine && !stopped) f() }
+        mine.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { ifCurrent(::failed) }
+            override fun onResponse(call: Call, response: Response) {
+                val m = try {
+                    response.use { if (it.isSuccessful) JSONObject(it.body.string()) else null }
+                } catch (e: Exception) { null }
+                ifCurrent {
+                    if (m == null) return@ifCurrent failed()
+                    failures = 0
+                    got -= confirmed.toSet()
+                    set(true, m.optBoolean("online"))
+                    val news = m.optJSONArray("messages") ?: JSONArray()
+                    for (i in 0 until news.length()) {
+                        val x = news.getJSONObject(i)
+                        val id = x.optString("id")
+                        got += id
+                        if (id in known) continue // the confirmation was lost
+                        known.addLast(id)
+                        if (known.size > 200) known.removeFirst()
+                        onMessage(x)
+                    }
+                    if (this@Link.call === mine) ask(open)
+                }
+            }
+        })
+    }
+
+    private fun failed() {
+        call = null
+        set(false, null)
+        main.removeCallbacks(again)
+        // Hardly any work while the computer is away: a change of the network ends the wait.
+        main.postDelayed(again, minOf(3000L shl minOf(failures, 7), if (isOnline()) 300_000L else 15_000L))
+        failures++
+    }
+
+    /** Begins anew: something about the network has changed. */
+    fun renew() {
+        call?.let { call = null; it.cancel() }
+        failures = 0
+        start()
+    }
+
+    /** Looks for the computer now, if there is no connection. */
+    fun wake() { if (call == null) renew() }
+
+    fun stop() {
+        stopped = true
+        main.removeCallbacks(again)
+        call?.cancel()
+    }
+}

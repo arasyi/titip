@@ -293,6 +293,22 @@ fn is_urgent(c: &Cmd) -> bool {
         | Cmd::Allow { .. } | Cmd::SendFile { .. } | Cmd::Fetch { .. } | Cmd::FetchFolder { .. } | Cmd::Rename(_) | Cmd::Leave | Cmd::Finish)
 }
 
+/// The last messages that came directly.
+fn came_directly() -> Vec<String> {
+    crate::config::dir().ok().and_then(|d| std::fs::read(d.join("seen.json")).ok())
+        .and_then(|s| serde_json::from_slice(&s).ok()).unwrap_or_default()
+}
+
+fn remember_direct(change: impl FnOnce(&mut Vec<String>)) {
+    let old = came_directly();
+    let mut ids = old.clone();
+    change(&mut ids);
+    ids.drain(..ids.len().saturating_sub(100));
+    if ids != old && let Err(e) = crate::config::write_private("seen.json", &serde_json::to_vec(&ids).unwrap()) {
+        eprintln!("cannot remember a message: {e:#}");
+    }
+}
+
 pub struct Client {
     cfg: Config,
     /// Connected to the relay.
@@ -370,7 +386,7 @@ impl Client {
             cut_off: HashMap::new(),
             outbox: BTreeMap::new(),
             invite: None,
-            seen: last_seen.into_iter().collect(),
+            seen: came_directly().into_iter().chain(last_seen).collect(),
             removed: false,
             finish: false,
             leaving: false,
@@ -1337,6 +1353,7 @@ impl Client {
                 if !done {
                     // Let the relay announce it again on the next connection.
                     self.seen.retain(|x| *x != message);
+                    remember_direct(|ids| ids.retain(|x| *x != message));
                 }
             }
             Cmd::Clip(text) => {
@@ -1407,7 +1424,10 @@ impl Client {
         if let Some(i) = &c.invite {
             h.insert("X-Invite", hex::encode(crypto::kdf(i, "titip/v2/invite-token").0).parse()?);
         }
-        let mut ws = std::pin::pin!(timeout(IO_TIMEOUT, connect_async(req)));
+        let mut ws = std::pin::pin!(timeout(IO_TIMEOUT, async move {
+            if crate::config::is_cut_off() { return Err(WsError::ConnectionClosed) }
+            connect_async(req).await
+        }));
         loop {
             tokio::select! {
                 r = &mut ws => return Ok(Some(r.context("connect timed out")??.0)),
@@ -1479,6 +1499,7 @@ impl Client {
                 _ = tick.tick() => {
                     let now = now_ms();
                     let since = |t: u64| Duration::from_millis(now.saturating_sub(t));
+                    if crate::config::is_cut_off() { bail!("no internet in this test"); }
                     if since(last_tick) > TICK * 4 { bail!("woke from sleep"); }
                     if since(last_rx) > DEAD_AFTER { bail!("no answer from relay"); }
                     if since(last_ping) >= PING_EVERY {
@@ -1707,6 +1728,10 @@ impl Client {
             Ok(()) => {
                 self.seen.push_back(id.to_owned());
                 if self.seen.len() > SEEN { self.seen.pop_front(); }
+                if self.near_answer {
+                    // The relay may bring it again, perhaps after a restart.
+                    remember_direct(|ids| ids.push(id.to_owned()));
+                }
             }
             Err(e) => eprintln!("ignored a message: {e:#}"),
         }

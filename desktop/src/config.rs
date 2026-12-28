@@ -145,6 +145,11 @@ pub fn dir() -> Result<PathBuf> {
     }
 }
 
+/// Lets the end-to-end checks take the internet away, without touching the network of this computer.
+pub fn is_cut_off() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("TITIP_CUT_OFF").is_some_and(|f| PathBuf::from(f).exists())
+}
+
 /// Two copies with one device id would keep disconnecting each other.
 /// The lock lasts as long as the returned file.
 pub fn lock() -> Result<fs::File> {

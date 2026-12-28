@@ -99,7 +99,28 @@ A phone also sends its finished `answer` messages there, if it has reached the c
 `POST .../files/message/<id>` with `{"body":...,"key":...}` as the relay would deliver them. If that fails, it sends the same message through the relay.
 A device that asks a computer does so with `POST .../files/ask/<id>`, with the same body, and gets the sealed answer as `{"id":...,"body":...,"key":...}`.
 If that fails, or takes more than 10 seconds, it asks the same question through the relay.
-Questions to a phone always go through the relay, because phones do not accept connections.
+Questions to a phone go through the relay, because phones do not accept connections, or through the request described next.
+
+## Without internet
+
+Devices on the same network go on without the relay. They remember the last addresses of the computers, and a computer uses the same port again after a restart.
+
+A phone keeps one request open at every computer it can reach: `POST .../files/link/<nonce>` with `{"online":<bool>,"told":<bool or null>,"got":[<id>...]}`.
+`online` says whether the phone reaches the relay, `told` is what the computer last said about itself, and `got` confirms messages from earlier answers.
+The computer answers `{"online":<bool>,"messages":[{"id":...,"from":...,"body":...,"key":...}]}` as soon as it has a message or its `online` differs from `told`, and otherwise after 240 seconds, or 25 if one of the two is offline.
+It repeats messages until they are confirmed. The phone then asks again at once. A newer request ends the older one with status 409.
+
+Any message can be brought to a computer with `POST .../files/deliver/<id>`, with the same body as for `message`. (Older versions refuse this, and only take answers as a `message`.)
+
+Messages are the same as for the relay, with the same id, so receivers ignore the second one if both ways work. A device sends one directly, too, when
+
+- it does not reach the relay itself,
+- the other device has said that it does not, or has delivered something directly in the last minute, or
+- the relay has not confirmed it within 3 seconds.
+
+When every recipient has a message, it is not sent to the relay any more. Rosters and addresses are, for devices that come later.
+Pairing, removing a device, and everything between two phones need the relay.
+When Android uses mobile data because the Wi-Fi has no internet, the phone sends these requests over the Wi-Fi.
 
 `{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>,"control":<bool>}`, which says whether it can reach the asking device directly (a computer that gets a no then looks for itself), whether it can be browsed at all, and whether it has keys to press.
 To devices of the same person it adds `"battery":<percent>` and `"plugged":true` if it has a battery, `"ring":true` if it can ring, and `"ringing":true` while it does.

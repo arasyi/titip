@@ -3,6 +3,7 @@ package id.titip.app
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.Network
 import android.net.Uri
 import android.os.Environment
 import android.os.Handler
@@ -26,7 +27,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.SequenceInputStream
-import java.net.Proxy
 import java.nio.ByteBuffer
 import java.util.Enumeration
 import java.util.concurrent.Callable
@@ -84,6 +84,10 @@ class Files(
     private val context: Context,
     private val group: Group,
     private val onChange: (Transfer) -> Unit, // on the main thread
+    /** A sealed message that came directly. */
+    private val onMessage: (from: String, JSONObject) -> Unit,
+    /** A computer nearby has come or gone, or reaches the relay or not. */
+    private val onLink: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val jobs = Executors.newFixedThreadPool(2)
@@ -101,6 +105,9 @@ class Files(
         probes.shutdownNow()
         messages.shutdownNow()
         questions.shutdownNow()
+        wifi.stop()
+        main.removeCallbacks(offline)
+        links.values.forEach { it.stop() }
         Thread { http.dispatcher.cancelAll(); http.connectionPool.evictAll() }.start()
     }
 
@@ -115,15 +122,12 @@ class Files(
     }
 
     /** Where file requests go: the relay, or a computer on the same network, with the key shared with it. */
-    private class Route(val base: String, val key: ByteArray? = null, val device: String? = null)
+    private class Route(val base: String, val key: ByteArray? = null, val device: String? = null, val ways: Ways? = null)
 
     private val relay = Route(group.relay)
-    private val nearHttp = http.newBuilder().proxy(Proxy.NO_PROXY)
-        .connectTimeout(800, TimeUnit.MILLISECONDS).readTimeout(6, TimeUnit.SECONDS)
-        .writeTimeout(6, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
-    private val pingHttp = nearHttp.newBuilder().callTimeout(2, TimeUnit.SECONDS).build()
+    private val usual = Ways(http, null)
+    @Volatile private var beside: Pair<Network, Ways>? = null
     private val messages = Executors.newFixedThreadPool(4)
-    private val askHttp = nearHttp.newBuilder().readTimeout(10, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS).build()
     private val questions = Executors.newFixedThreadPool(4)
     private val probes = Executors.newSingleThreadExecutor()
     private class Used(val route: Route, val at: Long)
@@ -132,12 +136,86 @@ class Files(
     private class Known(val route: Route?, val at: Long, val until: Long)
     private val routes = ConcurrentHashMap<String, Known>()
     private val probing = Any()
+    private val saved = context.getSharedPreferences("titip", Context.MODE_PRIVATE)
+    private val links = mutableMapOf<String, Link>()
+    private var online = true
+    private val offline = Runnable { online = false; links.values.forEach { it.renew() }; onLink() }
+    private val wifi = Wifi(context) {
+        routes.clear()
+        used.clear()
+        links.values.forEach { it.renew() }
+    }
+
+    init {
+        // Where the computers were last time. Without internet, they cannot say it again.
+        val all = JSONObject(saved.getString("near", null) ?: "{}")
+        for (d in group.peers) all.optJSONArray(d.id)?.let { a -> put(d.id, List(a.length()) { a.getString(it) }) }
+    }
+
+    /** The last messages that came directly. The relay may bring them again, perhaps after a restart. */
+    var cameDirectly: List<String>
+        get() = saved.getString("direct", null)?.split(' ').orEmpty()
+        private set(v) { saved.edit().putString("direct", v.joinToString(" ")).apply() }
+    fun remember(id: String) { cameDirectly = (cameDirectly + id).takeLast(100) }
+    fun forgetMessage(id: String) { if (id in cameDirectly) cameDirectly = cameDirectly - id }
+
+    /** Whether this phone reaches the relay. A short interruption does not count. */
+    fun setOnline(on: Boolean) {
+        main.removeCallbacks(offline)
+        if (!on) { if (online) main.postDelayed(offline, 1500) }
+        else if (!online) { online = true; links.values.forEach { it.renew() }; onLink() }
+    }
+
+    /** Without internet, but with a computer nearby. */
+    val isLocal get() = !online && links.values.any { it.isOpen }
+    fun isLinked(device: String) = links[device]?.isOpen == true
+    /** Whether a computer nearby does not reach the relay. */
+    fun isCutOff(device: String) = links[device]?.computerOnline == false
+    fun wake() = links.values.forEach { it.wake() }
+
+    private fun link(device: String) = links.getOrPut(device) {
+        Link(main, { found ->
+            probes.execute {
+                val r = direct(device, 3000)
+                main.post {
+                    val ways = r?.ways
+                    if (stopped) return@post
+                    if (ways == null) found(null)
+                    else found { text ->
+                        (if (online && links[device]?.computerOnline != false) ways.link else ways.linkOffline)
+                            .newCall(request(r, "POST", "link/${randomBytes(16).toHex()}", text.toByteArray()))
+                    }
+                }
+            }
+        }, { online }, { m -> onMessage(device, m) }, onLink)
+    }
+
+    /** Brings a sealed message to a computer nearby, whatever it is about. */
+    fun deliver(device: String, id: String, message: String, done: (Boolean) -> Unit) {
+        if (addresses[device].isNullOrEmpty()) return done(false)
+        messages.execute {
+            val ok = try {
+                val way = direct(device)
+                way != null && way.ways!!.files.newCall(request(way, "POST", "deliver/$id", message.toByteArray())).execute().use { it.isSuccessful }
+            } catch (e: IOException) {
+                forget(device)
+                false
+            }
+            main.post { if (!stopped) done(ok) }
+        }
+    }
 
     /** Where a computer says it can be reached directly. */
     fun setAddresses(device: String, urls: List<String>) {
+        put(device, urls)
+        saved.edit().putString("near", JSONObject(addresses.mapValues { JSONArray(it.value) }).toString()).apply()
+    }
+
+    private fun put(device: String, urls: List<String>) {
         addresses[device] = urls.filter { it.matches(Regex("http://[0-9.]+:[0-9]+")) }.take(4)
         forget(device)
-        if (urls.isNotEmpty()) checkNear(device) {} // so that the first answer can already go directly
+        // Also lets the first answer already go directly.
+        if (urls.isNotEmpty()) link(device).renew() else links.remove(device)?.let { it.stop(); onLink() }
     }
 
     private fun request(route: Route, method: String, path: String, body: ByteArray? = null): Request {
@@ -156,10 +234,16 @@ class Files(
         routes[device]?.takeIf { now < it.until && now - it.at <= maxAge }?.let { return it.route }
         val peer = group.peers.find { it.id == device } ?: return null
         val key = Crypto.pairKey(group.private, peer.pub)
-        val found = addresses[device].orEmpty().map { Route(it, key, device) }.find { r ->
+        val net = wifi.beside
+        val other = net?.let { n -> (beside?.takeIf { it.first == n } ?: (n to Ways(http, n)).also { beside = it }).second }
+        // Not for the addresses of a VPN.
+        val tries = addresses[device].orEmpty().flatMap { a ->
+            listOfNotNull(other.takeIf { !a.startsWith("http://100.") }, usual).map { Route(a, key, device, it) }
+        }
+        val found = tries.find { r ->
             val nonce = randomBytes(16).toHex()
             try {
-                pingHttp.newCall(request(r, "GET", "ping/$nonce")).execute().use {
+                r.ways!!.ping.newCall(request(r, "GET", "ping/$nonce")).execute().use {
                     it.isSuccessful && it.body.string() == lanToken(key, "PONG", nonce)
                 }
             } catch (e: IOException) { false }
@@ -168,6 +252,9 @@ class Files(
         routes[device] = Known(found, now, now + if (found != null) 30_000 else 10_000)
         found
     }
+
+    /** A way that is known to work: it just did, or the computer holds a request of this phone. */
+    private fun way(device: String): Route? = used[device]?.takeIf { SystemClock.elapsedRealtime() - it.at < 30_000 || isLinked(device) }?.route
 
     private fun forget(device: String) {
         used.remove(device)
@@ -179,7 +266,7 @@ class Files(
      * once, and tries the way for the next time.
      */
     fun sendNear(device: String, id: String, message: String, other: () -> Unit) {
-        val way = used[device]?.takeIf { SystemClock.elapsedRealtime() - it.at < 30_000 }?.route
+        val way = way(device)
         if (way == null) {
             other()
             if (!addresses[device].isNullOrEmpty()) checkNear(device) {}
@@ -187,7 +274,7 @@ class Files(
         }
         messages.execute {
             try {
-                pingHttp.newCall(request(way, "POST", "message/$id", message.toByteArray())).execute()
+                way.ways!!.ping.newCall(request(way, "POST", "message/$id", message.toByteArray())).execute()
                     .use { if (!it.isSuccessful) throw IOException("${it.code}") }
             } catch (e: IOException) {
                 forget(device)
@@ -201,7 +288,7 @@ class Files(
      * no answer in time, calls [other]. A [quick] question is not worth waiting long for.
      */
     fun askNear(device: String, id: String, message: String, quick: Boolean, answer: (String) -> Unit, other: () -> Unit) {
-        val way = used[device]?.takeIf { SystemClock.elapsedRealtime() - it.at < 30_000 }?.route
+        val way = way(device)
         if (way == null) {
             other()
             if (!addresses[device].isNullOrEmpty()) checkNear(device) {}
@@ -209,7 +296,7 @@ class Files(
         }
         questions.execute {
             try {
-                val a = askHttp.newCall(request(way, "POST", "ask/$id", message.toByteArray()))
+                val a = way.ways!!.ask.newCall(request(way, "POST", "ask/$id", message.toByteArray()))
                     .apply { if (quick) timeout().timeout(1500, TimeUnit.MILLISECONDS) }.execute().use {
                     if (!it.isSuccessful) throw IOException("${it.code}")
                     it.body.string()
@@ -232,7 +319,7 @@ class Files(
     /** Repeats a request while the network or the relay has a problem. */
     private fun call(route: Route, method: String, path: String, body: ByteArray? = null): ByteArray {
         val req = request(route, method, path, body)
-        val (client, tries) = if (route.key == null) http to TRIES else nearHttp to 2
+        val (client, tries) = if (route.ways == null) http to TRIES else route.ways.files to 2
         var attempt = 0
         while (true) {
             val error = try {

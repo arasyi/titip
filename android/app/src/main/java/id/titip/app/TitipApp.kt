@@ -186,7 +186,7 @@ class TitipApp : Application() {
     private var watching = false
     private val checkWays = Runnable { checkWays() }
     private val noAnswer = Runnable {
-        if (relay?.status == Status.CONNECTED) unanswered.toList().forEach { setWay(it, Way.OFFLINE) }
+        if (reachesOthers) unanswered.toList().forEach { setWay(it, Way.OFFLINE) }
     }
 
     /** Asks the other devices how they are connected, again and again while a screen shows it. */
@@ -199,7 +199,7 @@ class TitipApp : Application() {
         main.removeCallbacks(checkWays)
         main.removeCallbacks(noAnswer)
         if (!watching) return unanswered.clear()
-        if (relay?.status == Status.CONNECTED) {
+        if (reachesOthers) {
             for (d in group?.peers.orEmpty()) {
                 unanswered += d.id
                 relay?.tell(d.id, JSONObject().put("kind", "check"))
@@ -221,13 +221,38 @@ class TitipApp : Application() {
         if (watching && ways[from] == Way.OFFLINE && from !in unanswered) checkWays() // it is back
     }
 
+    /** The state of the connection. */
+    val status: Status? get() = relay?.status?.let {
+        if ((it == Status.OFFLINE || it == Status.CONNECTING) && files?.isLocal == true) Status.LOCAL else it
+    }
+
+    /** Whether there is a way to other devices. */
+    private val reachesOthers get() = status == Status.CONNECTED || status == Status.LOCAL
+
     private fun connectionChanged() {
-        val connected = relay?.status == Status.CONNECTED
-        if (connected && !wasConnected) checkWays()
-        if (connected) updates.checkDaily()
-        wasConnected = connected
+        if (relay?.status == Status.CONNECTED) updates.checkDaily()
+        relay?.let { files?.setOnline(it.status == Status.CONNECTED || it.status == Status.JOINING) }
+        reachChanged()
+    }
+
+    private fun reachChanged() {
+        val reaches = reachesOthers
+        if (reaches && !wasConnected) checkWays()
+        wasConnected = reaches
         changed()
     }
+
+    /** A computer nearby has come or gone, or its internet has. */
+    private fun linkChanged() {
+        val r = relay ?: return
+        // If it has lost the internet, so has this phone, perhaps, and does not know it yet.
+        if (r.status == Status.CONNECTED && group?.peers?.any { files?.isCutOff(it.id) == true } == true) r.check()
+        r.goDirect()
+        reachChanged()
+    }
+
+    /** The phone wakes up, or its network has changed. */
+    fun wake() { files?.wake() }
 
     /** Newest first. */
     var transfers = emptyList<Transfer>()
@@ -271,14 +296,14 @@ class TitipApp : Application() {
         if (g != null) start() else changed()
     }
 
-    val statusText get() = relay?.status?.text ?: "Not paired"
+    val statusText get() = status?.text ?: "Not paired"
 
     /** Connects if paired. Call from the foreground, or from a receiver that may start services. */
     fun start() {
         val g = group ?: return
         if (relay == null) {
             val save = { prefs.edit().putString("group", g.json()).apply() }
-            val f = Files(this, g, ::transferChanged).also { files = it }
+            val f = Files(this, g, ::transferChanged, { from, m -> relay?.take(m.put("from", from), true) }, ::linkChanged).also { files = it }
             val b = Browse(this, f, ::mayBrowse, { it in lookers }, { to, m ->
                 if (m.getString("kind") == "answer" && m.optBoolean("done")) {
                     relay?.tellNear(to, m) { id, sealed, other -> f.sendNear(to, id, sealed, other) }
@@ -313,7 +338,7 @@ class TitipApp : Application() {
                     "answer", "progress", "refused" -> answered(from, m)
                     else -> if (m.optJSONObject("ask")?.optString("what") == "ring") ring(from, m) else b.receive(from, m)
                 }
-            })
+            }, f)
                 .also { it.connect() }
         }
         startForegroundService(Intent(this, SyncService::class.java))

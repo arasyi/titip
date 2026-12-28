@@ -101,11 +101,12 @@ class SyncService : Service() {
             current = n
             // A socket stays on the network it was opened on, so move it at once.
             if (switched) app.relay?.connect() else app.relay?.check()
+            app.wake()
         }
     }
 
     private val wake = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { app.relay?.check() }
+        override fun onReceive(c: Context, i: Intent) { app.relay?.check(); app.wake() }
     }
 
     override fun onCreate() {

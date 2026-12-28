@@ -58,6 +58,7 @@ To send files from the phone, share them to Titip from any app, or tap *Send fil
 Received files are saved in Downloads.
 
 Files and pictures go directly between two devices when both are on the same network, and through the relay otherwise.
+When the internet is down, computers and phones on the same network go on without the relay. Only pairing, removing a device, and anything between two phones have to wait.
 Both apps show this for each device and each transfer. *Not connected* means that the device does not answer now. Phones with Android 17 or later, and Macs that have found another computer, ask for a permission first, and *Settings* on the Mac can turn it off.
 Two phones always use the relay, because phones do not accept connections.
 The Mac listens on a random port, for paired devices only. A firewall must let Titip accept connections.
@@ -144,6 +145,7 @@ The Mac app is signed with *Titip Signing* from the login keychain. If that is l
 scripts/e2e.sh                         # private pasteboard, not your clipboard
 scripts/e2e-clips.sh                   # pictures and the history; the same
 scripts/e2e-lan.sh                     # two computers on one network
+scripts/e2e-outage.sh                  # the same without internet
 (cd android && ./gradlew testDebugUnitTest)
 scripts/e2e-android.sh <relay URL>     # emulator only, clears the app's data
 scripts/e2e-browse.sh <relay URL>      # the same
@@ -156,5 +158,6 @@ scripts/e2e-perms.sh <relay URL>      # the same on an emulator
 scripts/e2e-explore.sh <relay URL>     # browses a computer from the phone
 scripts/e2e-control.sh <relay URL>     # controls a computer; the keys go to a file
 scripts/e2e-ring.sh <relay URL>        # lets the emulator ring, and shows its battery
+scripts/e2e-cutoff.sh <relay URL> <folder> [mobile]   # no internet, or only mobile data, on the same network
 scripts/e2e-direct.sh <relay URL>      # loses the local network in the middle of a transfer
 ```

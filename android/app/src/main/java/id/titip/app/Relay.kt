@@ -2,6 +2,7 @@ package id.titip.app
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -17,6 +18,8 @@ const val MAX_TEXT_BYTES = 256 * 1024
 private const val CLIP_TTL_S = 3600L
 private const val FILE_TTL_S = 24L * 3600
 private const val ROSTER_TTL_S = 90L * 24 * 3600
+/** When the relay has not confirmed a message after this, it also goes directly. */
+private const val UNCONFIRMED_MS = 3000L
 private const val REMOVED = 4001
 private const val TAG = "Titip"
 
@@ -24,6 +27,8 @@ enum class Status(val text: String) {
     CONNECTING("Connecting…"),
     CONNECTED("Connected"),
     OFFLINE("Offline, retrying…"),
+    /** Only the app knows this: the relay cannot be reached, but a computer nearby can. */
+    LOCAL("Local network only"),
     REJECTED("Not in a group any more"),
     BAD_CODE("Pairing code not valid"),
     JOINING("Waiting for the other device…"),
@@ -42,15 +47,21 @@ class Relay(
     private val onFile: (from: String, JSONObject, () -> Unit) -> Unit,
     /** Another device asks for something, or offers it. */
     private val onAsk: (from: String, JSONObject) -> Unit,
+    private val near: Files,
 ) {
-    private class Frame(val id: String, val text: String, val done: (Boolean) -> Unit)
+    private class Frame(val id: String, val text: String, val done: (Boolean) -> Unit, val body: String, val keys: JSONObject?) {
+        val since = SystemClock.elapsedRealtime()
+        /** The devices that got it directly, and those it is on its way to. */
+        val got = mutableSetOf<String>()
+        val trying = mutableSetOf<String>()
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .pingInterval(50, TimeUnit.SECONDS)
         .build()
-    private val seen = ArrayDeque(listOfNotNull(lastSeen))
+    private val seen = ArrayDeque(near.cameDirectly + listOfNotNull(lastSeen))
     /** Frames the relay has not accepted yet. A newer one for the same purpose replaces an older one. */
     private val outbox = mutableMapOf<String, Frame>()
     private var ws: WebSocket? = null
@@ -115,12 +126,42 @@ class Relay(
 
     fun stop() {
         drop()
+        main.removeCallbacks(direct)
         // Closing an encrypted connection writes to the network, which the main thread must not do.
         Thread {
             http.connectionPool.evictAll()
             http.dispatcher.executorService.shutdown()
         }.start()
     }
+
+    private val direct = Runnable { goDirect() }
+
+    /**
+     * Sends messages to computers nearby when they may not come through the relay. They keep their
+     * ids, so a computer that gets one both ways ignores the second one.
+     */
+    fun goDirect() {
+        val now = SystemClock.elapsedRealtime()
+        for ((purpose, f) in outbox.toList()) for (to in f.keys?.keys()?.asSequence()?.toList().orEmpty()) {
+            if (to in f.got || to in f.trying) continue
+            if (online && now - f.since < UNCONFIRMED_MS && !near.isCutOff(to)) continue
+            f.trying += to
+            near.deliver(to, f.id, sealed(f.body, f.keys!!.getString(to))) { ok ->
+                f.trying -= to
+                if (ok && outbox[purpose] === f) delivered(purpose, f, to)
+                else if (!ok && near.isLinked(to)) { main.removeCallbacks(direct); main.postDelayed(direct, 3000) }
+            }
+        }
+    }
+
+    private fun delivered(purpose: String, f: Frame, to: String) {
+        f.got += to
+        if (purpose.startsWith("roster-")) return // the relay keeps it for devices that come later
+        if (f.got.size == 1) f.done(true)
+        if (f.keys!!.keys().asSequence().all { it in f.got }) outbox.remove(purpose)
+    }
+
+    private fun sealed(body: String, key: String) = JSONObject().put("body", body).put("key", key).toString()
 
     /** Call when the phone wakes up: finds out quickly whether the connection survived. */
     fun check() {
@@ -223,7 +264,7 @@ class Relay(
     fun tellNear(to: String, message: JSONObject, near: (id: String, sealed: String, other: () -> Unit) -> Unit) {
         val id = randomBytes(16).toHex()
         val (body, keys) = Crypto.sealMessage(group, id, message, listOf(to))
-        near(id, JSONObject().put("body", body).put("key", keys.getString(to)).toString()) { tell(id, body, keys) }
+        near(id, sealed(body, keys.getString(to))) { tell(id, body, keys) }
     }
 
     /** Opens a sealed message that came directly. */
@@ -235,7 +276,14 @@ class Relay(
         null
     }
 
+    /** Directly to a computer nearby, because without internet it takes a while to notice that the relay is gone. */
     private fun tell(id: String, body: String, keys: JSONObject) {
+        val to = keys.keys().next()
+        if (near.isLinked(to)) near.deliver(to, id, sealed(body, keys.getString(to))) { if (!it) tellRelay(id, body, keys) }
+        else tellRelay(id, body, keys)
+    }
+
+    private fun tellRelay(id: String, body: String, keys: JSONObject) {
         if (online) ws?.send(JSONObject().put("t", "msg").put("id", id)
             .put("body", body).put("keys", keys).toString())
     }
@@ -263,8 +311,10 @@ class Relay(
 
     private fun queue(purpose: String, frame: JSONObject, id: String = randomBytes(16).toHex(),
                       done: (Boolean) -> Unit = {}) {
-        val f = Frame(id, frame.put("id", id).toString(), done)
+        val f = Frame(id, frame.put("id", id).toString(), done, frame.optString("body"), frame.optJSONObject("keys"))
         outbox[purpose] = f
+        goDirect()
+        main.postDelayed(direct, UNCONFIRMED_MS + 100)
         if (online && (current || purpose != "clip")) ws?.send(f.text)
     }
 
@@ -299,6 +349,7 @@ class Relay(
             group.invite != null -> Status.BAD_CODE
             else -> Status.REJECTED
         }
+        if (!rejected) goDirect()
         val base = if (rejected) 300_000L else minOf(500L shl minOf(failures, 7), 60_000L)
         failures++
         main.postDelayed(retry, base / 2 + Random.nextLong(base / 2))
@@ -319,30 +370,41 @@ class Relay(
             when (val t = m.optString("t")) {
                 "ack", "err" -> outbox.entries.find { it.value.id == id }?.let {
                     outbox.remove(it.key)
-                    it.value.done(t == "ack")
+                    if (it.value.got.isEmpty() || it.key.startsWith("roster-")) it.value.done(t == "ack")
                 }
-                "msg" -> {
-                    if (id in seen) return
-                    val p = Crypto.openMessage(group, id, m.getString("from"),
-                        m.getString("body"), m.getString("key"))
-                    // Questions are never stored, and [Browse] remembers those that change something.
-                    if (p.getString("kind") !in listOf("ask", "answer", "progress", "check", "route")) seen.addLast(id)
-                    if (seen.size > 1000) seen.removeFirst()
-                    when (p.getString("kind")) {
-                        "clip", "image" -> {
-                            val age = System.currentTimeMillis() - p.getLong("ts")
-                            // Somebody else's device cannot put a text here by itself.
-                            val from = m.getString("from")
-                            val perm = group.perm(from)
-                            val wanted = (perm.clipboard || (p.optBoolean("one") && !perm.guest)) && age <= CLIP_TTL_S * 1000
-                            if (p.getString("kind") == "image") onImage(id, from, p, wanted) { seen.remove(id) }
-                            else if (wanted) onClip(id, from, p)
-                        }
-                        "ask", "answer", "progress", "refused", "fetch", "lan", "offer", "check", "route" -> onAsk(m.getString("from"), p)
-                        "file" -> onFile(m.getString("from"), p) { seen.remove(id) }
-                        "roster" -> adopt(m.getString("from"), p)
-                    }
+                "msg" -> take(m)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "ignored a message: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** A sealed message, through the relay or directly. */
+    fun take(m: JSONObject, direct: Boolean = false) {
+        try {
+            val id = m.getString("id")
+            if (id in seen) return
+            val p = Crypto.openMessage(group, id, m.getString("from"),
+                m.getString("body"), m.getString("key"))
+            // Questions are never stored, and [Browse] remembers those that change something.
+            if (p.getString("kind") !in listOf("ask", "answer", "progress", "check", "route")) {
+                seen.addLast(id)
+                if (direct) near.remember(id)
+            }
+            if (seen.size > 1000) seen.removeFirst()
+            when (p.getString("kind")) {
+                "clip", "image" -> {
+                    val age = System.currentTimeMillis() - p.getLong("ts")
+                    // Somebody else's device cannot put a text here by itself.
+                    val from = m.getString("from")
+                    val perm = group.perm(from)
+                    val wanted = (perm.clipboard || (p.optBoolean("one") && !perm.guest)) && age <= CLIP_TTL_S * 1000
+                    if (p.getString("kind") == "image") onImage(id, from, p, wanted) { seen.remove(id); near.forgetMessage(id) }
+                    else if (wanted) onClip(id, from, p)
                 }
+                "ask", "answer", "progress", "refused", "fetch", "lan", "offer", "check", "route" -> onAsk(m.getString("from"), p)
+                "file" -> onFile(m.getString("from"), p) { seen.remove(id); near.forgetMessage(id) }
+                "roster" -> adopt(m.getString("from"), p)
             }
         } catch (e: Exception) {
             Log.w(TAG, "ignored a message: ${e.javaClass.simpleName}")

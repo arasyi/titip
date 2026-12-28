@@ -154,11 +154,11 @@ class MainActivity : ComponentActivity() {
         val exempt = getSystemService(PowerManager::class.java)
             .isIgnoringBatteryOptimizations(packageName)
         state = if (group == null) UiState(null) else UiState(
-            app.relay?.status ?: Status.CONNECTING,
+            app.status ?: Status.CONNECTING,
             if (group.invite == null) group.peers else emptyList(), !exempt, !app.tileAdded, app.transfers,
             app.allowedBrowsers, Environment.isExternalStorageManager(), lanBlocked(), group.isGuest, group.me.clip,
             group.peers.associate { it.id to group.perm(it.id) },
-            if (app.relay?.status == Status.CONNECTED) app.ways else emptyMap(), app.lookers, app.computers,
+            if (app.status == Status.CONNECTED || app.status == Status.LOCAL) app.ways else emptyMap(), app.lookers, app.computers,
             app.updates.version, app.updates.available, app.updates.busy, app.updates.daily, app.theme,
             app.history.on, app.history.items, app.clipTargets.isNotEmpty(),
             app.abouts, app.ringer.by)

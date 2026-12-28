@@ -125,7 +125,9 @@ impl Http {
         let token = self.token(&method, path);
         let mut attempt = 0;
         loop {
-            let sent = self.client.request(method.clone(), &url)
+            // The relay is the only one with https.
+            let url = if url.starts_with("https:") && crate::config::is_cut_off() { "https://127.0.0.1:1" } else { &url };
+            let sent = self.client.request(method.clone(), url)
                 .bearer_auth(&token).body(body.clone()).send().await;
             let error = match sent {
                 Ok(r) if r.status().is_success() => match r.bytes().await {

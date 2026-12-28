@@ -331,6 +331,7 @@ private fun StatusCard(status: Status, state: UiState, actions: Actions) {
         Status.CONNECTED -> Triple(c.primaryContainer, c.onPrimaryContainer, if (state.clip) "What you copy on your devices appears here."
             else "This phone is not part of the shared clipboard.")
         Status.CONNECTING -> Triple(c.surfaceContainerHigh, c.onSurface, "This usually takes a second.")
+        Status.LOCAL -> Triple(c.primaryContainer, c.onPrimaryContainer, "No internet, but your computer is on this network.")
         Status.OFFLINE -> Triple(c.surfaceContainerHigh, c.onSurface, "Reconnects by itself.")
         Status.JOINING -> Triple(c.surfaceContainerHigh, c.onSurface, "Keep the pairing code open on the other device.")
         Status.REJECTED -> Triple(c.errorContainer, c.onErrorContainer, "This phone was removed. Pair it again to keep syncing.")
@@ -341,7 +342,7 @@ private fun StatusCard(status: Status, state: UiState, actions: Actions) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(background).padding(20.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(10.dp).clip(CircleShape).background(when (status) {
-                Status.CONNECTED -> Good
+                Status.CONNECTED, Status.LOCAL -> Good
                 Status.REJECTED, Status.BAD_CODE -> c.error
                 else -> Waiting
             }))

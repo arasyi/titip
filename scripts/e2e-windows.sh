@@ -17,7 +17,7 @@ B join <"$tmp/code" >/dev/null && wait $p && ok paired || no pairing
 a=$(B devices | awk '!/this device/{print $1; exit}'); b=$(A devices | awk '!/this device/{print $1; exit}')
 head -c 3000000 /dev/urandom >"$tmp/one.bin"; cp "$tmp/one.bin" "$tmp/shared/two.bin"; echo deep >"$tmp/shared/deep/x.txt"; echo secret >"$tmp/shared/marked.txt"; attrib +h "$(w "$tmp/shared/marked.txt")"
 B share "$(w "$tmp/shared")" >/dev/null; for what in browse control pointer; do B allow "$a" $what on >/dev/null; done
-B listen "$(w "$tmp/in")" >"$tmp/b.out" 2>"$tmp/b.log" & l=$!; expect "one listens" 20 'grep -q connected "$tmp/b.log"'; sleep 2
+(export TITIP_HOME; TITIP_HOME=$(w "$tmp/b"); exec "$bin" listen "$(w "$tmp/in")") >"$tmp/b.out" 2>"$tmp/b.log" & l=$!; expect "one listens" 20 'grep -q connected "$tmp/b.log"'; sleep 2
 echo "Grüße from A" | A send 2>/dev/null; expect "a text arrives" 10 'grep -q "Grüße from A" "$tmp/b.out"'
 A send-file "$(w "$tmp/one.bin")" "$b" 2>"$tmp/how"; expect "a file arrives" 10 'cmp -s "$tmp/one.bin" "$tmp/in/one.bin"'; grep -q "local network" "$tmp/how" && ok "directly" || no "not directly: $(cat "$tmp/how")"
 A ask "$b" '{"what":"list","path":"shared","sort":"name"}' >"$tmp/list" 2>/dev/null; grep -q two.bin "$tmp/list" && ! grep -q marked "$tmp/list" && ok "a folder is listed, without what is hidden" || no "list: $(cat "$tmp/list")"
@@ -28,9 +28,9 @@ kill $l; wait $l 2>/dev/null
 # The app itself, first new, then as the second device.
 shot() { powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \$b=[Windows.Forms.SystemInformation]::VirtualScreen; \$i=New-Object Drawing.Bitmap \$b.Width,\$b.Height; [Drawing.Graphics]::FromImage(\$i).CopyFromScreen(\$b.Location,[Drawing.Point]::Empty,\$b.Size); \$i.Save('$(w "$out/$1.png")')"; }
 mkdir -p "$tmp/c"; TITIP_HOME=$(w "$tmp/c") "$bin" 2>"$out/new.log" & app=$!; sleep 12; kill -0 $app 2>/dev/null && ok "the app starts" || no "the app ended: $(cat "$out/new.log")"; shot new; kill $app; wait $app 2>/dev/null
-TITIP_HOME=$(w "$tmp/b") "$bin" 2>"$out/app.log" & app=$!; sleep 6; TITIP_HOME=$(w "$tmp/b") "$bin" restarted 2>/dev/null & sleep 1
+TITIP_HOME=$(w "$tmp/b") "$bin" 2>"$out/app.log" & app=$!; sleep 6; kill -0 $app 2>/dev/null && ok "it runs as the second device" || no "it ended: $(cat "$out/app.log")"; TITIP_HOME=$(w "$tmp/b") "$bin" 2>/dev/null; sleep 6; shot second
 echo "copied on another device" | A send 2>/dev/null; expect "the app puts a text on the clipboard" 15 '[[ $(powershell -NoProfile -Command Get-Clipboard) == "copied on another device"* ]]'
-A listen "$(w "$tmp/in")" >"$tmp/a.out" 2>/dev/null & l=$!; sleep 4; powershell -NoProfile -Command "Set-Clipboard 'copied in Windows'"; expect "and sends what is copied here" 15 'grep -q "copied in Windows" "$tmp/a.out"'
+(export TITIP_HOME; TITIP_HOME=$(w "$tmp/a"); exec "$bin" listen "$(w "$tmp/in")") >"$tmp/a.out" 2>/dev/null & l=$!; sleep 4; powershell -NoProfile -Command "Set-Clipboard 'copied in Windows'"; expect "and sends what is copied here" 15 'grep -q "copied in Windows" "$tmp/a.out"'
 powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; [Windows.Forms.Clipboard]::SetImage((New-Object Drawing.Bitmap 40,30))"; expect "also a picture" 20 'grep -q "^image" "$tmp/a.out"'
 kill $l; wait $l 2>/dev/null; sleep 14; shot app; TITIP_HOME=$(w "$tmp/b") "$bin" autostart on; TITIP_HOME=$(w "$tmp/b") reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' //v Titip >/dev/null && ok "it can start with Windows" || no autostart; "$bin" autostart off
 printf quit >"$tmp/b/signal"; expect "it ends when it is asked to" 10 '! kill -0 $app 2>/dev/null'

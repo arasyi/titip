@@ -959,8 +959,14 @@ impl App {
             .with_inner_size(LogicalSize::new(920.0, 640.0))
             .with_min_inner_size(LogicalSize::new(720.0, 480.0))
             .with_visible(!hidden)
-            .with_theme(self.settings.theme())
-            .build(target)?;
+            .with_theme(self.settings.theme());
+        #[cfg(windows)]
+        let window = {
+            use tao::{dpi::PhysicalSize, platform::windows::{IconExtWindows, WindowBuilderExtWindows}, window::Icon};
+            let icon = |n| Icon::from_resource(1, Some(PhysicalSize::new(n, n))).ok(); // from build.rs
+            window.with_window_icon(icon(32)).with_taskbar_icon(icon(48))
+        };
+        let window = window.build(target)?;
         let (ipc, drop_) = (self.proxy.clone(), self.proxy.clone());
         // Next to the settings. Otherwise Windows makes a folder beside the program.
         #[cfg(windows)]

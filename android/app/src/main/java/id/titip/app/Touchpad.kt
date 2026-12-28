@@ -1,10 +1,14 @@
 package id.titip.app
 
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -14,11 +18,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -26,6 +37,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.text.BreakIterator
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** A tap this soon after another one belongs to it. */
 private const val AGAIN_MS = 280L
@@ -79,52 +92,136 @@ private fun Modifier.fingers(tapped: () -> Unit, act: (Array<Any>) -> Unit) = po
     }
 }
 
+/** Keys that are held together with another one. */
+enum class Modifiers(val key: String, val text: String) { CONTROL("control", "Ctrl"), OPTION("option", "Option"), COMMAND("command", "Cmd"), SHIFT("shift", "Shift") }
+
+/** Stands at the start of the field, because a keyboard does not say that somebody deletes in an empty one. */
+private const val START = "\u200B"
+private const val LATE_MS = 700
+
+/** Turns what happens to a text field into keys, at once. */
+class Typing(private val act: (Array<out Any>) -> Unit) {
+    private val empty = TextFieldValue(START, TextRange(1))
+    var field by mutableStateOf(empty)
+        private set
+    /** True if it stays until it is turned off, instead of only for the next key. */
+    val held = mutableStateMapOf<Modifiers, Boolean>()
+    private val text get() = field.text.replace(START, "")
+    /** What was in the field when it was emptied. Some keyboards finish their last word only then, and bring it back. */
+    private var before = ""
+    private var emptied = 0L
+
+    fun clear(was: String = text) {
+        if (was.isNotEmpty()) { before = was; emptied = SystemClock.elapsedRealtime() }
+        field = empty
+    }
+
+    fun hold(m: Modifiers) {
+        clear()
+        when (held[m]) { null -> held[m] = false; false -> held[m] = true; true -> held.remove(m) }
+    }
+
+    private fun together(): List<String> = Modifiers.entries.filter { it in held }.map { it.key }
+        .also { held.entries.filter { !it.value }.map { it.key }.forEach(held::remove) }
+
+    /** A key or a click. What was typed before is then somewhere else. */
+    fun press(a: Array<out Any>) {
+        clear()
+        act(if (a[0] == "press" || a[0] == "click") together().let { if (it.isEmpty()) a else arrayOf(*a, it) } else a)
+    }
+
+    fun change(new: TextFieldValue) {
+        val all = new.text.replace(START, "")
+        if (SystemClock.elapsedRealtime() - emptied > LATE_MS) before = ""
+        val now = if (before.isNotEmpty()) all.removePrefix(before) else all
+        if (START !in new.text && now == text) act(arrayOf("press", "delete")) // nothing here to delete, but maybe there
+        val (gone, added) = edits(text, now)
+        repeat(gone) { act(arrayOf("press", "delete")) }
+        if (added.isNotEmpty() && held.isNotEmpty()) {
+            val first = letters(added)[0]
+            act(arrayOf("press", if (first == " ") "space" else first.lowercase(), together()))
+            added.drop(first.length).let { if (it.isNotEmpty()) act(arrayOf("type", it)) }
+            return clear(all)
+        }
+        if (added.isNotEmpty()) act(arrayOf("type", added))
+        field = if (START in new.text && now == all) new else TextFieldValue(START + now, TextRange(1 + now.length))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ColumnScope.Touchpad(x: Control) {
     val view = LocalView.current
     val c = MaterialTheme.colorScheme
-    var typed by remember { mutableStateOf(Nothing) }
-    // After a click or another key, what was typed before is somewhere else.
-    val other = { a: Array<out Any> -> typed = Nothing; x.act(*a) }
-    LaunchedEffect(x.error) { if (x.error != null) typed = Nothing }
+    val typing = remember(x) { Typing { x.act(*it) } }
+    LaunchedEffect(x.error) { if (x.error != null) typing.clear() }
     val tick = { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); Unit }
     Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp)).background(c.surfaceContainerHigh)
-        .semantics { contentDescription = "Touchpad" }.fingers(tick) { if (it[0] == "move" || it[0] == "scroll") x.act(*it) else other(it) }, contentAlignment = Alignment.Center) {
+        .semantics { contentDescription = "Touchpad" }.fingers(tick) { if (it[0] == "move" || it[0] == "scroll") x.act(*it) else typing.press(it) },
+        contentAlignment = Alignment.Center) {
         Text("Tap to click, with two fingers for a right click.\nMove two fingers to scroll.\nTap, then hold and move to drag.",
             Modifier.padding(24.dp), c.onSurfaceVariant, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
     }
     @Composable
-    fun RowScope.Small(text: String, label: String, vararg act: Any) = FilledTonalButton({ tick(); other(act) },
-        Modifier.weight(1f).fillMaxHeight().semantics { contentDescription = label }, shape = RoundedCornerShape(16.dp), contentPadding = PaddingValues(4.dp)) {
-        Text(text, maxLines = 1)
+    fun Key(modifier: Modifier, text: String, label: String, vararg act: Any) = Pressed(modifier, text, label, c.secondaryContainer, c.onSecondaryContainer, true) {
+        tick(); typing.press(act)
     }
-    Row(Modifier.fillMaxWidth().height(56.dp), Arrangement.spacedBy(8.dp)) {
-        Small("Left", "Left click", "click", "left", 1)
-        Small("Right", "Right click", "click", "right", 1)
+    Row(Modifier.fillMaxWidth().height(52.dp), Arrangement.spacedBy(8.dp)) {
+        Key(Modifier.weight(1f), "Left", "Left click", "click", "left", 1)
+        Key(Modifier.weight(1f), "Right", "Right click", "click", "right", 1)
     }
-    Row(Modifier.fillMaxWidth().height(48.dp), Arrangement.spacedBy(8.dp)) {
-        Small("Esc", "Escape key", "press", "escape")
-        Small("Tab", "Tab key", "press", "tab")
-        Small("Delete", "Delete key", "press", "delete")
-        Small("Return", "Return key", "press", "return")
+    Row(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(16.dp)).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+        val small = Modifier.widthIn(min = 48.dp)
+        @Composable
+        fun Hold(m: Modifiers) {
+            val on = typing.held[m]
+            Pressed(small.semantics { stateDescription = when (on) { null -> "Off"; false -> "For the next key"; true -> "On" } }, m.text, "${m.text} key",
+                when (on) { null -> c.surfaceContainerHighest; false -> c.primaryContainer; true -> c.primary },
+                when (on) { null -> c.onSurface; false -> c.onPrimaryContainer; true -> c.onPrimary }, false) { tick(); typing.hold(m) }
+        }
+        Key(small, "Esc", "Escape key", "press", "escape")
+        Key(small, "Tab", "Tab key", "press", "tab")
+        Hold(Modifiers.CONTROL)
+        for ((text, name) in listOf("←" to "left", "↑" to "up", "↓" to "down", "→" to "right")) Key(Modifier.width(40.dp), text, "Arrow $name", "press", name)
+        Hold(Modifiers.COMMAND)
+        Hold(Modifiers.OPTION)
+        Hold(Modifiers.SHIFT)
+        for ((text, name) in listOf("Home" to "home", "End" to "end", "PgUp" to "page-up", "PgDn" to "page-down")) Key(small, text, "$text key", "press", name)
     }
-    OutlinedTextField(typed, { new ->
-        val now = new.text.replace(START, "")
-        if (START !in new.text && now == typed.text.replace(START, "")) x.act("press", "delete") // nothing here to delete, but maybe there
-        val (gone, added) = edits(typed.text.replace(START, ""), now)
-        repeat(gone) { x.act("press", "delete") }
-        if (added.isNotEmpty()) x.act("type", added)
-        typed = if (START in new.text) new else TextFieldValue(START + now, TextRange(1 + now.length))
-    }, Modifier.fillMaxWidth().semantics { contentDescription = "Keyboard" },
+    // The keyboard of the phone has these.
+    if (!WindowInsets.isImeVisible) Row(Modifier.fillMaxWidth().height(44.dp), Arrangement.spacedBy(8.dp)) {
+        Key(Modifier.weight(1f), "Delete", "Delete key", "press", "delete")
+        Key(Modifier.weight(1f), "Return", "Return key", "press", "return")
+    }
+    OutlinedTextField(typing.field, typing::change, Modifier.fillMaxWidth().semantics { contentDescription = "Keyboard" },
         label = { Text("Type on ${x.app ?: "the computer"}", maxLines = 1) }, singleLine = true, shape = RoundedCornerShape(24.dp),
         // What a keyboard corrects by itself is not welcome in a terminal.
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Go),
-        keyboardActions = KeyboardActions(onGo = { typed = Nothing; x.act("press", "return") }))
+        keyboardActions = KeyboardActions(onGo = { typing.press(arrayOf("press", "return")) }))
 }
 
-/** Stands at the start of the field, because a keyboard does not say that somebody deletes in an empty one. */
-private const val START = "\u200B"
-private val Nothing = TextFieldValue(START, TextRange(1))
+/** A key that repeats while it is held, and does nothing when somebody only swipes across it. */
+@Composable
+private fun Pressed(modifier: Modifier, text: String, label: String, back: Color, front: Color, repeats: Boolean, act: () -> Unit) {
+    val now by rememberUpdatedState(act)
+    val scope = rememberCoroutineScope()
+    var down by remember { mutableStateOf(false) }
+    Box(modifier.fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(if (down) front.copy(alpha = 0.16f).compositeOver(back) else back)
+        .semantics(mergeDescendants = true) { contentDescription = label; role = Role.Button; onClick { now(); true } }
+        .pointerInput(repeats) {
+            detectTapGestures(onPress = {
+                down = true
+                var many = false
+                val job = if (repeats) scope.launch { delay(400); many = true; while (true) { now(); delay(70) } } else null
+                val done = tryAwaitRelease()
+                job?.cancel()
+                down = false
+                if (done && !many) now()
+            })
+        }.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+        Text(text, Modifier.clearAndSetSemantics {}, front, maxLines = 1, style = MaterialTheme.typography.labelLarge)
+    }
+}
 
 private fun letters(s: String): List<String> {
     val b = BreakIterator.getCharacterInstance().apply { setText(s) }

@@ -35,6 +35,8 @@ const NONE: u64 = 0;
 const SHIFT: u64 = 0x2_0000;
 const COMMAND: u64 = 0x10_0000;
 const OPTION: u64 = 0x8_0000;
+const CONTROL: u64 = 0x4_0000;
+const FN: u64 = 0x80_0000;
 const ARROW: u64 = 0xA0_0000; // what a real arrow key has: on the number pad, with fn
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -174,8 +176,8 @@ pub fn press(name: &str) -> Result<String, String> {
 enum Act {
     Move(f64, f64),
     Scroll(f64, f64),
-    /// With the right button if true, and as the first, second or third click in a row.
-    Click(bool, i64),
+    /// With the right button if true, as the first, second or third click in a row, and with these modifiers.
+    Click(bool, i64, u64),
     /// Holds the left button, to drag something.
     Down,
     Up,
@@ -183,26 +185,73 @@ enum Act {
     Press(u16, u64),
 }
 
+/// The key of a letter or sign on an American keyboard. Shortcuts go by the key.
+fn code(c: &str) -> Option<(u16, u64)> {
+    const KEYS: [&str; 51] = ["a", "s", "d", "f", "h", "g", "z", "x", "c", "v", "", "b", "q", "w", "e", "r", "y", "t", "1", "2", "3", "4", "6",
+        "5", "=", "9", "7", "-", "8", "0", "]", "o", "u", "[", "i", "p", "", "l", "j", "'", "k", ";", "\\", ",", "/", "n", "m", ".", "", "space", "`"];
+    match c {
+        "" => None,
+        "+" => Some((24, SHIFT)),
+        "?" => Some((44, SHIFT)),
+        _ => KEYS.iter().position(|k| *k == c).map(|i| (i as u16, NONE)),
+    }
+}
+
+/// Modifiers by name, as flags.
+fn modifiers(v: &Value) -> u64 {
+    v.as_array().map_or(NONE, |a| a.iter().fold(NONE, |f, m| f | match m.as_str() {
+        Some("control") => CONTROL,
+        Some("option") => OPTION,
+        Some("command") => COMMAND,
+        Some("shift") => SHIFT,
+        _ => NONE,
+    }))
+}
+
+/// Does something while modifiers are held. Some things, such as switching apps, only work if they are really pressed.
+fn holding(flags: u64, post: bool, act: impl FnOnce() -> bool) -> bool {
+    let keys: Vec<_> = [(59, CONTROL), (58, OPTION), (55, COMMAND), (56, SHIFT)].into_iter().filter(|k| flags & k.1 != 0).collect();
+    let mut on = NONE;
+    let mut ok = true;
+    for (code, flag) in &keys {
+        on |= flag;
+        ok &= event(Key::Plain(*code, on), true, post);
+    }
+    ok &= act();
+    for (code, flag) in keys.iter().rev() {
+        on &= !flag;
+        ok &= event(Key::Plain(*code, on), false, post);
+    }
+    ok
+}
+
 fn act(v: &Value) -> Option<Act> {
     let n = |i: usize| v[i].as_f64().filter(|n| n.is_finite()).map(|n| n.clamp(-5000.0, 5000.0));
     Some(match v[0].as_str()? {
         "move" => Act::Move(n(1)?, n(2)?),
         "scroll" => Act::Scroll(n(1)?, n(2)?),
-        "click" => Act::Click(v[1] == "right", v[2].as_i64().unwrap_or(1).clamp(1, 3)),
+        "click" => Act::Click(v[1] == "right", v[2].as_i64().unwrap_or(1).clamp(1, 3), modifiers(&v[3])),
         "down" => Act::Down,
         "up" => Act::Up,
         "type" => Act::Type(v[1].as_str()?.chars().take(5000).collect()),
-        "press" => match v[1].as_str()? {
-            "return" => Act::Press(36, NONE),
-            "tab" => Act::Press(48, NONE),
-            "delete" => Act::Press(51, NONE),
-            "escape" => Act::Press(53, NONE),
-            "left" => Act::Press(123, ARROW),
-            "right" => Act::Press(124, ARROW),
-            "down" => Act::Press(125, ARROW),
-            "up" => Act::Press(126, ARROW),
-            _ => return None,
-        },
+        "press" => {
+            let (code, flags) = match v[1].as_str()? {
+                "return" => (36, NONE),
+                "tab" => (48, NONE),
+                "delete" => (51, NONE),
+                "escape" => (53, NONE),
+                "home" => (115, FN),
+                "page-up" => (116, FN),
+                "end" => (119, FN),
+                "page-down" => (121, FN),
+                "left" => (123, ARROW),
+                "right" => (124, ARROW),
+                "down" => (125, ARROW),
+                "up" => (126, ARROW),
+                c => code(c)?,
+            };
+            Act::Press(code, flags | modifiers(&v[2]))
+        }
         _ => return None,
     })
 }
@@ -256,14 +305,15 @@ const LOST: Duration = Duration::from_secs(12);
 /// Makes the events of an act, and passes them on if `post`. `at` is where the pointer is.
 fn perform(a: &Act, at: &mut NSPoint, held: bool, post: bool) -> bool {
     // SAFETY: the events are valid while they are used, and only what was created here is released.
-    let give = |e: *mut CGEvent, fields: &[(u32, i64)]| unsafe {
+    let send = |e: *mut CGEvent, fields: &[(u32, i64)], flags: u64| unsafe {
         if e.is_null() { return false }
         for (f, v) in fields { CGEventSetIntegerValueField(e, *f, *v) }
-        CGEventSetFlags(e, NONE);
+        CGEventSetFlags(e, flags);
         if post { CGEventPost(0, e) }
         CFRelease(e.cast());
         true
     };
+    let give = |e, fields: &[(u32, i64)]| send(e, fields, NONE);
     // SAFETY: these take numbers only.
     let mouse = |kind, at, button| unsafe { CGEventCreateMouseEvent(std::ptr::null(), kind, at, button) };
     const CLICKS: u32 = 1;
@@ -277,13 +327,13 @@ fn perform(a: &Act, at: &mut NSPoint, held: bool, post: bool) -> bool {
         // Like a wheel: macOS turns this around for natural scrolling, so that it follows the fingers.
         // SAFETY: takes numbers only.
         Act::Scroll(x, y) => give(unsafe { CGEventCreateScrollWheelEvent2(std::ptr::null(), 0, 2, -y.round() as i32, -x.round() as i32, 0) }, &[]),
-        Act::Click(right, n) => {
+        Act::Click(right, n, flags) => {
             let (down, up, button) = if *right { (3, 4, 1) } else { (1, 2, 0) };
-            give(mouse(down, *at, button), &[(CLICKS, *n)]) && give(mouse(up, *at, button), &[(CLICKS, *n)])
+            holding(*flags, post, || [down, up].iter().all(|kind| send(mouse(*kind, *at, button), &[(CLICKS, *n)], *flags)))
         }
         Act::Down => give(mouse(1, *at, 0), &[(CLICKS, 1)]),
         Act::Up => give(mouse(2, *at, 0), &[(CLICKS, 1)]),
-        Act::Press(code, flags) => event(Key::Plain(*code, *flags), true, post) && event(Key::Plain(*code, *flags), false, post),
+        Act::Press(code, flags) => holding(*flags, post, || [true, false].iter().all(|down| event(Key::Plain(*code, *flags), *down, post))),
         Act::Type(text) => pieces(text).iter().all(|p| {
             if p.is_empty() { return perform(&Act::Press(36, NONE), at, held, post) }
             [true, false].iter().all(|down| {
@@ -354,12 +404,15 @@ mod tests {
     #[test]
     fn a_finger_can_do_everything() {
         let acts = [json!(["move", 3, -4.5]), json!(["scroll", 0, 12]), json!(["click", "left", 2]), json!(["click", "right"]), json!(["down"]),
-            json!(["up"]), json!(["type", "Grüße 👋, a long text with more than twenty letters\nand a line"]), json!(["press", "delete"])];
+            json!(["up"]), json!(["type", "Grüße 👋, a long text with more than twenty letters\nand a line"]), json!(["press", "delete"]), json!(["press", "tab", ["command"]]), json!(["click", "left", 1, ["command"]])];
         let mut at = pointer();
         for a in &acts {
             assert!(perform(&act(a).unwrap(), &mut at, false, false), "{a}"); // made, but not carried out
         }
-        assert_eq!(act(&json!(["click", "right"])), Some(Act::Click(true, 1)));
+        assert_eq!(act(&json!(["click", "right"])), Some(Act::Click(true, 1, NONE)));
+        assert_eq!(act(&json!(["press", "c", ["control"]])), Some(Act::Press(8, CONTROL)));
+        assert_eq!(act(&json!(["press", "space", ["command", "shift"]])), Some(Act::Press(49, COMMAND | SHIFT)));
+        assert_eq!((code("0"), code("k"), code("."), code("`"), code("é"), code("")), (Some((29, 0)), Some((40, 0)), Some((47, 0)), Some((50, 0)), None, None));
         assert_eq!(act(&json!(["move", "far", 1])), None);
         assert_eq!(act(&json!(["format"])), None);
         assert_eq!(act(&json!("move")), None);

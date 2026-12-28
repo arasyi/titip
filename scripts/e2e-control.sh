@@ -37,16 +37,18 @@ acts() { [[ "$(tr '\n' ' ' <$TITIP_KEYS)" == "$1"* ]]; }
 at() { $adb shell input $*; }
 tap Touchpad; expect "the touchpad needs its own permission" 8 'has "Touchpad and keyboard"'; shot 8-touchpad-refused
 stop; $bin allow $phone pointer on; serve; expect "which can be given" 12 '! has "Touchpad and keyboard"'; shot 8-touchpad
-: >$TITIP_KEYS; at tap 540 1000; expect "a tap clicks" 5 'acts "Click(false, 1) "'
+: >$TITIP_KEYS; at tap 540 1000; expect "a tap clicks" 5 'acts "Click(false, 1, 0) "'
 sleep 1; : >$TITIP_KEYS; at swipe 300 700 800 1000 300; expect "a finger moves the pointer" 5 'acts "Move("'
 awk -F'[(,)]' '{x+=$2;y+=$3} END{exit !(x>150&&y>80&&x>y)}' $TITIP_KEYS && echo "ok    the right way, in $(grep -c . $TITIP_KEYS) steps" || { echo "FAIL  $(cat $TITIP_KEYS)"; fail=1; }
-: >$TITIP_KEYS; $adb shell "input tap 540 1000 & sleep 0.12; input swipe 540 1000 800 1200 300; wait"; expect "a tap and a finger that stays drags" 5 'acts "Click(false, 1) Down Move(" && [[ $(tail -1 $TITIP_KEYS) == Up ]]'
-: >$TITIP_KEYS; tap "Right click"; tap "Return key"; expect "the buttons work" 5 'acts "Click(true, 1) Press(36, 0) "'
+: >$TITIP_KEYS; $adb shell "input tap 540 1000 & sleep 0.12; input swipe 540 1000 800 1200 300; wait"; expect "a tap and a finger that stays drags" 5 'acts "Click(false, 1, 0) Down Move(" && [[ $(tail -1 $TITIP_KEYS) == Up ]]'
+: >$TITIP_KEYS; tap "Right click"; tap "Return key"; expect "the buttons work" 5 'acts "Click(true, 1, 0) Press(36, 0) "'
 : >$TITIP_KEYS; tap "Keyboard"; $adb shell input text "ls%s-lx"; typed() { sed -nE 's/^Type\("(.*)"\)$/\1/p' $TITIP_KEYS | tr -d '\n'; }
 expect "letters are typed at once" 6 '[[ $(typed) == "ls -lx" ]]'; shot 8-typing
 : >$TITIP_KEYS; key DEL; expect "a deleted one, too" 5 'acts "Press(51, 0) "'
 : >$TITIP_KEYS; key ENTER; expect "and Enter runs it" 5 'acts "Press(36, 0) "'
 : >$TITIP_KEYS; key DEL; expect "also with nothing in the field" 5 'acts "Press(51, 0) "'; $adb shell input text "x"; expect "and it goes on" 5 'acts "Press(51, 0) Type(\"x\") "'
+: >$TITIP_KEYS; tap "Ctrl key"; $adb shell input text "cd"; expect "Ctrl goes with the next key only" 5 'acts "Press(8, 262144) Type(\"d\") "'
+: >$TITIP_KEYS; tap "Arrow up"; tap "Cmd key"; tap "Cmd key"; $adb shell input text "ab"; expect "and Cmd stays when it is tapped twice" 5 'acts "Press(126, 10485760) Press(0, 1048576) Press(11, 1048576) "'; shot 8-held; tap "Cmd key"
 $adb shell input keyevent BACK; sleep 1; tap Media
 direct=$(grep -c 'answered directly' $TITIP_HOME/log); [[ $TITIP_LAN == on && $direct -eq 0 ]] && { echo "FAIL  no key went directly"; fail=1; } || echo "ok    $direct answers went directly, local network $TITIP_LAN"
 : >$TITIP_KEYS; stop; tap Mute; expect "a missing computer is noticed" 12 'has "does not answer"'; sleep 8

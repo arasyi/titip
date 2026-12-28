@@ -104,7 +104,8 @@ The keys go to the app in front, which the phone shows at the top.
 macOS ties this permission to the signature of the app. Run `scripts/signing-cert.sh` once to make a certificate for Titip in your keychain, which `scripts/install-mac.sh` then uses, so the permission stays when you install a new build.
 Without it, macOS asks again after every update.
 
-*Touchpad* moves the pointer, clicks, scrolls, drags and types. What you type arrives letter by letter, and Enter presses Return. It needs *Touchpad and keyboard* in the settings of the phone on the Mac, which is separate because it allows everything that you can do there.
+*Touchpad* moves the pointer, clicks, scrolls, drags and types. What you type arrives letter by letter, and Enter presses Return.
+The row above the keyboard has arrows and other keys. *Ctrl*, *Cmd*, *Option* and *Shift* apply to the next key or click, for example Ctrl and C; tap one twice to keep it on. Shortcuts go by the keys of an American keyboard. It needs *Touchpad and keyboard* in the settings of the phone on the Mac, which is separate because it allows everything that you can do there.
 On the local network it follows the finger closely. Through Cloudflare it lags behind a little.
 
 ## Find a phone

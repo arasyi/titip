@@ -170,11 +170,12 @@ The touchpad and the keyboard have a permission of their own, because they can d
 |---|---|
 | `["move",<x>,<y>]` | Moves the pointer by this many points. |
 | `["scroll",<x>,<y>]` | The fingers moved this far to scroll, in pixels. The direction is the one that is set on the computer. |
-| `["click","left" or "right",<n>]` | A click, the `n`th in a row. |
+| `["click","left" or "right",<n>,[<modifier>]]` | A click, the `n`th in a row. |
 | `["down"]`, `["up"]` | Holds the left button, and lets go of it. |
 | `["type",<text>]` | Types a text. |
-| `["press",<name>]` | `return`, `tab`, `delete`, `escape`, `left`, `right`, `up` or `down`. |
+| `["press",<name>,[<modifier>]]` | `return`, `tab`, `delete`, `escape`, `left`, `right`, `up`, `down`, `home`, `end`, `page-up`, `page-down`, `space`, or a letter, digit or sign of an American keyboard. |
 
+The modifiers `control`, `option`, `command` and `shift` can be left out.
 Unknown acts are left out, and an empty list only asks whether this is allowed.
 A phone has one such question open at a time, so that nothing arrives in the wrong order, and joins the movements in between.
 While the button is held it asks at least every 5 seconds. The computer lets go after 12 seconds without a question.

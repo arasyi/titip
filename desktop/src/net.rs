@@ -1416,7 +1416,6 @@ impl Client {
                 let hash = hex::encode(Sha256::digest(token));
                 self.queue("invite".into(), random_hex::<16>(),
                     json!({"t": "invite", "hash": hash, "ttl": INVITE_TTL_S}));
-                (self.emit)(Event::Invite(self.cfg.pairing(&secret)));
                 let expires = now_ms() + INVITE_TTL_S * 1000;
                 self.invite = Some(Invite { secret, expires, used_by: None, guest });
             }
@@ -1720,6 +1719,12 @@ impl Client {
                 }
                 if t == "err" {
                     eprintln!("relay refused {purpose}: {}", s("code"));
+                } else if purpose == "invite" {
+                    // Not earlier: a device that is quick would be refused.
+                    if let Some(i) = self.invite.as_mut().filter(|i| i.used_by.is_none()) {
+                        i.expires = now_ms() + INVITE_TTL_S * 1000;
+                        (self.emit)(Event::Invite(self.cfg.pairing(&i.secret)));
+                    }
                 } else if purpose == "clip" {
                     self.clip = None;
                     if !told { (self.emit)(Event::Sent) }

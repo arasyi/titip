@@ -679,6 +679,9 @@ impl App {
             Do::CancelSetup => {}
             Do::Invite => {
                 self.invite_guest = false;
+                if self.status.0 != Status::On {
+                    self.notice = "The code appears as soon as the server can be reached.".into();
+                }
                 self.command(Cmd::Invite(false));
             }
             Do::InviteAs { guest } => {

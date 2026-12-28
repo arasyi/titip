@@ -51,6 +51,24 @@ mkfifo "$tmp/keyb"; python3 "$tmp/keyb.py" <"$tmp/keyb" & exec 9>"$tmp/keyb"; ty
 # GNOME starts with the overview, which would get the keys.
 leave() { gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.freedesktop.DBus.Properties.Set org.gnome.Shell OverviewActive "<false>" >/dev/null 2>>"$out/shot.log"; sleep 1; }
 leave
+# The title bar is as dark as the page, also with a theme that GTK does not find, which it then draws light.
+cat >"$tmp/dark.py" <<'P'
+import sys, gi
+gi.require_version('GdkPixbuf', '2.0')
+from gi.repository import GdkPixbuf
+p = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1]); d = p.get_pixels()
+at = [d[y * p.get_rowstride() + x * p.get_n_channels()] < 100 for x, y in ((300, 96), (900, 600))]
+print({(True, True): 'dark', (False, False): 'light'}.get(tuple(at), 'mixed'))
+P
+scheme() { gsettings set org.gnome.desktop.interface color-scheme "$1"; sleep 1.5; }
+look() { shot "$2"; local is; is=$(python3 "$tmp/dark.py" "$out/$2.png"); [[ $is == "$3" ]] && ok "$1" || no "$1: $is"; }
+gsettings set org.gnome.desktop.interface gtk-theme not-installed; scheme prefer-dark
+(export TITIP_HOME=$tmp/t1; exec "$bin") 2>/dev/null & t=$!; sleep 4; leave; look "the title bar is dark with the page" dark dark
+scheme default; look "and light with it" light light; kill $t; wait $t 2>/dev/null
+mkdir "$tmp/t2"; echo '{"theme":"dark"}' >"$tmp/t2/settings.json"
+(export TITIP_HOME=$tmp/t2; exec "$bin") 2>/dev/null & t=$!; sleep 4; leave; scheme prefer-dark; scheme default; look "dark that was chosen in Titip stays" own-dark dark; kill $t; wait $t 2>/dev/null
+gsettings reset org.gnome.desktop.interface gtk-theme
+
 # A Wayland window that copies with F7, pastes with F8, copies a picture with F9, and writes down what it gets.
 cat >"$tmp/win.py" <<'P'
 import sys, gi

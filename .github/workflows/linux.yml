@@ -11,14 +11,16 @@ on:
 permissions: { contents: read }
 concurrency: { group: "linux-${{ github.ref }}-${{ inputs.tag }}", cancel-in-progress: true }
 jobs:
-  build:
+  # Side by side, because the package alone takes three minutes.
+  test:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     container: { image: "fedora:44", options: --privileged }
     defaults: { run: { shell: bash } }
+    env: { CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0" } # a small cache is there sooner
     steps:
       - run: >
-          dnf -qy install git tar zstd cargo rust gcc rpm-build nodejs npm which procps-ng curl
+          dnf -qy install git tar zstd cargo rust gcc nodejs npm which procps-ng curl
           webkit2gtk4.1-devel gtk3-devel dbus-devel
           gnome-shell gnome-remote-desktop xorg-x11-server-Xwayland xclip wl-clipboard python3-dbusmock python3-gobject
           dbus-daemon xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber gdb
@@ -28,7 +30,7 @@ jobs:
           path: |
             ~/.cargo/registry
             desktop/target
-          key: "linux-${{ hashFiles('desktop/Cargo.lock') }}"
+          key: "linux-test-${{ hashFiles('desktop/Cargo.lock') }}"
       - run: cargo --version && cargo test && cargo build
         working-directory: desktop
       - run: npm ci
@@ -37,6 +39,22 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: linux-shots, path: /tmp/shots, retention-days: 3 }
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: { image: "fedora:44", options: --privileged }
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: dnf -qy install git tar zstd cargo rust gcc rpm-build nodejs npm which procps-ng curl webkit2gtk4.1-devel gtk3-devel dbus-devel
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            desktop/target
+          key: "linux-package-${{ hashFiles('desktop/Cargo.lock') }}"
+      - run: npm ci
+        working-directory: relay
       - run: scripts/build-linux.sh "${VERSION:-0.0.1}"
         env: { VERSION: "${{ inputs.version }}" }
       - run: scripts/test-linux-package.sh desktop/target/Titip.rpm

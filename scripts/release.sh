@@ -35,7 +35,7 @@ run=""; for i in {1..200}; do
   [[ -n $run ]] || run=$(gh run list --repo $repo --workflow $o.yml --limit 10 --json databaseId,displayTitle -q ".[]|select(.displayTitle|endswith(\"$tag\"))|.databaseId")
   [[ -n $run && $(gh run view $run --repo $repo --json status -q .status) == completed ]] && break; sleep 10
 done
-gh run download $run --repo $repo -n $o-app -D $win || { echo "the $o app was not built: run $run. --without-$o leaves it out"; exit 1; }
+[[ $(gh run view $run --repo $repo --json conclusion -q .conclusion) == success ]] && gh run download $run --repo $repo -n $o-app -D $win || { echo "the $o app was not built: run $run. --without-$o leaves it out"; exit 1; }
 done
 # The source is not public. This also looks for the key of the relay, if it is here.
 check=$(mktemp -d); unzip -qo android/app/build/outputs/apk/release/app-release.apk -d $check/apk; cp -R desktop/target/Titip.app $win/*(N) $check/

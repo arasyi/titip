@@ -21,6 +21,7 @@ private const val ROSTER_TTL_S = 90L * 24 * 3600
 /** When the relay has not confirmed a message after this, it also goes directly. */
 private const val UNCONFIRMED_MS = 3000L
 private const val REMOVED = 4001
+private const val LOOK_MS = 20_000L
 private const val TAG = "Titip"
 
 enum class Status(val text: String) {
@@ -59,7 +60,6 @@ class Relay(
     private val main = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .pingInterval(50, TimeUnit.SECONDS)
         .build()
     private val seen = ArrayDeque(near.cameDirectly + listOfNotNull(lastSeen))
     /** Frames the relay has not accepted yet. A newer one for the same purpose replaces an older one. */
@@ -71,6 +71,20 @@ class Relay(
     private var left: (() -> Unit)? = null // set while leaving the group
     private val retry = Runnable { connect() }
     private val checkFailed = Runnable { connect() }
+    private val quiet = KeepAlive()
+    private var heard = 0L
+    /** Runs only while the phone is awake for another reason, and costs nothing until the connection was quiet for long. */
+    private val look = object : Runnable {
+        override fun run() {
+            if (!online) return
+            if (!quiet.asked && SystemClock.elapsedRealtime() - heard >= quiet.every) {
+                quiet.ask()
+                check(10_000)
+            }
+            main.postDelayed(this, LOOK_MS)
+        }
+    }
+    private val unsent = Runnable { if (online && outbox.isNotEmpty()) check() }
     private val join = Runnable { askToJoin() }
 
     var status = Status.CONNECTING
@@ -99,6 +113,8 @@ class Relay(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 ifCurrent {
                     failures = 0
+                    heard = SystemClock.elapsedRealtime()
+                    main.postDelayed(look, LOOK_MS)
                     status = if (group.invite == null) Status.CONNECTED else Status.JOINING
                     // The answer comes after all stored messages. A text must wait for that, because one
                     // of them can say that a device does not share the clipboard any more.
@@ -127,6 +143,7 @@ class Relay(
     fun stop() {
         drop()
         main.removeCallbacks(direct)
+        main.removeCallbacks(unsent)
         // Closing an encrypted connection writes to the network, which the main thread must not do.
         Thread {
             http.connectionPool.evictAll()
@@ -163,11 +180,17 @@ class Relay(
 
     private fun sealed(body: String, key: String) = JSONObject().put("body", body).put("key", key).toString()
 
-    /** Call when the phone wakes up: finds out quickly whether the connection survived. */
-    fun check() {
+    /** The phone uses another network now. A connection stays on the network it was opened on. */
+    fun moved() { quiet.reset(); connect() }
+
+    /** The phone wakes up, which happens often. */
+    fun awake() { if (!online || SystemClock.elapsedRealtime() - heard > 60_000) check() }
+
+    /** Finds out quickly whether the connection survived. */
+    fun check(patience: Long = 5000) {
         if (!online) return connect()
         main.removeCallbacks(checkFailed)
-        main.postDelayed(checkFailed, 5000)
+        main.postDelayed(checkFailed, patience)
         ws?.send("ping")
     }
 
@@ -315,6 +338,9 @@ class Relay(
         outbox[purpose] = f
         goDirect()
         main.postDelayed(direct, UNCONFIRMED_MS + 100)
+        // Perhaps the connection is gone, and nobody has noticed.
+        main.removeCallbacks(unsent)
+        main.postDelayed(unsent, 8000)
         if (online && (current || purpose != "clip")) ws?.send(f.text)
     }
 
@@ -335,6 +361,8 @@ class Relay(
         main.removeCallbacks(retry)
         main.removeCallbacks(checkFailed)
         main.removeCallbacks(join)
+        main.removeCallbacks(look)
+        quiet.lost()
         ws?.cancel()
         ws = null
         return ++session
@@ -357,6 +385,8 @@ class Relay(
 
     private fun receive(text: String) {
         main.removeCallbacks(checkFailed)
+        heard = SystemClock.elapsedRealtime()
+        quiet.answered()
         if (text == "pong") {
             if (!current) {
                 current = true

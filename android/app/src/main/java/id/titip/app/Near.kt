@@ -15,6 +15,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.NetworkInterface
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
@@ -31,6 +32,18 @@ class Ways(base: OkHttpClient, network: Network?) {
     val linkOffline: OkHttpClient = files.newBuilder().readTimeout(35, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build()
 }
 
+private fun ipv4(s: String): Int? {
+    val p = s.split('.').map { it.toIntOrNull()?.takeIf { n -> n in 0..255 } ?: return null }
+    return if (p.size == 4) p.fold(0) { a, n -> (a shl 8) or n } else null
+}
+
+/** Whether an IPv4 address belongs to the network with this address and prefix length. */
+fun inNet(ip: String, net: String, prefix: Int): Boolean {
+    val a = ipv4(ip) ?: return false
+    val b = ipv4(net) ?: return false
+    return prefix == 0 || (a xor b) ushr (32 - prefix) == 0
+}
+
 /** Knows the Wi-Fi. Without internet there, Android uses mobile data for everything that does not ask for the Wi-Fi. */
 class Wifi(context: Context, private val changed: () -> Unit) : ConnectivityManager.NetworkCallback() {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
@@ -38,6 +51,32 @@ class Wifi(context: Context, private val changed: () -> Unit) : ConnectivityMana
 
     /** The Wi-Fi, if it has to be asked for. */
     val beside get() = network?.takeIf { it != manager.activeNetwork }
+
+    /**
+     * Whether a computer with this address can be near now. With mobile data alone it cannot, and looking
+     * for it would only keep the radio on. It can be in the hotspot of this phone, or behind a VPN.
+     */
+    fun canBeNear(ip: String): Boolean {
+        val mobile = mutableSetOf<String?>()
+        @Suppress("DEPRECATION") // there is no other way to ask for all of them at once
+        for (n in manager.allNetworks) {
+            val has = manager.getNetworkCapabilities(n) ?: continue
+            val link = manager.getLinkProperties(n) ?: continue
+            val vpn = has.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            if (!vpn && has.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) { mobile += link.interfaceName; continue }
+            for (r in link.routes) {
+                val to = r.destination
+                // A VPN for everything says nothing about home networks, but it may have addresses of its own.
+                if (vpn && to.prefixLength == 0 && !inNet(ip, "100.64.0.0", 10)) continue
+                if (inNet(ip, to.address.hostAddress.orEmpty(), to.prefixLength)) return true
+            }
+            if (vpn) mobile += link.interfaceName
+        }
+        return try {
+            NetworkInterface.getNetworkInterfaces()?.asSequence().orEmpty().filter { it.isUp && !it.isLoopback && it.name !in mobile }
+                .any { i -> i.interfaceAddresses.any { inNet(ip, it.address?.hostAddress.orEmpty(), it.networkPrefixLength.toInt()) } }
+        } catch (e: IOException) { false }
+    }
 
     init {
         manager.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),
@@ -67,6 +106,7 @@ class Link(
     private var looking = false
     private var stopped = false
     private var failures = 0
+    private var looked = 0L
     private val got = LinkedHashSet<String>() // not confirmed yet
     private val known = ArrayDeque<String>()
     private val again = Runnable { start() }
@@ -88,6 +128,7 @@ class Link(
         main.removeCallbacks(again)
         if (looking || stopped || call != null) return
         looking = true
+        looked = SystemClock.elapsedRealtime()
         find { open ->
             looking = false
             if (stopped) return@find
@@ -144,8 +185,8 @@ class Link(
         start()
     }
 
-    /** Looks for the computer now, if there is no connection. */
-    fun wake() { if (call == null) renew() }
+    /** Looks for the computer once, if there is no connection. The phone wakes up often, so it does not begin anew. */
+    fun wake() { if (call == null && SystemClock.elapsedRealtime() - looked > 10_000) start() }
 
     fun stop() {
         stopped = true

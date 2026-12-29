@@ -21,7 +21,7 @@ The relay forwards encrypted messages between members and cannot read them.
 
 Unknown devices get status 401.
 A new connection replaces an older one from the same device.
-Clients keep the connection alive with WebSocket protocol pings.
+Clients keep the connection alive with WebSocket protocol pings. Phones send the text frame `ping` instead, and only after 4 minutes without any message, because each one keeps the mobile radio on for seconds.
 The text frame `ping` is answered with `pong`, for clients that need to check the connection at once.
 After connecting, the `pong` follows all stored messages. Clients wait for it before they send a clipboard text, so that they know the newest roster.
 A close frame means the connection is over: do not wait for TCP to end.

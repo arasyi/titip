@@ -105,14 +105,13 @@ class SyncService : Service() {
             // The first call only reports the network already in use.
             val switched = current != null && current != n
             current = n
-            // A socket stays on the network it was opened on, so move it at once.
-            if (switched) app.relay?.connect() else app.relay?.check()
+            if (switched) app.relay?.moved() else app.relay?.check()
             app.wake()
         }
     }
 
     private val wake = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { app.relay?.check(); app.wake() }
+        override fun onReceive(c: Context, i: Intent) { app.relay?.awake(); app.wake() }
     }
 
     override fun onCreate() {

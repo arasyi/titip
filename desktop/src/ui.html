@@ -317,7 +317,14 @@ function check(always) {
   if (now && (always || now !== checkedFor)) send("check");
   checkedFor = now;
 }
-setInterval(() => check(true), 15000);
+// Each question wakes the phones and keeps their radio on, so only while somebody is here.
+let here = Date.now();
+for (const e of ["pointermove", "pointerdown", "keydown", "wheel", "focus"]) addEventListener(e, () => {
+  const away = Date.now() - here > 120000;
+  here = Date.now();
+  if (away) check(true);
+}, { passive: true, capture: true });
+setInterval(() => { if (Date.now() - here < 120000) check(true) }, 15000);
 document.addEventListener("visibilitychange", () => check(true));
 
 const INFO = { mine: "It shares the clipboard, and can add and remove devices.",

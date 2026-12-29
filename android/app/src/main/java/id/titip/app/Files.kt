@@ -266,7 +266,7 @@ class Files(
         val net = wifi.beside
         val other = net?.let { n -> (beside?.takeIf { it.first == n } ?: (n to Ways(http, n)).also { beside = it }).second }
         // Not for the addresses of a VPN.
-        val tries = addresses[device].orEmpty().flatMap { a ->
+        val tries = addresses[device].orEmpty().filter { wifi.canBeNear(it.removePrefix("http://").substringBefore(':')) }.flatMap { a ->
             listOfNotNull(other.takeIf { !a.startsWith("http://100.") }, usual).map { Route(a, key, device, it) }
         }
         val found = tries.find { r ->

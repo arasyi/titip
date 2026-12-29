@@ -34,6 +34,8 @@ broken() {
   grep -q "local network" $TITIP_HOME/how && { echo "FAIL  $name was not interrupted"; fail=1; }
   $adb logcat -d -s Titip | grep -q "not possible directly" && echo "ok    $name was interrupted halfway" || { echo "FAIL  $name: not halfway"; fail=1; }
   rule -D; }
+# The first time, the phone does not know the addresses of the computer yet.
+$bin ask $phone '{"what":"list","path":"Pictures/d","sort":"name"}' >/dev/null 2>&1; sleep 3
 broken "from the phone" $bin get $phone Pictures/d/from.bin $TITIP_HOME/in
 [[ $(sum < $TITIP_HOME/in/from.bin) == $($adb exec-out cat /sdcard/Pictures/d/from.bin | sum) ]] && echo "ok    it is intact" || { echo "FAIL  from.bin"; fail=1; }
 sleep 11 # the phone tries the direct way again after 10 seconds

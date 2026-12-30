@@ -1,12 +1,14 @@
 #!/bin/zsh
 # Makes a release: tests, builds, signs, and publishes it, so that installed apps offer the update.
 # The keys stay on this computer, in ~/.titip-release and in the login keychain.
-# Usage: scripts/release.sh <version> <what is new, in a sentence> [--dry-run] [--without-windows] [--without-linux]
+# Usage: scripts/release.sh <version> <what is new, in a sentence> [--dry-run] [--without-windows] [--without-linux] [--windows=<file>]
 # GitHub builds the Windows and the Linux app. If it cannot, for example because its free minutes are used up, leave them out:
 # those computers then keep their version, and the page does not offer it.
+# --windows publishes this file, built earlier on GitHub, because Windows Security judges every build anew: it is the one that was tried.
 set -eu
 others=(windows linux); [[ " $* " == *" --without-windows "* ]] && others=(${others:#windows}); [[ " $* " == *" --without-linux "* ]] && others=(${others:#linux})
-set -- ${${@:#--without-windows}:#--without-linux}
+tried=${${(M)@:#--windows=*}#--windows=}; [[ -z $tried ]] || { [[ -f $tried ]] || { echo "no such file: $tried"; exit 1; }; tried=${tried:A}; others=(${others:#windows}); }
+set -- ${${${@:#--without-windows}:#--without-linux}:#--windows=*}
 root=${0:A:h:h}; cd $root; v=${1:?version, such as 0.2.0}; notes=${2:?what is new}
 keys=$HOME/.titip-release; repo=arasyi/titip; out=$root/dist/$v; work=$root/dist/work
 [[ $v =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] || { echo "not a version: $v"; exit 1; }
@@ -29,7 +31,7 @@ sed -i '' "s/versionCode = .*/versionCode = $((n[1]*10000 + n[2]*100 + n[3]))/; 
 (cd relay && npm test >/dev/null)
 (cd android && ./gradlew --quiet testDebugUnitTest assembleRelease)
 scripts/install-mac.sh --build-only
-win=$(mktemp -d)
+win=$(mktemp -d); [[ -z $tried ]] || cp $tried $win/Titip.exe
 for o in $others; do
 run=""; for i in {1..200}; do
   [[ -n $run ]] || run=$(gh run list --repo $repo --workflow $o.yml --limit 10 --json databaseId,displayTitle -q ".[]|select(.displayTitle|endswith(\"$tag\"))|.databaseId")

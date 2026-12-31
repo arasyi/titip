@@ -53,7 +53,7 @@ s=$SECONDS; TITIP_BATCH= $bin get-folder $phone Pictures/large $TITIP_HOME/in ||
 [[ $(shasum -a 256 < $TITIP_HOME/in/large/large.bin) == $($adb exec-out cat /sdcard/Pictures/large/large.bin | shasum -a 256) ]] && echo "ok    a large file arrives intact" || { echo "FAIL  large"; fail=1; }
 $adb shell rm -r /sdcard/Pictures/large
 
-$bin get-folder $phone Pictures/slow $TITIP_HOME/in 2>$TITIP_HOME/slow.log & g=$!; sleep 6
+$bin get-folder $phone Pictures/slow $TITIP_HOME/in 2>$TITIP_HOME/slow.log & g=$!; sleep ${CUT:-6}
 $adb shell cmd connectivity airplane-mode enable; sleep 5
 kill -0 $g 2>/dev/null || { echo "FAIL  finished before the network was cut"; fail=1; }
 $adb shell cmd connectivity airplane-mode disable

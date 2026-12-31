@@ -313,7 +313,7 @@ class TitipApp : Application() {
                 if (m.getString("kind") == "answer" && m.optBoolean("done")) {
                     relay?.tellNear(to, m) { id, sealed, other -> f.sendNear(to, id, sealed, other) }
                 } else relay?.tell(to, m)
-            }, { m, ids -> relay?.sendFile(m, ids) })
+            }, { m, ids, news -> relay?.sendFile(m, ids, news) })
                 .also { browse = it }
             Remote({ to, m ->
                 relay?.tellNear(to, m) { id, sealed, other ->
@@ -459,8 +459,8 @@ class TitipApp : Application() {
             return opened()
         }
         var left = uris.size
-        for (u in uris) f.send(u, targets, { if (--left == 0) opened() }) { m, ids ->
-            relay?.sendFile(if (dir != null) m.put("dir", dir) else m, ids)
+        for (u in uris) f.send(u, targets, { if (--left == 0) opened() }) { m, ids, news ->
+            relay?.sendFile(if (dir != null) m.put("dir", dir) else m, ids, news)
             // The other device needs a moment to fetch it; then show it.
             if (dir != null) for (ms in listOf(1500L, 5000L)) main.postDelayed({ explorer?.takeIf { it.device == to && it.picked.isEmpty() }?.refresh() }, ms)
         }

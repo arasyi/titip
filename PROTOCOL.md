@@ -69,8 +69,14 @@ A file is cut into chunks of 1 MiB, and chunk `n` is sent as the raw bytes `nonc
 An empty file has one empty chunk.
 
 1. The sender announces the size and the recipients: `POST` with `{"to":[<device>...],"size":<bytes>}`. Status 413 means larger than 200 MiB, 507 that more than 1 GiB would be waiting.
-2. It uploads each chunk with `PUT .../<file id>/<n>`, then sends the `file` message.
+2. It uploads each chunk with `PUT .../<file id>/<n>`, then sends the `file` message. If the answer to `POST` was `early`, it can send the message before the chunks. It does not do that for pictures and for files of up to 3 chunks.
 3. Each recipient fetches the chunks with `GET .../<file id>/<n>`, checks the total size, and confirms with `DELETE .../<file id>`.
+
+Both sides begin with 3 chunks at once, and go up to 8 while each takes less than 1.5 seconds.
+
+A chunk that is not there yet is held for up to 8 seconds until it arrives. Then the answer is status 503 with `not here yet`, and the recipient asks again.
+When nothing has arrived for 3 minutes, the relay deletes the unfinished file.
+Status 410 for a `PUT` means that every recipient has confirmed the file already, for example because it had come directly, so the rest is not needed.
 
 The relay deletes the file once every recipient has confirmed, when the sender deletes it, or after 24 hours.
 Status 404 means it is gone.

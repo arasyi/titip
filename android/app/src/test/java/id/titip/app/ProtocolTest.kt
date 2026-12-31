@@ -61,6 +61,7 @@ class ProtocolTest {
             ".bashrc" to "bashrc", ".." to "file", "" to "file", "a\nb?.txt" to "a_b_.txt", "x/" to "file")) {
             assertEquals(want, safeName(given))
         }
+        assertEquals(listOf(4, 8, 5, 3), listOf(3 to 400L, 8 to 400L, 5 to 2000L, 8 to 7000L).map { (n, ms) -> nextLimit(n, 8, ms) })
         assertEquals(listOf(1, 1, 1, 2), listOf(0L, 1L, CHUNK.toLong(), CHUNK + 1L).map(::chunkCount))
     }
 

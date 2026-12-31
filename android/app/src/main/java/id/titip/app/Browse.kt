@@ -165,7 +165,7 @@ class Browse(
     private val allowed: (String) -> Boolean,
     private val readonly: (String) -> Boolean,
     private val tell: (String, JSONObject) -> Unit, // on the main thread
-    private val announce: (JSONObject, List<String>) -> Unit,
+    private val announce: Announce,
 ) {
     private class Asked(val by: String, var done: Long = 0, var direct: Boolean? = null)
 

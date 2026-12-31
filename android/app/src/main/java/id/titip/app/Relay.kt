@@ -272,9 +272,15 @@ class Relay(
         tellChanges()
     }
 
-    /** Announces a file that has been uploaded. */
-    fun sendFile(message: JSONObject, to: List<String>) =
-        sendMessage("file-" + message.getString("file").take(27), FILE_TTL_S, message, to = to)
+    /** Announces a file on the relay, or takes that back if it could not be sent yet. */
+    fun sendFile(message: JSONObject, to: List<String>, news: News) {
+        val slot = "file-" + message.getString("file").take(27)
+        when (news) {
+            News.TELL -> sendMessage(slot, FILE_TTL_S, message, to = to)
+            News.FAILED -> outbox.remove(slot)
+            News.ENDED -> {}
+        }
+    }
 
     /** Sends a message that only matters now, to one device. */
     fun tell(to: String, message: JSONObject) {

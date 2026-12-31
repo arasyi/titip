@@ -208,7 +208,38 @@ test("a file reaches each recipient once and is then deleted", async () => {
   await quiet(await connect(room, b)); // not announced again
   assert.equal(await (await http(room, c, "GET", `${f}/1`)).text(), "tail");
   assert.equal(await st(c, "DELETE", f), 204);
-  assert.equal(await st(a, "PUT", `${f}/1`, "x"), 404);
+  assert.equal(await st(a, "PUT", `${f}/1`, "x"), 410);
+});
+
+test("a file can be fetched while it is still being uploaded", async () => {
+  const { room, a, b } = await pair(), f = hex(16), g = hex(16), size = 2 * 1024 * 1024 + 5;
+  const said = await http(room, a, "POST", f, JSON.stringify({ to: [b.device], size }));
+  assert.equal(await said.text(), "early");
+  let here = false;
+  const parts = [2, 1].map(async (n) => {
+    const r = await http(room, b, "GET", `${f}/${n}`);
+    assert.ok(here, "it waited");
+    return r.text();
+  });
+  await new Promise((r) => setTimeout(r, 500));
+  here = true;
+  await http(room, a, "PUT", `${f}/1`, "one");
+  await http(room, a, "PUT", `${f}/2`, "two");
+  assert.deepEqual(await Promise.all(parts), ["two", "one"]);
+  // Phones wait 10 seconds for an answer to begin, so this one says in time that nothing has come.
+  const start = Date.now(), none = await http(room, b, "GET", `${f}/0`);
+  assert.equal(none.status, 503);
+  assert.equal(await none.text(), "not here yet");
+  assert.ok(Date.now() - start > 7000 && Date.now() - start < 9500);
+  assert.equal((await http(room, b, "GET", `${f}/3`)).status, 404); // beyond the end
+
+  // Whoever waits is told when the sender cancels.
+  await http(room, a, "POST", g, JSON.stringify({ to: [b.device], size }));
+  const wait = http(room, b, "GET", `${g}/0`), began = Date.now();
+  await new Promise((r) => setTimeout(r, 300));
+  await http(room, a, "DELETE", g);
+  assert.equal((await wait).status, 404);
+  assert.ok(Date.now() - began < 3000);
 });
 
 test("a file that went directly is not announced again once it is confirmed", async () => {

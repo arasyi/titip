@@ -14,6 +14,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    sync::atomic::{AtomicBool, Ordering},
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -149,7 +150,10 @@ pub enum Cmd {
     /// From the client's own transfer tasks.
     Offer { file: Arc<Outgoing>, to: Vec<String>, dir: Option<String> },
     /// `to` are the devices that did not take it directly, and `near` whether it was put on the one that is left.
-    Uploaded { file: Arc<Outgoing>, to: Vec<String>, dir: Option<String>, near: bool, ok: bool },
+    /// The relay has begun to take a file, and its recipients can already fetch it.
+    Uploading { file: Arc<Outgoing>, to: Vec<String>, dir: Option<String> },
+    /// `told`: the recipients have heard of it.
+    Uploaded { file: Arc<Outgoing>, to: Vec<String>, dir: Option<String>, near: bool, ok: bool, told: bool },
     /// Whether a file that was offered has been fetched.
     Taken { from: String, file: String, ok: bool, bundle: bool },
     /// Whether a device can be reached directly.
@@ -270,6 +274,10 @@ struct Serving {
 }
 
 pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+
+fn file_slot(id: &str) -> String {
+    format!("file-{}", &id[..27])
+}
 
 /// The id becomes part of a path and a URL.
 fn is_file_id(file: &str) -> bool {
@@ -1095,6 +1103,13 @@ impl Client {
     }
 
     /// Takes a file off the relay.
+    /// Tells the recipients where they get a file.
+    fn tell_file(&mut self, f: &Outgoing, to: &[String], dir: Option<String>, near: bool) {
+        let p = Plain::File { file: f.id.clone(), name: f.name.clone(), size: f.size, key: f.key, dir,
+            bundle: f.bundle, lan: near };
+        self.queue_message(file_slot(&f.id), FILE_TTL_S, &p, Some(to));
+    }
+
     fn forget_file(&self, file: String) {
         if let Ok(http) = Http::new(&self.cfg) {
             tokio::spawn(async move { http.drop_file(&file).await });
@@ -1380,7 +1395,8 @@ impl Client {
                 self.fetching.insert(file.clone(), (on.clone(), t, now_ms()));
                 self.queue_live(format!("fetch-{file}"), &on, &Plain::Fetch { file, path, items: None });
             }
-            Cmd::Uploaded { file: f, to, dir, near, ok } => {
+            Cmd::Uploading { file, to, dir } => self.tell_file(&file, &to, dir, false),
+            Cmd::Uploaded { file: f, to, dir, near, ok, told } => {
                 self.active -= 1;
                 self.sending.remove(&f.id);
                 if let Some(i) = &f.image {
@@ -1389,11 +1405,10 @@ impl Client {
                     } else if (i.one || self.newest.as_ref() == Some(&f.id)) && now_ms() < i.ts + CLIP_TTL_S * 1000 {
                         self.unsent.push(f);
                     }
+                } else if told {
+                    if !ok { self.outbox.remove(&file_slot(&f.id)); }
                 } else if ok && !to.is_empty() {
-                    let slot = format!("file-{}", &f.id[..27]);
-                    let p = Plain::File { file: f.id.clone(), name: f.name.clone(), size: f.size, key: f.key, dir,
-                        bundle: f.bundle, lan: near };
-                    self.queue_message(slot, FILE_TTL_S, &p, Some(&to));
+                    self.tell_file(&f, &to, dir, near);
                 }
             }
             Cmd::Downloaded { message, done } => {
@@ -1613,6 +1628,7 @@ impl Client {
         tokio::spawn(async move {
             let _turn = match turns { Some(t) => t.acquire_owned().await.ok(), None => None };
             let all = to.clone();
+            let told = AtomicBool::new(false);
             // First directly, then through the relay for those that did not take it.
             let work = async {
             let (mut to, mut began) = (to, false);
@@ -1643,7 +1659,7 @@ impl Client {
             // One that had begun to take a large file could not go on, for example because its disk is full.
             if let (true, [d]) = (nearby && !(large && began), &to[..]) && let Some(http) = near.find(d).await {
                 let http = if large { http.patient() } else { http };
-                put = http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok((n, true)))).await.is_ok();
+                put = http.upload(&f.path, &f.id, &f.key, &to, f.size, || (), |n| report(Ok((n, true)))).await.is_ok();
                 if !put { near.failed(d) }
             }
             let r = if direct || put { Ok(()) } else if large {
@@ -1651,7 +1667,11 @@ impl Client {
                 Err(anyhow::anyhow!(if began { format!("{who} could not take all of it. Check its connection and its free space.") }
                     else { format!("{who} did not take it. Files over 200 MB need the same network, and the newest Titip there.") }))
             } else {
-                http.upload(&f.path, &f.id, &f.key, &to, f.size, |n| report(Ok((n, false)))).await
+                let early = || if f.image.is_none() {
+                    told.store(true, Ordering::Relaxed);
+                    let _ = own.send(Cmd::Uploading { file: f.clone(), to: to.clone(), dir: dir.clone() });
+                };
+                http.upload(&f.path, &f.id, &f.key, &to, f.size, early, |n| report(Ok((n, false)))).await
             };
             (r, to, put, direct || put)
             };
@@ -1674,7 +1694,7 @@ impl Client {
                 let _ = own.send(Cmd::Serve { to: d.clone(), file: f.id.clone(), got: Err(format!("{e:#}")) });
             }
             serving.lock().unwrap().remove(&f.id);
-            let _ = own.send(Cmd::Uploaded { ok: r.is_ok(), file: f, to, dir, near: put });
+            let _ = own.send(Cmd::Uploaded { ok: r.is_ok(), file: f, to, dir, near: put, told: told.into_inner() });
         });
     }
 

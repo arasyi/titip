@@ -15,6 +15,8 @@ const SEAL = 28; // nonce and tag around every encrypted chunk
 const MAX_FILE = 200 * CHUNK;
 const MAX_STORED = 1024 * CHUNK;
 const FILE_TTL = 24 * 3600 * 1000;
+const HOLD = 8000; // phones give up on an answer that takes 10 seconds to begin
+const STALLED = 180_000; // a sender has usually given up long before
 const DEVICE = /^[0-9a-f]{16}$/;
 const HEX32 = /^[0-9a-f]{64}$/;
 
@@ -46,6 +48,10 @@ export default {
 
 export class Room extends DurableObject<RelayEnv> {
   private sql = this.ctx.storage.sql;
+  // About files that are fetched while they are still being uploaded. Not stored, so it can be lost at any time.
+  private active = new Map<string, number>(); // when something last arrived
+  private taken = new Set<string>(); // confirmed by all recipients before the upload ended
+  private waiters = new Map<string, Set<() => void>>();
 
   constructor(ctx: DurableObjectState, env: RelayEnv) {
     super(ctx, env);
@@ -153,7 +159,9 @@ export class Room extends DurableObject<RelayEnv> {
       this.sql.exec("INSERT INTO files VALUES (?, ?, ?, ?, ?)",
         id, me, f.size, JSON.stringify(to), Date.now() + FILE_TTL);
       await this.scheduleCleanup();
-      return new Response(null, { status: 201 });
+      this.active.set(id, Date.now());
+      // Tells the sender that the recipients may already hear about the file.
+      return new Response("early", { status: 201 });
     }
 
     const f = find();
@@ -163,6 +171,7 @@ export class Room extends DurableObject<RelayEnv> {
       return new Response(null, { status: 204 });
     }
     const waiting: string[] = f ? JSON.parse(f.waiting) : [];
+    if (!f && req.method === "PUT" && this.taken.has(id)) return fail(410, "every recipient has it");
     if (!f || (f.sender !== me && !waiting.includes(me))) return fail(404, "no such file");
 
     if (req.method === "DELETE" && !chunk) {
@@ -174,16 +183,33 @@ export class Room extends DurableObject<RelayEnv> {
     const n = Number(chunk);
     if (req.method === "PUT") {
       if (f.sender !== me) return fail(403, "not the sender");
+      this.active.set(id, Date.now());
       const data = await req.arrayBuffer();
       if (n >= Math.max(1, Math.ceil(f.size / CHUNK)) || data.byteLength > CHUNK + SEAL)
         return fail(413, "bad chunk");
-      if (!find()) return fail(404, "no such file"); // removed while the body arrived
+      if (!find()) // removed while the body arrived
+        return this.taken.has(id) ? fail(410, "every recipient has it") : fail(404, "no such file");
       this.sql.exec("INSERT OR REPLACE INTO chunks VALUES (?, ?, ?)", id, n, data);
+      this.active.set(id, Date.now());
+      this.wake(id);
       return new Response(null, { status: 204 });
     }
     if (req.method === "GET") {
-      const row = this.sql.exec("SELECT data FROM chunks WHERE file = ? AND n = ?", id, n).toArray()[0];
-      return row ? new Response(row.data as ArrayBuffer) : fail(404, "no such chunk");
+      if (n >= Math.max(1, Math.ceil(f.size / CHUNK))) return fail(404, "no such chunk");
+      const until = Date.now() + HOLD;
+      while (true) {
+        const row = this.sql.exec("SELECT data FROM chunks WHERE file = ? AND n = ?", id, n).toArray()[0];
+        if (row) return new Response(row.data as ArrayBuffer);
+        if (!find()) return fail(404, "no such file");
+        // Without a memory of it, the sender has probably been away for long already.
+        if (!this.active.has(id)) this.active.set(id, Date.now() - STALLED + 30_000);
+        if (Date.now() - this.active.get(id)! > STALLED) {
+          this.dropFile(id);
+          return fail(404, "no such file");
+        }
+        if (Date.now() >= until) return fail(503, "not here yet");
+        await this.arrival(id, until - Date.now());
+      }
     }
     return fail(405, "bad method");
   }
@@ -192,7 +218,11 @@ export class Room extends DurableObject<RelayEnv> {
 
   private fileDone(id: string, waiting: string[], device: string): void {
     const left = waiting.filter((d) => d !== device);
-    if (!left.length) return this.dropFile(id);
+    if (!left.length) {
+      this.taken.add(id);
+      if (this.taken.size > 100) this.taken.delete(this.taken.values().next().value!);
+      return this.dropFile(id);
+    }
     this.sql.exec("UPDATE files SET waiting = ? WHERE id = ?", JSON.stringify(left), id);
     this.forgetSlot(id, device);
   }
@@ -204,10 +234,29 @@ export class Room extends DurableObject<RelayEnv> {
     this.sql.exec("DELETE FROM slots WHERE slot = ? AND keys = '{}'", slot);
   }
 
+  /** Waits until a chunk of a file arrives or the file is removed, but not longer than [ms]. */
+  private arrival(id: string, ms: number): Promise<void> {
+    return new Promise((done) => {
+      const all = this.waiters.get(id) ?? new Set();
+      this.waiters.set(id, all);
+      const timer = setTimeout(() => { all.delete(go); done(); }, ms);
+      const go = () => { clearTimeout(timer); done(); };
+      all.add(go);
+    });
+  }
+
+  private wake(id: string): void {
+    const all = this.waiters.get(id);
+    this.waiters.delete(id);
+    all?.forEach((go) => go());
+  }
+
   private dropFile(id: string): void {
+    this.active.delete(id);
     this.sql.exec("DELETE FROM files WHERE id = ?", id);
     this.sql.exec("DELETE FROM chunks WHERE file = ?", id);
     this.sql.exec("DELETE FROM slots WHERE slot = ?", Room.fileSlot(id));
+    this.wake(id);
   }
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {

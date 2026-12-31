@@ -483,8 +483,8 @@ mod tests {
         fs::write(dir.join("a.bin"), &data).unwrap();
         let f = Outgoing::new(dir.join("a.bin")).unwrap();
         let to = [mac.device.clone()];
-        assert!(as_stranger.upload(&f.path, &f.id, &f.key, &to, f.size, |_| {}).await.is_err());
-        as_phone.upload(&f.path, &f.id, &f.key, &to, f.size, |_| {}).await.unwrap();
+        assert!(as_stranger.upload(&f.path, &f.id, &f.key, &to, f.size, || (), |_| {}).await.is_err());
+        as_phone.upload(&f.path, &f.id, &f.key, &to, f.size, || (), |_| {}).await.unwrap();
         for (http, want) in [(&as_stranger, false), (&as_phone, false), (&as_mac, true)] {
             let r = http.download(&dir, "b.bin", &f.id, &f.key, f.size, |_| {}).await;
             assert_eq!(r.is_ok_and(|p| fs::read(p).unwrap() == data), want);
@@ -504,7 +504,7 @@ mod tests {
         // A device that was removed
         mac.devices.pop();
         lan.set_group(&mac);
-        assert!(as_phone.upload(&f.path, &f.id, &f.key, &to, f.size, |_| {}).await.is_err());
+        assert!(as_phone.upload(&f.path, &f.id, &f.key, &to, f.size, || (), |_| {}).await.is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -35,12 +35,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
 const val CHUNK = 1024 * 1024
 /** For the relay. Directly, a file can have any size. */
 const val MAX_FILE = 200L * CHUNK
 private const val PARALLEL = 3
+/** On the way to the relay, which is far away, if the line is fast enough. */
+private const val PARALLEL_RELAY = 8
 private const val TRIES = 9
 
 data class Transfer(
@@ -63,8 +66,21 @@ data class Transfer(
 
 /** The file is no longer on the relay: expired, or removed by its sender. */
 class Gone : IOException("The file is no longer available")
+/** Every recipient has confirmed the file, although its upload has not ended. */
+private class Taken : IOException("Every recipient has it")
 class Refused(why: String) : IOException(why)
 private class Cancelled : IOException("Cancelled")
+
+/** What a file message is about: tell the recipients, or they were told early and the upload has ended or failed. */
+enum class News { TELL, ENDED, FAILED }
+typealias Announce = (message: JSONObject, to: List<String>, news: News) -> Unit
+
+/** How many chunks to have on the way. On a slow line, many at once would each take too long. */
+fun nextLimit(now: Int, most: Int, tookMs: Long) = when {
+    tookMs < 1500 -> minOf(now + 1, most)
+    tookMs < 6000 -> now
+    else -> PARALLEL
+}
 
 fun chunkCount(size: Long) = maxOf(1, ((size + CHUNK - 1) / CHUNK).toInt())
 /** Proves to a computer on the same network that a request comes from this phone. */
@@ -108,7 +124,7 @@ class Files(
     private val large = pool(2) // take long, so the others do not wait for them
     private val pictures = pool(2) // they do not wait for files
     private val bundles = pool(2) // and files do not wait for a large folder
-    private val parts = pool(PARALLEL * 2)
+    private val parts = pool(PARALLEL_RELAY * 2)
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS).callTimeout(2, TimeUnit.MINUTES).build()
 
@@ -359,11 +375,19 @@ class Files(
                             route.device?.let { d -> used[d] = Used(route, SystemClock.elapsedRealtime()) }
                         }
                         r.code == 404 -> throw Gone()
+                        r.code == 410 -> throw Taken()
                         r.code in 400..499 || r.code == 507 -> throw Refused(r.body.string())
+                        // The sender is still uploading. The relay ends this when nothing arrives any more.
+                        r.code == 503 && r.body.string() == "not here yet" -> null
                         else -> IOException("The relay answered ${r.code}")
                     }
                 }
-            } catch (e: Gone) { throw e } catch (e: Refused) { throw e } catch (e: IOException) { e }
+            } catch (e: Gone) { throw e } catch (e: Refused) { throw e } catch (e: Taken) { throw e } catch (e: IOException) { e }
+            if (error == null) {
+                if (stopped) throw IOException("Stopped")
+                Thread.sleep(200)
+                continue
+            }
             if (stopped || path.substringBefore('/') in cancelled || ++attempt >= tries)
                 throw if (route.patient) IOException("The direct connection was lost") else error
             Thread.sleep(minOf(500L shl attempt, 15_000L))
@@ -380,14 +404,32 @@ class Files(
         if (id.matches(Regex("[0-9a-f]{32}"))) run { delete(relay, id) }
     }
 
-    /** Runs a few requests at once and returns their results in order. */
-    private fun <T> together(jobs: List<() -> T>): List<T> {
-        val running = jobs.map { parts.submit(Callable { it() }) }
+    /**
+     * Runs a few requests at once, and more of them while they are quick. [start] prepares each in order,
+     * and [result] gets what they return in the same order.
+     */
+    private fun <T> inOrder(route: Route, count: Int, start: (Int) -> () -> T, result: (T) -> Unit) {
+        val most = if (route.key == null) PARALLEL_RELAY else PARALLEL
+        val running = ArrayDeque<Future<Pair<T, Long>>>()
+        var next = 0
+        var limit = PARALLEL
         try {
-            return running.map { it.get() }
+            while (next < count || running.isNotEmpty()) {
+                while (next < count && running.size < limit) {
+                    val job = start(next++)
+                    running.addLast(parts.submit(Callable {
+                        val began = SystemClock.elapsedRealtime()
+                        job() to SystemClock.elapsedRealtime() - began
+                    }))
+                }
+                val (r, took) = running.removeFirst().get()
+                result(r)
+                limit = nextLimit(limit, most, took)
+            }
         } catch (e: ExecutionException) {
-            running.forEach { it.cancel(true) }
             throw e.cause ?: e
+        } finally {
+            running.forEach { it.cancel(true) }
         }
     }
 
@@ -395,7 +437,7 @@ class Files(
      * Sends a shared file. [opened] is called once the file is open: until then, the activity that
      * received it must stay, because the permission to read it ends with the activity.
      */
-    fun send(uri: Uri, to: List<String>, opened: () -> Unit, announce: (JSONObject, List<String>) -> Unit) = run {
+    fun send(uri: Uri, to: List<String>, opened: () -> Unit, announce: Announce) = run {
         var t = Transfer(randomBytes(16).toHex(), "file", false, 0)
         var copy: File? = null
         var openedDone = false
@@ -445,7 +487,7 @@ class Files(
     }
 
     /** Sends a file that a computer asked for, under the id it chose. */
-    fun send(file: File, id: String, to: List<String>, announce: (JSONObject, List<String>) -> Unit) = run {
+    fun send(file: File, id: String, to: List<String>, announce: Announce) = run {
         val t = Transfer(id, file.name, false, file.length())
         try {
             upload(t, to, announce) { file.inputStream() }
@@ -457,7 +499,7 @@ class Files(
     /** Sends a picture for the clipboard. [done] gets the message about it, or null if that did not work. */
     fun sendPicture(f: File, id: String, to: List<String>, done: (JSONObject?) -> Unit) = run(pictures) {
         try {
-            upload(Transfer(id, f.name, false, f.length(), clip = true), to, { m, _ -> done(m) }) { f.inputStream() }
+            upload(Transfer(id, f.name, false, f.length(), clip = true), to, { m, _, _ -> done(m) }) { f.inputStream() }
         } catch (e: Exception) {
             Log.w("Titip", "a picture was not sent: $e")
             main.post { if (!stopped) done(null) }
@@ -502,7 +544,7 @@ class Files(
 
     /** Sends parts of several files as one, each after its number. */
     fun sendBundle(name: String, parts: List<Part>, id: String, to: List<String>,
-                   announce: (JSONObject, List<String>) -> Unit) = run {
+                   announce: Announce) = run {
         val t = Transfer(id, name, false, parts.sumOf { 4 + it.length }, bundle = true)
         try {
             upload(t, to, announce) {
@@ -533,7 +575,7 @@ class Files(
     }
 
     /** Sends directly if the only recipient is near, and otherwise, or if that fails, through the relay. */
-    private fun upload(t: Transfer, to: List<String>, announce: (JSONObject, List<String>) -> Unit,
+    private fun upload(t: Transfer, to: List<String>, announce: Announce,
                        open: () -> InputStream) {
         if (t.size > MAX_FILE) return uploadLarge(t, to, announce, open)
         report(t)
@@ -551,7 +593,7 @@ class Files(
     }
 
     /** Too large for the relay, so each recipient gets it directly, one after the other, or not at all. */
-    private fun uploadLarge(start: Transfer, to: List<String>, announce: (JSONObject, List<String>) -> Unit, open: () -> InputStream) {
+    private fun uploadLarge(start: Transfer, to: List<String>, announce: Announce, open: () -> InputStream) {
         val all = to.mapIndexed { i, d -> d to if (i == 0) start else start.copy(id = randomBytes(16).toHex()) }
         all.forEach { (_, t) -> report(t) }
         for ((device, t) in all) {
@@ -575,34 +617,41 @@ class Files(
     }
 
     private fun upload(route: Route, start: Transfer, to: List<String>,
-                       announce: (JSONObject, List<String>) -> Unit, source: InputStream): Unit = source.use { input ->
+                       announce: Announce, source: InputStream): Unit = source.use { input ->
         var t = start.copy(direct = route.key != null)
         val size = t.size
         val key = randomBytes(32)
         report(t)
-        call(route, "POST", t.id, JSONObject().put("to", JSONArray(to)).put("size", size).toString().toByteArray())
-        try {
-            for (group in (0 until chunkCount(size)).asSequence().chunked(PARALLEL)) {
-                if (t.id in cancelled) throw Cancelled()
-                // Read in order, upload side by side.
-                val data = group.map { n ->
-                    val want = minOf(CHUNK.toLong(), size - n.toLong() * CHUNK).toInt()
-                    n to input.readNBytes(want).also { d -> if (d.size != want) throw IOException("The file changed") }
-                }
-                together(data.map { (n, d) -> { call(route, "PUT", "${t.id}/$n", Crypto.sealBytes(key, aad(t.id, n), d)) } })
-                t = t.copy(done = t.done + data.sumOf { (_, d) -> d.size })
-                report(t)
-            }
-            if (input.read() != -1) throw IOException("The file changed")
-        } catch (e: Exception) {
-            if (!stopped) delete(route, t.id)
-            throw e
-        }
         val message = JSONObject().put("kind", "file").put("file", t.id).put("name", t.name)
             .put("size", size).put("key", key.toB64Url())
         if (t.bundle) message.put("bundle", true)
         if (route.key != null) message.put("lan", true)
-        main.post { if (!stopped) announce(message, to) }
+        fun tell(news: News) = main.post { if (!stopped) announce(message, to, news) }
+        val said = call(route, "POST", t.id, JSONObject().put("to", JSONArray(to)).put("size", size).toString().toByteArray())
+        // The recipients can already begin to fetch it. A picture only becomes the clipboard once it is there.
+        val early = String(said) == "early" && chunkCount(size) > PARALLEL && !t.clip
+        if (early) tell(News.TELL)
+        try {
+            inOrder(route, chunkCount(size), { n ->
+                if (t.id in cancelled) throw Cancelled()
+                val want = minOf(CHUNK.toLong(), size - n.toLong() * CHUNK).toInt()
+                val data = input.readNBytes(want)
+                if (data.size != want) throw IOException("The file changed")
+                val put = { call(route, "PUT", "${t.id}/$n", Crypto.sealBytes(key, aad(t.id, n), data)); want }
+                put
+            }) { sent ->
+                t = t.copy(done = t.done + sent)
+                report(t)
+            }
+            if (input.read() != -1) throw IOException("The file changed")
+        } catch (e: Taken) {
+            Log.i("Titip", "every recipient has it already")
+        } catch (e: Exception) {
+            if (early) tell(News.FAILED)
+            if (!stopped) delete(route, t.id)
+            throw e
+        }
+        tell(if (early) News.ENDED else News.TELL)
         report(t.copy(done = size, finished = true))
     }
 
@@ -713,9 +762,9 @@ class Files(
         val key = key32(message.getString("key"))
         report(t)
         fun download(out: OutputStream) = out.use {
-            for (group in (0 until chunkCount(t.size)).asSequence().chunked(PARALLEL)) {
-                together(group.map { n -> { Crypto.openBytes(key, aad(t.id, n), call(route, "GET", "${t.id}/$n")) } })
-                    .forEach { d -> it.write(d); t = t.copy(done = t.done + d.size) }
+            inOrder(route, chunkCount(t.size), { n -> { Crypto.openBytes(key, aad(t.id, n), call(route, "GET", "${t.id}/$n")) } }) { d ->
+                it.write(d)
+                t = t.copy(done = t.done + d.size)
                 report(t)
             }
             if (t.done != t.size) throw Refused("The file is incomplete")

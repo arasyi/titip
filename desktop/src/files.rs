@@ -4,7 +4,7 @@ use crate::{
     crypto, lan,
 };
 use anyhow::{Context, Result, bail};
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, stream::FuturesOrdered};
 use reqwest::{Client, Method, StatusCode};
 use std::{
     fs::{self, File},
@@ -18,6 +18,8 @@ pub const CHUNK: u64 = 1024 * 1024;
 pub const MAX_FILE: u64 = 200 * CHUNK;
 pub const MAX_IMAGE: u64 = 20 * CHUNK;
 const PARALLEL: usize = 3;
+/// On the way to the relay, which is far away, if the line is fast enough.
+const PARALLEL_RELAY: usize = 8;
 const TRIES: u32 = 9;
 
 /// The file is no longer on the relay: expired, or removed by its sender.
@@ -29,6 +31,16 @@ impl std::fmt::Display for Gone {
     }
 }
 impl std::error::Error for Gone {}
+
+/// Every recipient has confirmed the file, although its upload has not ended.
+#[derive(Debug)]
+struct Taken;
+impl std::fmt::Display for Taken {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("every recipient has it")
+    }
+}
+impl std::error::Error for Taken {}
 
 #[derive(Clone)]
 pub struct Http {
@@ -50,6 +62,15 @@ enum Auth {
 
 pub fn chunks(size: u64) -> u64 {
     size.div_ceil(CHUNK).max(1)
+}
+
+/// On a slow line, many chunks at once would each take too long.
+fn next_limit(now: usize, most: usize, took: Duration) -> usize {
+    match took.as_millis() {
+        ..1500 => (now + 1).min(most),
+        1500..6000 => now,
+        _ => PARALLEL,
+    }
 }
 
 pub fn aad(file: &str, n: u64) -> String {
@@ -142,12 +163,21 @@ impl Http {
                     Err(e) => e.into(),
                 },
                 Ok(r) if r.status() == StatusCode::NOT_FOUND => return Err(Gone.into()),
+                Ok(r) if r.status() == StatusCode::GONE => return Err(Taken.into()),
                 Ok(r) if r.status().is_client_error() || r.status() == StatusCode::INSUFFICIENT_STORAGE => {
                     let code = r.status();
                     let why = r.text().await.unwrap_or_default();
                     bail!("{}", if why.is_empty() { code.to_string() } else { why })
                 }
-                Ok(r) => anyhow::anyhow!("the relay answered {}", r.status()),
+                Ok(r) => {
+                    let code = r.status();
+                    // The sender is still uploading. The relay ends this when nothing arrives any more.
+                    if code == StatusCode::SERVICE_UNAVAILABLE && r.text().await.is_ok_and(|t| t == "not here yet") {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue;
+                    }
+                    anyhow::anyhow!("the relay answered {code}")
+                }
                 Err(e) => e.without_url().into(),
             };
             attempt += 1;
@@ -158,11 +188,18 @@ impl Http {
         }
     }
 
+    /// Calls `early` if the recipients can already begin to fetch the file.
     pub async fn upload(&self, path: &Path, id: &str, key: &Key32, to: &[String], size: u64,
-        progress: impl Fn(u64)) -> Result<()> {
+        early: impl FnOnce(), progress: impl Fn(u64)) -> Result<()> {
         let announce = serde_json::json!({ "to": to, "size": size });
-        self.call(Method::POST, id, announce.to_string().into_bytes()).await?;
-        let r = self.upload_chunks(path, id, key, size, progress).await;
+        let said = self.call(Method::POST, id, announce.to_string().into_bytes()).await?;
+        if said == b"early" && chunks(size) > PARALLEL as u64 {
+            early();
+        }
+        let r = match self.upload_chunks(path, id, key, size, progress).await {
+            Err(e) if e.is::<Taken>() => Ok(()),
+            r => r,
+        };
         if r.is_err() {
             let _ = tokio::time::timeout(Duration::from_secs(5),
                 self.call(Method::DELETE, id, vec![])).await;
@@ -172,7 +209,8 @@ impl Http {
 
     async fn upload_chunks(&self, path: &Path, id: &str, key: &Key32, size: u64,
         progress: impl Fn(u64)) -> Result<()> {
-        let mut sent = stream::iter(0..chunks(size)).map(|n| async move {
+        let mut done = 0;
+        self.in_order(chunks(size), |n| async move {
             let mut data = Vec::new();
             let mut f = File::open(path)?;
             f.seek(SeekFrom::Start(n * CHUNK))?;
@@ -184,13 +222,31 @@ impl Http {
             let sealed = crypto::seal_bytes(key, &aad(id, n), &data);
             self.call(Method::PUT, &format!("{id}/{n}"), sealed).await?;
             Ok(len)
-        }).buffer_unordered(PARALLEL);
-        let mut done = 0;
-        while let Some(r) = sent.next().await {
-            done += r?;
+        }, |len| {
+            done += len;
             progress(done);
+            Ok(())
+        }).await
+    }
+
+    /// Runs a few jobs at once, and more of them while they are quick. Uses their results in order.
+    async fn in_order<T, F: Future<Output = Result<T>>>(&self, count: u64, job: impl Fn(u64) -> F,
+        mut result: impl FnMut(T) -> Result<()>) -> Result<()> {
+        let most = if matches!(self.auth, Auth::Relay(_)) { PARALLEL_RELAY } else { PARALLEL };
+        let (mut running, mut next, mut limit) = (FuturesOrdered::new(), 0, PARALLEL);
+        loop {
+            while next < count && running.len() < limit {
+                let job = job(next);
+                running.push_back(async move {
+                    let start = std::time::Instant::now();
+                    (job.await, start.elapsed())
+                });
+                next += 1;
+            }
+            let Some((r, took)) = running.next().await else { return Ok(()) };
+            result(r?)?;
+            limit = next_limit(limit, most, took);
         }
-        Ok(())
     }
 
     /// Tells the relay that a file is not needed any more.
@@ -221,17 +277,16 @@ impl Http {
     pub async fn download_to(&self, part: &Path, id: &str, key: &Key32, size: u64,
         progress: impl Fn(u64)) -> Result<()> {
         let mut out = File::create(part)?;
-        let mut parts = stream::iter(0..chunks(size)).map(|n| async move {
+        let mut done = 0;
+        self.in_order(chunks(size), |n| async move {
             let sealed = self.call(Method::GET, &format!("{id}/{n}"), vec![]).await?;
             crypto::open_bytes(key, &aad(id, n), &sealed)
-        }).buffered(PARALLEL);
-        let mut done = 0;
-        while let Some(data) = parts.next().await {
-            let data = data?;
+        }, |data| {
             out.write_all(&data)?;
             done += data.len() as u64;
             progress(done);
-        }
+            Ok(())
+        }).await?;
         if done != size {
             bail!("the file is incomplete");
         }
@@ -328,6 +383,13 @@ mod tests {
         }
         let long = safe_name(&format!("{}.jpeg", "é".repeat(300)));
         assert!(long.len() < 220 && long.ends_with(".jpeg"));
+    }
+
+    #[test]
+    fn more_at_once_only_on_a_fast_line() {
+        let after = |now, ms| next_limit(now, PARALLEL_RELAY, Duration::from_millis(ms));
+        assert_eq!([after(3, 400), after(8, 400), after(5, 2000), after(8, 7000)], [4, 8, 5, 3]);
+        assert_eq!(next_limit(3, PARALLEL, Duration::ZERO), 3);
     }
 
     #[test]

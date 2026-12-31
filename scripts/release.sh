@@ -1,14 +1,17 @@
 #!/bin/zsh
 # Makes a release: tests, builds, signs, and publishes it, so that installed apps offer the update.
 # The keys stay on this computer, in ~/.titip-release and in the login keychain.
-# Usage: scripts/release.sh <version> <what is new, in a sentence> [--dry-run] [--without-windows] [--without-linux] [--windows=<file>]
+# Usage: scripts/release.sh <version> <what is new, in a sentence> [--dry-run] [--without-windows] [--without-linux] [--windows=<file>] [--seen=<run>,<run>]
 # GitHub builds the Windows and the Linux app. If it cannot, for example because its free minutes are used up, leave them out:
 # those computers then keep their version, and the page does not offer it.
 # --windows publishes this file, built earlier on GitHub, because Windows Security judges every build anew: it is the one that was tried.
+# It does not publish while GitHub's tests are running, or when any have failed since the last release. --seen names failed runs
+# that somebody has looked at and that are no reason to wait any more.
 set -eu
 others=(windows linux); [[ " $* " == *" --without-windows "* ]] && others=(${others:#windows}); [[ " $* " == *" --without-linux "* ]] && others=(${others:#linux})
 tried=${${(M)@:#--windows=*}#--windows=}; [[ -z $tried ]] || { [[ -f $tried ]] || { echo "no such file: $tried"; exit 1; }; tried=${tried:A}; others=(${others:#windows}); }
-set -- ${${${@:#--without-windows}:#--without-linux}:#--windows=*}
+seen=${${(M)@:#--seen=*}#--seen=}
+set -- ${${${${@:#--without-windows}:#--without-linux}:#--windows=*}:#--seen=*}
 root=${0:A:h:h}; cd $root; v=${1:?version, such as 0.2.0}; notes=${2:?what is new}
 keys=$HOME/.titip-release; repo=arasyi/titip; out=$root/dist/$v; work=$root/dist/work
 [[ $v =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]] || { echo "not a version: $v"; exit 1; }
@@ -22,6 +25,9 @@ tools=(${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}/build-tools
 public=$(/usr/bin/openssl ec -in $keys/update-key.pem -pubout -outform DER 2>/dev/null | base64)
 [[ $public == $(<update-key.pub) ]] && grep -qF $public android/app/src/main/java/id/titip/app/Updates.kt || { echo "the update keys differ"; exit 1; }
 
+# Known failures stop it now, and the end of the tests is awaited before anything is published.
+[[ ${3:-} == --dry-run ]] || scripts/tests-passed.sh HEAD "$seen" || (( $? == 2 ))
+head=$(git rev-parse HEAD)
 # GitHub builds these meanwhile. The tag tells these runs from others.
 tag=$(openssl rand -hex 6); for o in $others; do gh workflow run $o.yml --repo $repo --ref main -f version=$v -f tag=$tag; done
 n=(${(s:.:)v})
@@ -59,6 +65,7 @@ printf %s "$(jq -cn --arg v $v --arg n $notes --argjson m "$(file $mac)" --argjs
 jq -n --rawfile d $work/data --arg s "$(base64 < $work/sig)" '{data:$d,sig:$s}' > $out/latest.json
 [[ ${3:-} == --dry-run ]] && { echo "Made $out, and published nothing"; exit 0; }
 
+scripts/tests-passed.sh $head "$seen" --wait
 git commit -qam "Release $v"; git tag v$v; git push -q origin main v$v
 gh release create v$v --repo $repo --title "Titip $v" --notes $notes $out/$mac $out/$apk $out/$exe(N) $out/$rpm(N) $out/latest.json
 gh workflow run page.yml --repo $repo --ref main

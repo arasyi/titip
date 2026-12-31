@@ -235,7 +235,7 @@ class TitipApp : Application() {
     private val reachesOthers get() = status == Status.CONNECTED || status == Status.LOCAL
 
     private fun connectionChanged() {
-        if (relay?.status == Status.CONNECTED) updates.checkDaily()
+        if (relay?.status == Status.CONNECTED) { updates.checkDaily(); remote?.connected() }
         relay?.let { files?.setOnline(it.status == Status.CONNECTED || it.status == Status.JOINING) }
         reachChanged()
     }

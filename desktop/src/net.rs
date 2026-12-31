@@ -254,6 +254,8 @@ struct Asking {
     until: u64,
     /// To ask again if the clocks differ, and since when, unless that was done already.
     again: Option<(Value, Instant)>,
+    /// The question, unless its answer comes back on the same request.
+    open: Option<Plain>,
 }
 
 /// A refusal because of the time, with the own time, so that the other device can correct its question.
@@ -761,7 +763,7 @@ impl Client {
     }
 
     fn ask_once(&mut self, on: &str, req: String, ask: Value, again: Option<(Value, Instant)>) {
-        self.asking.insert(req.clone(), Asking { on: on.to_owned(), until: now_ms() + ANSWER_MS, again });
+        self.asking.insert(req.clone(), Asking { on: on.to_owned(), until: now_ms() + ANSWER_MS, again, open: None });
         let ts = now_ms().saturating_add_signed(self.clocks.get(on).copied().unwrap_or(0));
         let p = Plain::Ask { req: req.clone(), ts, ask };
         let way = self.near.now(on).filter(|_| self.lan.is_some());
@@ -769,7 +771,7 @@ impl Client {
             if self.lan.is_some() && self.near.knows(on) {
                 self.look_near(on, Then::Nothing); // for the next time
             }
-            return self.queue_live(format!("ask-{req}"), on, &p);
+            return self.ask_open(&req, on, p);
         };
         let id = random_hex::<16>();
         let (body, keys) = crypto::seal_message(&self.cfg, &id, &p, Some(&[on.to_owned()]));
@@ -790,6 +792,21 @@ impl Client {
                 }
             });
         });
+    }
+
+    fn ask_open(&mut self, req: &str, on: &str, p: Plain) {
+        self.queue_live(format!("ask-{req}"), on, &p);
+        if let Some(a) = self.asking.get_mut(req) { a.open = Some(p) }
+    }
+
+    /// The relay does not keep answers, so one can be lost when the question went directly before this computer
+    /// was connected, or when the connection broke. The other device does nothing twice for the same question.
+    fn ask_open_again(&mut self) {
+        let open: Vec<_> = self.asking.iter().filter(|(r, _)| !self.outbox.contains_key(&format!("ask-{r}")))
+            .filter_map(|(r, a)| Some((r.clone(), a.on.clone(), a.open.clone()?))).collect();
+        for (req, on, p) in open {
+            self.queue_live(format!("ask-{req}"), &on, &p);
+        }
     }
 
     fn answered(&mut self, req: String, answer: Value) {
@@ -969,6 +986,11 @@ impl Client {
             }
             self.changed.push_back((req.clone(), None));
             if self.changed.len() > SEEN { self.changed.pop_front(); }
+        }
+        // Asked again, because the connection was new.
+        if let Some(w) = self.working.get_mut(&req).filter(|w| w.by == from) {
+            if reply.is_some() { w.reply = reply }
+            return;
         }
         let Some(own) = self.own.upgrade() else { return };
         self.working.insert(req.clone(), Working { by: from.into(), reply });
@@ -1268,7 +1290,7 @@ impl Client {
             }
             Cmd::AskAgain { on, p } => {
                 if let Plain::Ask { req, .. } = &p && self.asking.contains_key(req) {
-                    self.queue_live(format!("ask-{req}"), &on, &p);
+                    self.ask_open(&req.clone(), &on, p);
                 }
             }
             Cmd::Taken { from, file, ok, bundle } => {
@@ -1488,6 +1510,9 @@ impl Client {
         }
         let mut ws = std::pin::pin!(timeout(IO_TIMEOUT, async move {
             if crate::config::is_cut_off() { return Err(WsError::ConnectionClosed) }
+            // Lets the end-to-end check ask something before the relay is connected.
+            #[cfg(debug_assertions)]
+            if let Some(ms) = std::env::var("TITIP_SLOW_RELAY").ok().and_then(|s| s.parse().ok()) { tokio::time::sleep(Duration::from_millis(ms)).await }
             connect_async(req).await
         }));
         self.offline_work();
@@ -1513,6 +1538,7 @@ impl Client {
         for r in self.routes.values_mut() {
             r.1 = None; // the time without a connection does not count
         }
+        self.ask_open_again();
         for f in std::mem::take(&mut self.unsent) {
             let to = f.image.as_ref().map(|i| i.to.clone()).unwrap_or_default();
             self.deliver(f, to, None, false);

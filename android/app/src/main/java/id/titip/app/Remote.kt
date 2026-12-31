@@ -40,7 +40,7 @@ class Remote(
     /** Lets other apps know about new files, and says how to open them. */
     private val publish: (File) -> Uri?,
 ) {
-    private class Pending(val on: String, var until: Long, val done: (JSONObject) -> Unit)
+    private class Pending(val on: String, var until: Long, val message: JSONObject, val done: (JSONObject) -> Unit)
     private class Wanted(val on: String, var transfer: Transfer, val open: Boolean, var news: Long)
 
     private val main = Handler(Looper.getMainLooper())
@@ -92,11 +92,18 @@ class Remote(
 
     private fun askOnce(on: String, ask: JSONObject, wait: Long, done: (JSONObject) -> Unit): String {
         val req = randomBytes(16).toHex()
-        pending[req] = Pending(on, now + wait, done)
-        question(on, JSONObject().put("kind", "ask").put("req", req).put("ts", now + (clocks[on] ?: 0)).put("ask", ask))
+        val message = JSONObject().put("kind", "ask").put("req", req).put("ts", now + (clocks[on] ?: 0)).put("ask", ask)
+        pending[req] = Pending(on, now + wait, message, done)
+        question(on, message)
         check()
         return req
     }
+
+    /**
+     * The relay is connected. It does not keep answers, so one can be lost when the question went directly before that,
+     * or when the connection broke. The other device does nothing twice for the same question.
+     */
+    fun connected() { for (p in pending.values.toList()) tell(p.on, p.message) }
 
     /** Gets a file. It arrives like any other one. */
     fun fetch(on: String, path: String, size: Long, open: Boolean) {

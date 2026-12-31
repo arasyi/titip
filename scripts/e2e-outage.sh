@@ -23,6 +23,8 @@ same() { cmp -s $1 $2; }
 listen env
 A routes >/dev/null
 expect "the others learn where it is" 10 '[[ -s $B/port && -s $A/near.json ]]'
+# The question goes directly before this computer is connected to the relay, and the answer may not get lost there.
+TITIP_SLOW_RELAY=4000 A get-folder $b shared $tmp/early 2>$tmp/how; diff -r $tmp/shared $tmp/early/shared && ok "a folder comes that is asked for while the relay is not connected yet" || no "early folder: $(cat $tmp/how)"
 killtree $relay_pid; wait $relay_pid 2>/dev/null
 expect "the relay is gone" 45 'grep -q offline $tmp/b.log'
 echo "sent without internet" | A send 2>$tmp/how; expect "a text arrives" 10 'grep -qx "sent without internet" $tmp/b.out'

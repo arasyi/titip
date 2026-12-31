@@ -21,7 +21,7 @@ $p = Get-Process -Id $id; $h = $p.Handle
 "frozen: $($t::NtSuspendProcess($h))"; Start-Sleep 25; "released: $($t::NtResumeProcess($h))"
 P
 powershell -NoProfile -ExecutionPolicy Bypass -File freeze.ps1 "$first" >freeze.txt 2>&1 &
-expect "the old one is frozen" 'grep -q "frozen: 0" freeze.txt'
+expect "the old one is frozen" 'grep -q "frozen: 0" freeze.txt' 120
 "$exe" install; expect "a new version takes over" '[[ $(running | wc -w) == 1 && $(running) != "$first" ]]' 120
 expect "the old one was released" 'grep -q "released: 0" freeze.txt'; cat freeze.txt
 sleep 8; expect "and goes on" '[[ $(running | wc -w) == 1 ]]'

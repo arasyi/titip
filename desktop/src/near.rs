@@ -5,8 +5,9 @@ use crate::{
     files::Http,
     lan,
 };
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::SocketAddrV4,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -16,6 +17,8 @@ use std::{
 const FRESH: Duration = Duration::from_secs(30);
 /// Within this time, it is not even tried again before it is used.
 const JUST_NOW: Duration = Duration::from_secs(3);
+/// How long an address that answers waits for a better one, such as one at home instead of a VPN.
+const BETTER: Duration = Duration::from_millis(150);
 
 struct Known {
     urls: Vec<String>,
@@ -32,6 +35,27 @@ pub struct Near(Arc<Mutex<HashMap<String, Known>>>);
 fn is_valid(url: &str) -> bool {
     url.strip_prefix("http://").and_then(|a| a.parse::<SocketAddrV4>().ok())
         .is_some_and(|a| lan::is_near((*a.ip()).into()) && !a.ip().is_loopback())
+}
+
+/// The first of these that works. One that does not answer holds up the others only for a moment.
+async fn best(tries: impl Iterator<Item = impl Future<Output = bool>>) -> Option<usize> {
+    let mut open: FuturesUnordered<_> = tries.enumerate().map(|(i, t)| async move { (i, t.await) }).collect();
+    let mut waiting: BTreeSet<usize> = (0..open.len()).collect();
+    let (mut found, mut until) = (None, None);
+    loop {
+        // Nothing better can come any more.
+        if found.is_some_and(|f| waiting.first().is_none_or(|&w| w > f)) { return found }
+        let next = match until {
+            None => open.next().await,
+            Some(t) => match tokio::time::timeout_at(t, open.next()).await { Ok(n) => n, Err(_) => return found },
+        };
+        let Some((i, ok)) = next else { return found };
+        waiting.remove(&i);
+        if ok && found.is_none_or(|f| i < f) {
+            found = Some(i);
+            until.get_or_insert_with(|| tokio::time::Instant::now() + BETTER);
+        }
+    }
 }
 
 impl Near {
@@ -96,7 +120,7 @@ impl Near {
         }
         let ways = self.0.lock().unwrap().get(device)?.ways.clone();
         let tries = ways.iter().map(|h| h.is_there(random_hex::<16>()));
-        let at = futures_util::future::join_all(tries).await.iter().position(|&ok| ok);
+        let at = best(tries).await;
         let mut all = self.0.lock().unwrap();
         let k = all.get_mut(device)?;
         // The addresses can have changed in the meantime.
@@ -121,6 +145,23 @@ impl Near {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_address_that_does_not_answer_holds_nothing_up() {
+        for (tries, want, most) in [
+            (vec![(10, true), (2000, false)], Some(0), 100), // the best one answers
+            (vec![(2000, false), (10, true)], Some(1), 400), // only the other one
+            (vec![(60, true), (10, true)], Some(0), 140), // the better one is a little slower
+            (vec![(10, false), (60, true)], Some(1), 140),
+            (vec![(10, false), (20, false)], None, 100),
+            (vec![], None, 50),
+        ] {
+            let began = Instant::now();
+            let got = best(tries.iter().map(|&(ms, ok)| async move { tokio::time::sleep(Duration::from_millis(ms)).await; ok })).await;
+            assert_eq!(got, want, "{tries:?}");
+            assert!(began.elapsed() < Duration::from_millis(most), "{tries:?} took {:?}", began.elapsed());
+        }
+    }
 
     #[test]
     fn only_private_addresses_are_used() {

@@ -31,7 +31,8 @@ P
 cat >"$tmp/hand.ps1" <<'P'
 param($todo, $done)
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -Name M -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e); [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);'
+Add-Type -Name M -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e); [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e); [DllImport("user32.dll")] public static extern bool SystemParametersInfo(int a, int n, int[] v, int w);'
+[void][W.M]::SystemParametersInfo(4, 0, @(0, 0, 0), 0) # no acceleration, so that distances are known
 $n = 0
 while ($true) {
   $all = @(Get-Content $todo); while ($n -lt $all.Count) { $x = $all[$n].Split(' '); $n++
@@ -56,7 +57,7 @@ there() { tr -d '\r' <"$tmp/keys" | grep -qx -- "$1"; }
 (export TITIP_HOME TITIP_KEYS; TITIP_HOME=$(w "$tmp/b"); TITIP_KEYS=$(w "$tmp/keys"); exec "$bin" listen "$(w "$tmp/in")") >/dev/null 2>"$tmp/b.log" & l=$!
 (export TITIP_HOME TITIP_INJECTED=1; TITIP_HOME=$(w "$tmp/a"); exec "$bin" listen "$(w "$tmp/in")") >/dev/null 2>"$tmp/a.log" & m=$!
 expect "the mouse is connected" 30 'grep -q "mouse $b: on" "$tmp/a.log"'
-hand "move -3000 -3000" "move 200 200" "down 65 30" "up 65 30"; expect "here, keys go to this computer" 5 'grep -q "key A" "$tmp/got"'
+hand "move -3000 -3000" "move 300 300" "down 65 30" "up 65 30"; expect "here, keys go to this computer" 5 'grep -q "key A" "$tmp/got"'
 echo "      the pointer is at $(where)"; [[ -s $tmp/keys ]] && no "something went over already" || ok "and not to the other one"
 hand "move 3000 0" "move 30 0" "move 30 0"; expect "a push against the edge goes over" 5 'grep -q "^at 1 " "$tmp/keys"'
 got=$(wc -l <"$tmp/got"); echo "      the pointer waits at $(where)"

@@ -136,6 +136,10 @@ pub enum Cmd {
     ReceiveIn(PathBuf),
     /// Rename this device.
     Rename(String),
+    /// Use another address of the relay, and tell the others.
+    Move(String),
+    /// What came out when the new address was tried. `tell` if it was entered here.
+    Moved { url: String, got: Result<(), String>, tell: bool },
     /// Leave the group. Answered with `Event::Left`.
     Leave,
     /// From a device on the local network.
@@ -230,6 +234,9 @@ pub enum Event {
     /// `direct` if it came over the local network.
     Answer { req: String, answer: Value, direct: bool },
     Left,
+    /// The address of the relay is another one now. `here` if it was entered on this computer.
+    Moved { url: String, here: bool },
+    MoveFailed(String),
 }
 
 pub fn now_ms() -> u64 {
@@ -328,7 +335,7 @@ type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 /// Whether it is worth trying the relay at once because of this, instead of waiting for the next time.
 fn is_urgent(c: &Cmd) -> bool {
     matches!(c, Cmd::Clip(_) | Cmd::ClipTo { .. } | Cmd::Image { .. } | Cmd::Invite(_) | Cmd::Remove(_) | Cmd::Role { .. }
-        | Cmd::Allow { .. } | Cmd::SendFile { .. } | Cmd::Fetch { .. } | Cmd::FetchFolder { .. } | Cmd::Rename(_) | Cmd::Leave | Cmd::Finish)
+        | Cmd::Allow { .. } | Cmd::SendFile { .. } | Cmd::Fetch { .. } | Cmd::FetchFolder { .. } | Cmd::Rename(_) | Cmd::Moved { .. } | Cmd::Leave | Cmd::Finish)
 }
 
 /// The last messages that came directly.
@@ -362,6 +369,8 @@ pub struct Client {
     seen: VecDeque<String>,
     removed: bool,
     finish: bool,
+    /// The connection is to be made anew, because the relay has another address.
+    moving: bool,
     leaving: bool,
     active: usize, // running transfers
     asking: HashMap<String, Asking>,
@@ -439,7 +448,7 @@ impl Client {
             seen: came_directly().into_iter().chain(last_seen).collect(),
             removed: false,
             finish: false,
-            leaving: false,
+            moving: false, leaving: false,
             active: 0,
             asking: HashMap::new(),
             clocks: HashMap::new(),
@@ -486,6 +495,7 @@ impl Client {
                 Err(e) => Err(e),
             };
             self.set_online(false);
+            if std::mem::take(&mut self.moving) { continue }
             let mut wait = match r {
                 Ok(()) => return,
                 Err(_) if self.leaving && self.removed => {
@@ -697,6 +707,15 @@ impl Client {
         tokio::spawn(async move {
             let ok = on && near.find(&device).await.is_some();
             let _ = own.send(Cmd::Near { device, ok, then });
+        });
+    }
+
+    fn try_address(&self, url: String, tell: bool) {
+        let Some(own) = self.own.upgrade() else { return };
+        let cfg = self.cfg.clone();
+        tokio::spawn(async move {
+            let got = Http::check_address(&cfg, &url).await.map_err(|e| format!("{e:#}"));
+            let _ = own.send(Cmd::Moved { url, got, tell });
         });
     }
 
@@ -1312,7 +1331,7 @@ impl Client {
                     Some((level, plugged)) if !self.cfg.perm(&device).guest => State { battery: Some(level), plugged, ..State::default() },
                     _ => State::default(),
                 };
-                let state = State { notes: self.takes_notes(&device), ..state };
+                let state = State { notes: self.takes_notes(&device), at: Some(crate::config::address_id(&self.cfg.relay)), ..state };
                 #[cfg(debug_assertions)]
                 if std::env::var("TITIP_PHONE").is_ok_and(|v| v == "deaf") {
                     let state = State { notes: true, since: 1, ..state };
@@ -1384,6 +1403,27 @@ impl Client {
                     };
                     self.queue_live(format!("offer-{}-{d}", f.id), &d, &p);
                 }
+            }
+            Cmd::Move(url) => match crate::config::check_relay(&url) {
+                _ if self.cfg.is_guest() => {}
+                Ok(url) if url == self.cfg.relay => (self.emit)(Event::MoveFailed("This computer already uses this address.".into())),
+                Ok(url) => self.try_address(url, true),
+                Err(e) => (self.emit)(Event::MoveFailed(format!("{e:#}"))),
+            },
+            Cmd::Moved { url, got: Ok(()), tell } => {
+                if url == self.cfg.relay { return }
+                self.cfg.relay = url.clone();
+                self.save();
+                if tell {
+                    // Kept for devices that are off now.
+                    self.queue_message("relay".into(), ROSTER_TTL_S, &Plain::Relay { url: url.clone() }, None);
+                }
+                self.moving = true;
+                (self.emit)(Event::Moved { url, here: tell });
+            }
+            Cmd::Moved { got: Err(why), tell, .. } => {
+                eprintln!("the new address of the relay is not used: {why}");
+                if tell { (self.emit)(Event::MoveFailed(why)) }
             }
             Cmd::Rename(name) => {
                 let name = clean_name(&name);
@@ -1601,6 +1641,7 @@ impl Client {
                 sent.push_back(id);
                 if sent.len() > 256 { sent.pop_front(); }
             }
+            if self.moving { bail!("the relay has another address") }
             if self.is_finished() {
                 let _ = timeout(IO_TIMEOUT, tx.close()).await;
                 return Ok(());
@@ -1886,7 +1927,7 @@ impl Client {
             match crypto::open_message(&self.cfg, id, from, body, key) {
                 // These are never stored and come often, so they are not worth remembering.
                 Ok(p @ (Plain::Ask { .. } | Plain::Answer { .. } | Plain::Progress { .. }
-                    | Plain::Check {} | Plain::Route { .. })) => {
+                    | Plain::Check {} | Plain::Route { .. } | Plain::Relay { .. })) => {
                     return self.on_message(id, from, p);
                 }
                 r => r.map(|p| self.on_message(id, from, p)),
@@ -1965,6 +2006,10 @@ impl Client {
                     self.look_near(from, Then::Nothing); // so that the first file can already go directly
                 }
             }
+            // Not from somebody else's device. If it does not work now, it comes again with the next connection.
+            Plain::Relay { url } => if self.cfg.peers().any(|d| d.id == from && !d.guest) {
+                if let Ok(url) = crate::config::check_relay(&url) && url != self.cfg.relay { self.try_address(url, false) }
+            },
             Plain::Note(note) => if self.takes_notes(from) {
                 (self.emit)(Event::Note { from: from.into(), note: note.trimmed() });
             },

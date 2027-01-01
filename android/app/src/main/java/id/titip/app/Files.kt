@@ -172,7 +172,7 @@ class Files(
     private fun failed(t: Transfer, e: Exception) =
         report(t.copy(error = if (t.id in cancelled) "Cancelled" else e.message ?: e.javaClass.simpleName))
 
-    private val relay = Route(group.relay)
+    private val relay get() = Route(group.relay)
     private val usual = Ways(http, null)
     @Volatile private var beside: Pair<Network, Ways>? = null
     private val messages = pool(4)

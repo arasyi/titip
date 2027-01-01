@@ -166,4 +166,12 @@ class ProtocolTest {
         val saved = Group.parse(a.json())
         assertTrue(saved.devices.size == 3 && saved.roster == a.roster && saved.untold == setOf("c"))
     }
+
+    @Test fun knowsAnAddressOfARelay() {
+        org.junit.Assert.assertEquals("https://a.example", Group.address(" https://a.example/ "))
+        for (bad in listOf("http://a.example", "https://", "a.example", ""))
+            try { Group.address(bad); org.junit.Assert.fail(bad) } catch (e: IllegalArgumentException) { }
+        // The same as on computers.
+        org.junit.Assert.assertEquals("38612c96", Group.addressId("https://a.example"))
+    }
 }

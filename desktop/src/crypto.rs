@@ -36,6 +36,9 @@ pub struct State {
     /// Changes whenever a phone was away, so that its notifications are asked for again.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub since: u64,
+    /// Which address of the relay it uses, as `config::address_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 fn is_zero(n: &u64) -> bool { *n == 0 }
@@ -86,6 +89,8 @@ pub enum Plain {
     },
     /// Where the sender's file server can be reached on the local network.
     Lan { urls: Vec<String> },
+    /// The relay has another address now.
+    Relay { url: String },
     /// A file that can be fetched from the sender's server now.
     Offer {
         file: String,

@@ -145,6 +145,7 @@ class TitipApp : Application() {
     private fun sayHow(to: String) {
         files?.checkNear(to) { near ->
             val m = JSONObject().put("kind", "route").put("lan", near).put("phone", true)
+            group?.let { m.put("at", Group.addressId(it.relay)) }
             if (!isGuest(to) && group?.isGuest == false) {
                 val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                 val (level, of) = (b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1) to (b?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100)

@@ -38,7 +38,8 @@ data class Perm(
 
 /** This device's keys and the roster of its group. PROTOCOL.md describes both. */
 class Group(
-    val relay: String,
+    /** The address can change while the phone is in the group. */
+    @Volatile var relay: String,
     val room: String,
     val device: String,
     val token: String,
@@ -159,6 +160,20 @@ class Group(
                 }.orEmpty(), strings(o.optJSONArray("removed")), o.optString("told"), strings(o.optJSONArray("untold")))
         }
 
+        /** Throws IllegalArgumentException if it cannot be the address of a relay. */
+        fun address(url: String): String {
+            val relay = url.trim().trimEnd('/')
+            val u = URI.create(relay)
+            // The checks use a relay on the computer that the emulator runs on.
+            val test = BuildConfig.DEBUG && u.scheme == "http" && u.host == "127.0.0.1"
+            require((u.scheme == "https" || test) && !u.host.isNullOrEmpty()) { "The relay must use https" }
+            return relay
+        }
+
+        /** Says which address a device uses, without the address. */
+        fun addressId(relay: String) =
+            java.security.MessageDigest.getInstance("SHA-256").digest(relay.toByteArray()).copyOf(4).toHex()
+
         fun strings(a: JSONArray?) = if (a == null) emptySet() else List(a.length()) { a.getString(it) }.toSet()
 
         /** Throws IllegalArgumentException if the text is not a valid pairing code. */
@@ -169,8 +184,7 @@ class Group(
                 it.substringBefore("=") to URLDecoder.decode(it.substringAfter("=", ""), "UTF-8")
             }
             fun get(k: String) = requireNotNull(q[k]?.ifEmpty { null }) { "The pairing code has no $k" }
-            val relay = get("relay").trimEnd('/')
-            require(relay.startsWith("https://")) { "The relay must use https" }
+            val relay = address(get("relay"))
             val (private, public) = Crypto.newKeyPair()
             val id = randomBytes(8).toHex()
             return Group(relay, get("room"), id, randomBytes(32).toHex(), private,

@@ -1,0 +1,11 @@
+// Another address for the same relay, with the same storage. See "Change the address of the relay" in README.md.
+// npx wrangler deploy -c second-address.jsonc --name <a name of your choice>
+{
+  "name": "titip-second-address",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "send_metrics": false,
+  // The rooms stay where they are, so the first relay must not be deleted.
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room", "script_name": "titip-relay" }] }
+}

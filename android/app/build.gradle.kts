@@ -15,7 +15,7 @@ android {
         versionCode = 502
         versionName = "0.5.2"
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     buildTypes {
         release {
             isMinifyEnabled = true

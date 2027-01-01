@@ -1,5 +1,4 @@
 # Publishes the download page: the site folder and the files of the last two releases, and nothing else.
-# This repository is private, but the page is public.
 name: Page
 # release.sh starts it. GitHub lets only the main branch publish the page, and a release belongs to its tag.
 on:

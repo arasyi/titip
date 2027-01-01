@@ -152,6 +152,7 @@ enum Do {
     Check,
     PickDir,
     Rename { name: String },
+    Move { url: String },
     Leave,
     Quit,
 }
@@ -696,6 +697,11 @@ impl App {
                 self.reset();
                 self.notice = "This computer has left the group.".into();
             }
+            Event::Moved { url, here } => {
+                self.server = url;
+                if here { self.notice = "The address was changed. Your other devices follow when they are connected.".into() }
+            }
+            Event::MoveFailed(why) => self.notice = why,
             Event::Idle => return,
         }
         self.show_status();
@@ -1037,6 +1043,10 @@ impl App {
                 }
             }
             Do::PickDir => self.pick(Pick::ReceiveIn),
+            Do::Move { url } => {
+                self.notice = "Looking for the server…".into();
+                self.command(Cmd::Move(url));
+            }
             Do::Rename { name } => self.command(Cmd::Rename(name)),
             // A device that was already removed has nobody to tell.
             Do::Leave if self.status.0 == Status::Error => self.reset(),
@@ -1431,6 +1441,7 @@ impl App {
                     "notes": self.perms[&d.id].notes, "control": self.perms[&d.id].control, "pointer": self.perms[&d.id].pointer})
             }).collect::<Vec<_>>(),
             "server": self.server,
+            "at": config::address_id(&self.server),
             "shares": self.shares,
             "canPress": self.can_press,
             "updates": self.settings.updates,

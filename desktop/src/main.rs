@@ -129,6 +129,16 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        // The address of the relay, or another one for all devices.
+        ["server"] => { println!("{}", Config::load()?.relay); Ok(()) }
+        ["server", url] => {
+            let _lock = config::lock()?;
+            drive(Config::load()?, Some(Cmd::Move((*url).into())), 40, |e| match e {
+                Event::Moved { .. } => Some(Ok(())),
+                Event::MoveFailed(why) => Some(Err(anyhow::anyhow!("{why}"))),
+                _ => None,
+            })?
+        }
         ["devices"] => {
             let c = Config::load()?;
             for d in &c.devices {

@@ -59,6 +59,8 @@ Receivers ignore senders that are not in their roster. The JSON is one of:
 - `{"kind":"roster","v":<n>,"devices":[{"id":...,"name":...,"pub":...,"guest":<bool>,"clip":<bool>,"rev":<n>}],"removed":[<device id>]}`, slot `roster-<sender>`, 90 days. See *Changing the roster*.
 
 - `{"kind":"file","file":<file id>,"name":...,"size":<bytes>,"key":<file key>}`, slot `file-<first 27 characters of the file id>`, 24 hours. With `"dir":<path>`, the receiver saves it in that folder if the sender may change its files, and otherwise where it saves other files.
+- `{"kind":"relay","url":<https URL>}`, slot `relay`, 90 days: the relay has another address now. Ignored if it comes from a guest.
+  The receiver first asks there for a file that does not exist. Only a server that knows the device answers `404` and `no such file`, and only then it uses the address.
 - The messages under "Browsing", without a slot.
 
 ## Files
@@ -136,6 +138,7 @@ When Android uses mobile data because the Wi-Fi has no internet, the phone sends
 
 `{"kind":"check"}` asks a device whether it is there. It answers `{"kind":"route","lan":<bool>,"phone":<bool>,"control":<bool>}`, which says whether it can reach the asking device directly (a computer that gets a no then looks for itself), whether it can be browsed at all, and whether it has keys to press.
 To devices of the same person it adds `"battery":<percent>` and `"plugged":true` if it has a battery, `"ring":true` if it can ring, and `"ringing":true` while it does.
+`"at"` in a `route` message is the start of the SHA-256 of the address of the relay that the device uses, 8 hexadecimal digits.
 Both have no slot. The apps ask every 15 seconds, but only while their window shows the answer.
 `progress` messages can have `"lan":{id:<bool>}` for the files whose way is known.
 

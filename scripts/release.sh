@@ -45,7 +45,7 @@ run=""; for i in {1..200}; do
 done
 [[ $(gh run view $run --repo $repo --json conclusion -q .conclusion) == success ]] && gh run download $run --repo $repo -n $o-app -D $win || { echo "the $o app was not built: run $run. --without-$o leaves it out"; exit 1; }
 done
-# The source is not public. This also looks for the key of the relay, if it is here.
+# No paths of this computer and no comments. This also looks for the key of the relay, if it is here.
 check=$(mktemp -d); unzip -qo android/app/build/outputs/apk/release/app-release.apk -d $check/apk; cp -R desktop/target/Titip.app $win/*(N) $check/
 bad=$(grep -rlaE "$HOME|D:.a.titip|^/\*\* |^// ----" $check || true); [[ -f .relay-key ]] && bad+=$(grep -rlaF -- "$(<.relay-key)" $check || true)
 rm -rf "${check:?}"; [[ -z $bad ]] || { echo "this must not be published: $bad"; exit 1; }

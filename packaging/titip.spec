@@ -3,7 +3,7 @@ Name:           titip
 Version:        %{v}
 Release:        1
 Summary:        Clipboard and files between your own devices
-License:        LicenseRef-Proprietary
+License:        MIT
 URL:            https://arasyi.github.io/titip/
 # The clipboard goes over X11, also in Wayland sessions.
 Requires:       xorg-x11-server-Xwayland

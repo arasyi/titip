@@ -194,13 +194,18 @@ pub fn write_private(name: &str, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn check_relay(relay: &str) -> Result<String> {
+/// Says which address a device uses, without the address.
+pub fn address_id(relay: &str) -> String {
+    hex::encode(&<sha2::Sha256 as sha2::Digest>::digest(relay.as_bytes())[..4])
+}
+
+pub fn check_relay(relay: &str) -> Result<String> {
     let u = Url::parse(relay).context("bad relay URL")?;
     let local = matches!(u.host_str(), Some("127.0.0.1" | "localhost"));
     if u.scheme() != "https" && !(u.scheme() == "http" && local) {
         bail!("the relay URL must start with https://");
     }
-    Ok(relay.trim_end_matches('/').into())
+    Ok(relay.trim().trim_end_matches('/').into())
 }
 
 impl Config {
@@ -482,6 +487,7 @@ mod tests {
     #[test]
     fn rejects_plain_http_and_short_keys() {
         assert!(Config::new("http://x.example", "k", "A").is_err());
+        assert_eq!(address_id("https://a.example"), "38612c96"); // the same as on phones
         let ok = format!("titip://pair?relay=https://x&room=r&device=d&pub={0}&invite={0}", "A".repeat(43));
         assert!(Config::from_pairing(&ok, "B").is_ok());
         assert!(Config::from_pairing(&ok.replace("invite=AAA", "invite="), "B").is_err());

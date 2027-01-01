@@ -279,8 +279,11 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
         <div class="card" id="shares"></div>
         <h2>Server</h2>
         <div class="card"><div class="row"><div class="grow"><div class="name" id="server" style="user-select:text;-webkit-user-select:text"></div>
-            <div class="sub">New devices get this address from the pairing code</div></div></div>
-          <div class="row"><div class="grow"><div class="name">Leave this group</div><div class="sub">Needed to change to another server</div></div><span class="end" id="leave"></span></div></div>
+            <div class="sub" id="serverInfo"></div></div><span class="end"><button id="move">Change…</button></span></div>
+          <div class="row" id="moveRow" hidden><div class="grow"><input type="text" id="newServer" aria-label="New address" placeholder="https://" spellcheck="false" autocapitalize="off" style="width:100%">
+            <div class="sub" style="margin-top:8px">Another address of the same server. Your other devices follow when they are connected.</div></div>
+            <span class="end"><button id="moveNo">Cancel</button> <button class="main" id="moveYes">Use It</button></span></div>
+          <div class="row"><div class="grow"><div class="name">Leave this group</div><div class="sub">Needed to join another group</div></div><span class="end" id="leave"></span></div></div>
         <h2>Updates</h2>
         <div class="card">
           <div class="row"><div class="grow"><div class="name">Titip <span id="version"></span></div><div class="sub" id="updating"></div></div><button data-do="checkUpdate" id="check">Check Now</button></div>
@@ -534,6 +537,17 @@ function drawMoves() {
 
 let last = null, ended = null; // what the files did when this was drawn last
 /** The files that are on their way, in the sidebar, so that they can be seen from everywhere. */
+function drawServer() {
+  // Only devices that have said where they are since this computer was started.
+  const old = s.others.filter((d) => d.state?.at !== s.at).map((d) => d.name), list = new Intl.ListFormat("en").format(old);
+  $("#serverInfo").textContent = !s.others.length ? "New devices get this address from the pairing code" : old.length ? `Not confirmed by ${list} yet` : "All your devices use this address";
+  $("#move").hidden = !!s.me?.guest || !$("#moveRow").hidden; if (s.me?.guest) $("#moveRow").hidden = true;
+}
+$("#move").onclick = () => { $("#moveRow").hidden = false; $("#newServer").value = ""; drawServer(); $("#newServer").focus(); };
+const endMove = (go) => { if (go) send("move", { url: $("#newServer").value }); $("#moveRow").hidden = true; drawServer(); };
+$("#moveNo").onclick = () => endMove(false); $("#moveYes").onclick = () => { if ($("#newServer").value.trim()) endMove(true); };
+$("#newServer").onkeydown = (e) => { if (e.key === "Enter") $("#moveYes").click(); if (e.key === "Escape") endMove(false); };
+
 function drawNow() {
   const going = s.transfers.filter((f) => f.state === "active" || f.state === "waiting"), box = $("#now");
   // Small files are here so soon that only their end can be seen.
@@ -621,7 +635,7 @@ function draw() {
   const direct = clipShared(); $("#clip").disabled = !s.others.length; $("#clipTo").hidden = !(s.others.length > 1 || (s.others.length && !direct));
   $("#partRow").hidden = !!s.me?.guest; $("#part").checked = !!s.me?.clip; $("[data-set=autoSend]").disabled = !s.me?.clip;
   if (document.activeElement !== $("#name")) $("#name").value = s.me?.name ?? "";
-  $("#dir").textContent = s.dir; $("#server").textContent = s.server; $("#version").textContent = s.version;
+  $("#dir").textContent = s.dir; $("#server").textContent = s.server; drawServer(); $("#version").textContent = s.version;
   $("#updating").textContent = s.updating || (s.update ? `${s.update.version} is available` : "The version on this computer"); $("#check").disabled = !!s.updating;
   $("#leave").replaceChildren(...confirmed("leave", "Leave", "Leave Group", () => send("leave")));
 }

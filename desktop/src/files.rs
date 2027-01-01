@@ -90,6 +90,19 @@ impl Http {
         })
     }
 
+    /// Whether the relay at this address knows this device. One with the same storage does, whatever its name is.
+    pub async fn check_address(cfg: &Config, url: &str) -> Result<()> {
+        let client = Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15)).build()?;
+        // A file that does not exist. Only a member is told that.
+        let r = client.get(format!("{url}/v1/rooms/{}/files/{}?device={}", cfg.room, random_hex::<16>(), cfg.device))
+            .bearer_auth(&cfg.token).send().await.map_err(|_| anyhow::anyhow!("The server at the new address cannot be reached."))?;
+        match (r.status().as_u16(), r.text().await.unwrap_or_default().as_str()) {
+            (404, "no such file") => Ok(()),
+            (401, _) => bail!("The server at the new address does not know this group. It must be another address of the same server."),
+            _ => bail!("There is no Titip server at the new address."),
+        }
+    }
+
     /// For the file server on this computer.
     pub fn lan(cfg: &Config, port: u16, key: Key32) -> Result<Self> {
         let client = Client::builder().no_proxy().timeout(Duration::from_secs(30)).build()?;

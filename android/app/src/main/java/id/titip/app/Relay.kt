@@ -4,6 +4,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import okhttp3.Call
+import okhttp3.Callback
+import java.io.IOException
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -435,7 +438,7 @@ class Relay(
             val p = Crypto.openMessage(group, id, m.getString("from"),
                 m.getString("body"), m.getString("key"))
             // Questions are never stored, and [Browse] remembers those that change something.
-            if (p.getString("kind") !in listOf("ask", "answer", "progress", "check", "route")) {
+            if (p.getString("kind") !in listOf("ask", "answer", "progress", "check", "route", "relay")) {
                 seen.addLast(id)
                 if (direct) near.remember(id)
             }
@@ -453,10 +456,36 @@ class Relay(
                 "ask", "answer", "progress", "refused", "fetch", "lan", "offer", "check", "route" -> onAsk(m.getString("from"), p)
                 "file" -> onFile(m.getString("from"), p) { seen.remove(id); near.forgetMessage(id) }
                 "roster" -> adopt(m.getString("from"), p)
+                "relay" -> move(m.getString("from"), Group.address(p.getString("url")))
             }
         } catch (e: Exception) {
             Log.w(TAG, "ignored a message: ${e.javaClass.simpleName}")
         }
+    }
+
+    /**
+     * The relay has another address. It is used only if the server there knows this phone, and if it cannot be asked
+     * now, the message comes again with the next connection.
+     */
+    private fun move(from: String, url: String) {
+        if (url == group.relay || group.peers.none { it.id == from && !it.guest }) return
+        val req = Request.Builder().url("$url/v1/rooms/${group.room}/files/${randomBytes(16).toHex()}?device=${group.device}")
+            .header("Authorization", "Bearer ${group.token}").build()
+        val mine = session
+        http.newBuilder().followRedirects(false).callTimeout(15, TimeUnit.SECONDS).build().newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) { Log.i(TAG, "the new address of the relay does not answer") }
+            override fun onResponse(call: Call, response: Response) {
+                // A file that does not exist. Only a member is told that.
+                val ok = response.use { it.code == 404 && try { it.body.string() == "no such file" } catch (e: IOException) { false } }
+                main.post {
+                    if (!ok || session != mine || url == group.relay) return@post
+                    group.relay = url
+                    save()
+                    Log.i(TAG, "the relay has another address")
+                    connect()
+                }
+            }
+        })
     }
 
     private fun adopt(from: String, p: JSONObject) {

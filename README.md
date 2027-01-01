@@ -3,12 +3,17 @@
 Clipboard sync and file transfer between your own devices, over any network.
 *Titip* is Indonesian for handing something to someone to carry for you.
 
+**This is a personal project, and it is vibe coded:** an AI, Claude, wrote nearly all of the code, and a person decided what it should do and tried it on their own devices.
+It has many automatic tests, but no security expert has reviewed it. There is no warranty and no promise of support.
+
+The apps are on <https://arasyi.github.io/titip/>. You need a relay of your own, which the next section sets up. There is no public one.
+
 Devices keep a connection to a small Cloudflare Worker, which forwards messages encrypted end to end.
 [PROTOCOL.md](PROTOCOL.md) describes the format.
 
 | Part | Folder | State |
 |---|---|---|
-| Relay (Cloudflare Worker) | `relay/` | deployed |
+| Relay (Cloudflare Worker) | `relay/` | fits in the free plan |
 | Mac app and CLI (Rust) | `desktop/` | clipboard with pictures and history, files, browsing, control |
 | Android app (Kotlin, Android 13+) | `android/` | clipboard with pictures and history, files, browsing, control |
 | Windows app and CLI (Rust) | `desktop/`, `desktop/src/win/` | the same as on the Mac |
@@ -24,12 +29,15 @@ A server can hold several independent groups, but a device is in one group only.
 
 ## Set up
 
+Choose a name for your relay that nobody guesses, such as `relay-` and some random letters, and use it in place of `<name>`.
+The address is made of this name and the name of your Cloudflare account. Strangers cannot read anything or start a group there, but they could use up your free requests.
+
 ```sh
 cd relay && npm install
 npx wrangler login
-npx wrangler deploy                     # prints the relay URL
+npx wrangler deploy --name <name>       # prints the relay URL
 openssl rand -hex 32 > ../.relay-key    # ignored by git
-npx wrangler secret put RELAY_KEY < ../.relay-key
+npx wrangler secret put RELAY_KEY --name <name> < ../.relay-key
 
 cd .. && scripts/install-mac.sh
 ```
@@ -72,6 +80,17 @@ GNOME has no icons beside the clock, so Titip has none there: it goes on when yo
 The clipboard goes over X11, which GNOME keeps the same as the one of Wayland. KDE has its own way, which Titip does not use yet.
 Slides, media and the touchpad go through the desktop portal: GNOME asks once, and shows an indicator while it is used. Wayland does not tell which app is in front, so the phone does not show it.
 An update asks for your password, because `dnf` installs it. The settings are in `~/.config/Titip`, and the messages in `journalctl --user`.
+
+## Change the address of the relay
+
+A second Worker can lead to the same storage, so that both addresses work while your devices move, one by one:
+
+1. In `relay/second-address.jsonc`, put the name of your first Worker at `script_name`.
+2. Run `npx wrangler deploy -c second-address.jsonc --name <new name>`, and set `RELAY_KEY` for it as above.
+3. In Titip on a computer, open *Settings*, choose *Change…* under *Server*, and enter the new address. Every device needs version 0.5.3.
+   Each device checks that the server there knows the group before it uses it. *Settings* says which devices have not confirmed it yet.
+4. When all have, turn the first address off: set `workers_dev` to `false` in `relay/wrangler.jsonc`, and deploy the first Worker again under its name.
+   Do not delete it, because it holds the storage.
 
 ## The clipboard
 
@@ -139,7 +158,7 @@ Both apps also show how full the batteries of your other devices are.
 ## Updates and releases
 
 The apps look for a new version once a day and ask before they install it. This can be turned off in the settings on the Mac, and on the phone.
-The downloads are on <https://arasyi.github.io/titip/>. This repository is private, and the page has only the `site` folder and the released files.
+The downloads are on <https://arasyi.github.io/titip/>.
 
 To make a release, commit your work on `main` and run:
 
@@ -177,6 +196,8 @@ scripts/e2e-fetch.sh <relay URL>       # the same, for folders that the phone do
                                        # TITIP_LAN=off tests without the local network
 scripts/e2e-image.sh <relay URL>       # pictures and the history on the phone
 scripts/e2e-routes.sh <relay URL>      # two emulators with different routes
+scripts/e2e-move.sh                   # the relay gets another address, and the devices follow
+scripts/e2e-move-android.sh           # the same with a phone; needs the debug build
 scripts/e2e-guests.sh                 # what somebody else's device gets, without a phone
 scripts/e2e-perms.sh <relay URL>      # the same on an emulator
 scripts/e2e-explore.sh <relay URL>     # browses a computer from the phone
@@ -188,3 +209,7 @@ scripts/e2e-cutoff.sh <relay URL> <folder> [mobile]   # no internet, or only mob
 scripts/e2e-direct.sh <relay URL>      # loses the local network in the middle of a transfer
 scripts/e2e-large-android.sh <relay URL>   # files that are too large for the relay
 ```
+
+## Licence
+
+[MIT](LICENSE)

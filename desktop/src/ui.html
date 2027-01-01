@@ -44,6 +44,12 @@ aside { width:192px; background:var(--side); border-right:1px solid var(--line);
 .logo { width:30px; height:30px; border-radius:8px; background:linear-gradient(#149e8f,#0a5c5c); color:#fff; display:grid; place-items:center; }
 nav { display:flex; flex-direction:column; gap:2px; } nav button { height:32px; display:flex; gap:10px; align-items:center; border:0; background-color:transparent; padding:0 10px; text-align:left; }
 nav button[aria-current=page] { background-color:var(--soft); color:var(--accent); font-weight:600; }
+nav .dot { margin-left:auto; width:7px; height:7px; border-radius:50%; background:var(--accent); }
+#desk { display:grid; grid-template-columns:repeat(3,minmax(0,150px)); grid-template-rows:repeat(3,84px); gap:8px; justify-content:center; margin:6px 0 20px; }
+.spot { height:auto; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; padding:6px 10px; border-radius:10px; font-size:12px; border:1px dashed var(--line); background-color:transparent; color:var(--dim); } .spot .one { max-width:100%; } .spot .dim { font-size:11px; font-weight:400; }
+.spot.taken { border:1px solid var(--accent); background-color:var(--soft); color:var(--accent); } .spot.taken.off { border-color:var(--line); background-color:var(--card); color:var(--dim); } .spot.here { border:1px solid var(--line); background-color:var(--card); color:var(--text); font-weight:600; }
+.spot.above { grid-area:1/2; } .spot.left { grid-area:2/1; } .spot.here { grid-area:2/2; } .spot.right { grid-area:2/3; } .spot.below { grid-area:3/2; }
+#mice .card + .card { margin-top:10px; } #escape { margin-top:12px; font-size:12px; }
 nav .n { margin-left:auto; font-size:11px; font-weight:600; min-width:18px; padding:1px 5px; border-radius:9px; background:var(--accent); color:var(--accent-text); text-align:center; }
 .places { margin:0 0 6px; display:flex; flex-direction:column; gap:1px; } .places button { height:26px; padding:0 10px 0 38px; font-size:12px; color:var(--dim); display:block; overflow:hidden; text-overflow:ellipsis; }
 .places button.here { color:var(--accent); font-weight:600; }
@@ -94,7 +100,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
 .search { position:relative; flex:0 1 190px; min-width:110px; } .search svg { position:absolute; left:9px; top:7px; width:16px; height:16px; color:var(--dim); } .search input { padding-left:31px; }
 .toggle { display:flex; } .toggle button:first-child { border-radius:8px 0 0 8px; } .toggle button:last-child { border-radius:0 8px 8px 0; margin-left:-1px; }
 .toggle button:only-of-type, .toggle button:has(+ [hidden]) { border-radius:8px; } #clipTo { width:28px; } #clipTo svg { width:16px; }
-.switchable[aria-pressed=true], .toggle button[aria-pressed=true] { background-color:var(--soft); color:var(--accent); }
+.toggle button[aria-pressed=true] { background-color:var(--soft); color:var(--accent); }
 #entries { flex:1; min-height:0; overflow:auto; padding:10px 22px 16px; outline:none; position:relative; } #entries.over { box-shadow:inset 0 0 0 3px var(--accent); background:var(--soft); }
 #entries > .empty { min-height:80%; justify-content:center; }
 .entry { display:flex; align-items:center; border-radius:8px; position:relative; } .entry .name { overflow:hidden; text-overflow:ellipsis; } .entry:hover { background:var(--hover); }
@@ -144,6 +150,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
   <symbol id="audio" viewBox="0 0 24 24"><path d="M9 17V6l10-2v11"/><circle cx="6.5" cy="17" r="2.5"/><circle cx="16.5" cy="15" r="2.5"/></symbol>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
   <symbol id="phone" viewBox="0 0 24 24"><rect x="6.5" y="3" width="11" height="18" rx="2.5"/><path d="M11 18h2"/></symbol>
+  <symbol id="mouse" viewBox="0 0 24 24"><rect x="6.5" y="3" width="11" height="18" rx="5.5"/><path d="M12 7v4"/></symbol>
   <symbol id="laptop" viewBox="0 0 24 24"><rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2.5 19h19"/></symbol>
   <symbol id="transfer" viewBox="0 0 24 24"><path d="M8 19V5M4 9l4-4 4 4M16 5v14m-4-4 4 4 4-4"/></symbol>
   <symbol id="warn" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5M12 16h.01"/></symbol>
@@ -195,6 +202,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
       <button data-tab="browse"><svg class="i"><use href="#folder"/></svg>Browse</button>
       <div class="places" id="places" hidden></div>
       <button data-tab="files"><svg class="i"><use href="#transfer"/></svg>Files<span class="n" id="moving" hidden></span></button>
+      <button data-tab="mouse" id="mouseNav" hidden><svg class="i"><use href="#mouse"/></svg>Mouse<span class="dot" id="mouseOn" title="Shared with another computer" hidden></span></button>
       <button data-tab="settings"><svg class="i"><use href="#gear"/></svg>Settings</button></nav>
     <button id="now" data-tab="files" title="Show all files" hidden></button>
     <div class="state" id="state" role="status"><span class="dot"></span><span></span></div></aside>
@@ -257,6 +265,17 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
         <h2>Recent</h2><div class="card" id="transfers"></div>
       </div>
     </section>
+    <section id="mouse-tab" hidden>
+      <div class="head"><div><h1>Mouse and keyboard</h1><p>Push the pointer over an edge of the screen to use them on the computer there.</p></div></div>
+      <div class="scroll">
+        <div id="desk"></div>
+        <div id="mice"></div>
+        <h2>Keys</h2>
+        <div class="card"><div class="row"><div class="grow"><div class="name">Swap Command and Ctrl</div><div class="sub">Between a Mac and Windows, so that ⌘C and Ctrl+C are the same</div></div>
+            <input type="checkbox" class="switch" data-set="swap" aria-label="Swap Command and Ctrl"></div></div>
+        <p class="dim" id="escape"></p>
+      </div>
+    </section>
     <section id="settings-tab" hidden>
       <div class="head"><div><h1>Settings</h1><p>For this computer. What each device may do is on its page under Devices.</p></div></div>
       <div class="scroll">
@@ -275,9 +294,6 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
             <input type="checkbox" class="switch" data-set="autoSend" aria-label="Send what I copy automatically"></div>
           <div class="row"><div class="grow"><div class="name">Keep a history</div><div class="sub">The last 20 texts and pictures, only on this computer and without passwords. Turning it off deletes them.</div></div>
             <input type="checkbox" class="switch" data-set="history" aria-label="Keep a history"></div></div>
-        <h2 class="mouse">Mouse and keyboard</h2>
-        <div class="card mouse"><div class="row"><div class="grow"><div class="name">Swap Command and Ctrl</div><div class="sub">Between a Mac and Windows, so that ⌘C and Ctrl+C are the same</div></div>
-            <input type="checkbox" class="switch" data-set="swap" aria-label="Swap Command and Ctrl"></div></div>
         <h2>Shared folders</h2>
         <div class="card" id="shares"></div>
         <h2>Server</h2>
@@ -347,30 +363,43 @@ const INFO = { mine: "It shares the clipboard, and can add and remove devices.",
 const whose = (value, onchange) => { const x = el("select", { onchange: () => onchange(x.value === "guest") }, new Option("My device", "mine"), new Option("Someone else's device", "guest")); x.value = value; x.ariaLabel = "Whose device is it?"; return x; };
 const FIRST = () => s.linux ? "Your desktop has to allow this once. It asks with a window on this screen." : "macOS has to allow this first. Turn on Titip under Accessibility.";
 const option = (name, sub, end) => el("div", { className: "row" }, el("div", { className: "grow" }, text(name, "name"), text(sub)), end);
-const SIDE = { left: "left", right: "right", above: "top", below: "bottom" }, MAC = navigator.platform.startsWith("Mac");
-const MOUSE = { on: (d) => `Push the pointer over the ${SIDE[d.place]} edge of the screen to go there. ${MAC ? "⌃⌥⎋" : "Ctrl+Alt+Esc"} always brings it back.`, away: () => "Not connected. Both computers have to be on the same network.",
-  refused: () => "Not allowed yet. On that computer, turn on Mouse and keyboard on the page of this one.", old: () => "That computer needs a newer Titip.", system: () => "Linux cannot do this yet.",
-  blocked: () => "macOS has to allow this on that computer. Turn on Titip there under Accessibility.", here: FIRST };
-/** In the list of devices: turns it on and off there, and says how it goes. */
-function mouseButton(d) {
-  if (!d.computer || s.linux) return null;
-  const on = !!d.place && d.sharing, x = el("button", { className: "switchable", textContent: "Mouse", title: on ? (d.mouse === "on" ? "" : MOUSE[d.mouse] ? MOUSE[d.mouse](d) + " " : "") + "Click to stop using this mouse and keyboard there." : "Use this mouse and keyboard on that computer", onclick: () => send("shareMouse", { id: d.id, on: !on }) });
-  x.setAttribute("aria-pressed", on); return x;
+const MOUSE = { away: "Not connected. Both computers have to be on the same network.", refused: "Not allowed there yet. On that computer, open the page of this one under Devices, and turn on Mouse and keyboard.",
+  old: "That computer needs a newer Titip", system: "Linux cannot do this yet", blocked: "macOS has to allow this on that computer. Turn on Titip there under Accessibility.", here: "macOS has to allow this first. Turn on Titip under Accessibility." };
+/** One that was not seen yet since the start is known by its place. */
+const computers = () => s.others.filter((d) => d.computer || d.place), sharing = (d) => !!d.place && d.sharing;
+const WHERE = { left: "On the left", right: "On the right", above: "Above", below: "Below" };
+/** A place around this computer: who is there, or room for somebody. */
+function spot(edge) {
+  const all = computers(), there = all.filter((d) => d.place === edge), d = there.find(sharing) ?? there[0], rest = all.filter((x) => x !== d);
+  const put = (x, e) => send("place", { id: x.id, edge: e }), x = el("button", { className: `spot ${edge}` });
+  x.ariaLabel = `${WHERE[edge]}: ${d ? d.name : "nothing"}`;
+  if (d) {
+    x.classList.add("taken"); x.classList.toggle("off", !sharing(d)); x.title = d.name;
+    x.append(pic("laptop"), el("span", { className: "one", textContent: d.name }), there.length > 1 ? el("span", { className: "dim", textContent: `and ${there.length - 1} more` }) : "");
+  } else { x.title = "Put a computer here"; x.append(pic("plus")); }
+  x.ariaHasPopup = "menu";
+  x.onclick = () => {
+    if (!d && all.length === 1) return put(all[0], edge);
+    if (!$("#ctx").hidden) return hideMenu();
+    menuBelow(x, [...(d ? Object.keys(WHERE).filter((e) => e !== edge).map((e) => menuItem(`Move ${d.name} ${{ left: "to the left", right: "to the right" }[e] ?? e}`, () => put(d, e))) : []), d && rest.length ? el("hr") : null,
+      ...rest.map((o) => menuItem(`Put ${o.name} here`, () => put(o, edge))), d ? el("hr") : null, d ? menuItem("Take Away", () => put(d, null)) : null].filter(Boolean));
+  };
+  return x;
 }
-/** Only what is wrong. That it is on is seen on the button. */
-function mouseNote(d) {
-  if (!d.place || !d.sharing || !d.computer || s.linux || d.mouse === "on") return null;
-  return !d.mouse ? "Mouse connecting…" : !s.lan || d.mouse === "away" ? "Mouse not connected" : "Mouse not allowed yet";
-}
-/** Using the mouse and keyboard of this computer on another one. The details are there only while it is on. */
-function mouseRows(d) {
-  if (!d.computer || s.linux) return [];
-  const on = !!d.place && d.sharing, x = el("input", { type: "checkbox", className: "switch", checked: on, onchange: () => send("shareMouse", { id: d.id, on: x.checked }) }); x.ariaLabel = "Mouse and keyboard";
-  const choice = (label, value, all, change) => { const c = el("select", { onchange: () => change(c.value) }, ...all.map((o) => new Option(...o))); c.value = value; c.ariaLabel = label; return c; };
-  return [option("Mouse and keyboard", !on ? "Off. Turn it on to use those of this computer there, too." : !s.lan ? "Turn on the local network in Settings first" : MOUSE[d.mouse]?.(d) ?? "Connecting…",
-      el("span", { className: "end" }, on && d.mouse === "here" ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, x)),
-    !on ? null : option("Position", "Where its screen is, seen from this one", choice("Position", d.place, [["Left", "left"], ["Right", "right"], ["Above", "above"], ["Below", "below"]], (edge) => send("place", { id: d.id, edge }))),
-    !on ? null : option("Pointer speed", "How fast the pointer moves there", choice("Pointer speed", d.speed ?? 1, [["Slow", .7], ["Normal", 1], ["Fast", 1.4], ["Faster", 2], ["Fastest", 3]], (v) => send("speed", { id: d.id, speed: +v })))];
+/** The page about using the mouse and keyboard of this computer on others. */
+function drawMouse() {
+  const all = s.linux ? [] : computers();
+  $("#mouseNav").hidden = !all.length; if (!all.length && tab === "mouse") tab = "devices";
+  $("#mouseOn").hidden = !all.some(sharing);
+  if (tab !== "mouse") return;
+  $("#desk").replaceChildren(spot("above"), spot("left"), el("div", { className: "spot here" }, pic("laptop"), el("span", { className: "one", textContent: "This computer" })), spot("right"), spot("below"));
+  $("#mice").replaceChildren(...all.flatMap((d) => {
+    const on = sharing(d), x = el("input", { type: "checkbox", className: "switch", checked: on, onchange: () => send("shareMouse", { id: d.id, on: x.checked }) }); x.ariaLabel = `Use them on ${d.name}`;
+    const how = !on ? (d.place ? `${WHERE[d.place]}, off` : "Off. In the picture, click the side where it stands.") : !s.lan ? "Turn on the local network in Settings first" : d.mouse === "on" ? `${WHERE[d.place]}, connected` : MOUSE[d.mouse] ?? "Connecting…";
+    const speed = el("select", { onchange: () => send("speed", { id: d.id, speed: +speed.value }) }, ...[["Slow", .7], ["Normal", 1], ["Fast", 1.4], ["Faster", 2], ["Fastest", 3]].map((o) => new Option(...o))); speed.value = d.speed ?? 1; speed.ariaLabel = `Pointer speed on ${d.name}`;
+    return [el("div", { className: "card" }, row("laptop", d.name, el("div", { className: on && s.lan && d.mouse && !["on", "away"].includes(d.mouse) ? "sub bad" : "sub", textContent: how }), on && d.mouse === "here" ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, x),
+      on ? option("Pointer speed", "How fast the pointer moves there", speed) : null)];
+  }));
 }
 /** The page of one device: what this computer shares with it. */
 function devicePage(d) {
@@ -381,8 +410,7 @@ function devicePage(d) {
       s.me?.guest ? option("Clipboard", s.me.clip ? "What you copy on this computer goes to it, and the other way around" : "This computer is a guest, and the group does not share its clipboard with it", Object.assign(toggle("clipboard", "Clipboard"), { disabled: !s.me.clip }))
         : option("Part of the shared clipboard", "When off, none of your devices share what they copy with it automatically", toggle("clipboard", "Part of the shared clipboard")),
       option("Files", "You can send files to each other", toggle("files", "Files")),
-      d.computer || d.guest || s.me?.guest || d.phone === undefined ? null : option("Show its notifications", !d.notes ? "They are not shown on this computer" : d.state?.notes ? "They appear on this computer, with their buttons" : "To start, turn on Notifications for this computer in Titip on the phone", toggle("notes", "Show its notifications")),
-      ...mouseRows(d)),
+      d.computer || d.guest || s.me?.guest || d.phone === undefined ? null : option("Show its notifications", !d.notes ? "They are not shown on this computer" : d.state?.notes ? "They appear on this computer, with their buttons" : "To start, turn on Notifications for this computer in Titip on the phone", toggle("notes", "Show its notifications"))),
     ...card("What it may do on this computer",
       option("Browse files", !d.browse ? "It cannot see any files here" : s.shares.length ? "It can see the folders you share, which are listed in Settings" : "No folder is shared yet. Add one in Settings.", toggle("browse", "Browse files")),
       !d.browse ? null : option("Read-only", d.readonly ? "It can look and download, but not change anything" : "Off, so it can also add, change and delete files, without asking", toggle("readonly", "Read-only")),
@@ -623,7 +651,7 @@ function draw() {
     const n = s.notes.find((n) => n.key === s.go[1]);
     if (n) { reply = { key: n.key, n: n.actions.findIndex((a) => a.reply), text: "" }; setTimeout(() => $("#notes input")?.focus()); }
   }
-  drawNotes();
+  drawNotes(); drawMouse();
   for (const f of all("form")) f.reset();
   for (const b of all("[data-tab]")) {
     b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
@@ -643,7 +671,7 @@ function draw() {
   if (shown) devicePage(shown); else { opened = null; $("#device").replaceChildren(); }
   $("#list").replaceChildren(
     ...(s.me ? [row("laptop", s.me.name, text(s.me.guest ? "This computer, a guest in this group" : "This computer"))] : []),
-    ...s.others.map((d) => { const note = mouseNote(d), x = row(kind(d), d.name, note ? text(note) : about(d), mouseButton(d), actions(d),
+    ...s.others.map((d) => { const x = row(kind(d), d.name, about(d), actions(d),
       Object.assign(el("button", { className: "icon", title: "Settings of this device", onclick: () => { opened = d.id; asking = null; draw(); } }, pic("gear")), { ariaLabel: `Settings of ${d.name}` })); return x; }),
     ...(s.others.length || s.invite ? [] : [blank("phone", "No other device yet", "Install Titip on your phone or another computer, then add it here.")]));
 
@@ -659,8 +687,7 @@ function draw() {
   drawClips(); drawBrowse();
 
   for (const c of all("[data-set]")) c.checked = s[c.dataset.set];
-  for (const e of all(".mouse")) e.hidden = s.linux || !s.others.some((d) => d.computer);
-  $("#theme").value = s.theme; $("#quit").hidden = !s.linux; // other systems have it in the menu of the icon
+  $("#escape").textContent = `${navigator.platform.startsWith("Mac") ? "⌃⌥⎋" : "Ctrl+Alt+Esc"} always brings the pointer back.`; $("#theme").value = s.theme; $("#quit").hidden = !s.linux; // other systems have it in the menu of the icon
   const direct = clipShared(); $("#clip").disabled = !s.others.length; $("#clipTo").hidden = !(s.others.length > 1 || (s.others.length && !direct));
   $("#partRow").hidden = !!s.me?.guest; $("#part").checked = !!s.me?.clip; $("[data-set=autoSend]").disabled = !s.me?.clip;
   if (document.activeElement !== $("#name")) $("#name").value = s.me?.name ?? "";

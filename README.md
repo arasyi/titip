@@ -141,16 +141,16 @@ On the local network it follows the finger closely. Through Cloudflare it lags b
 ## Use one mouse and keyboard for a Mac and a Windows computer
 
 1. On the computer that is controlled, open the other one in Titip, and turn on *Mouse and keyboard* under *What it may do on this computer*. On a Mac, also allow Titip under *Accessibility* when it asks.
-2. On the computer with the mouse, open the other one in Titip, turn on *Mouse and keyboard* under *Shared with it*, and choose its position. A Mac needs *Accessibility* for this, too.
+2. On the computer with the mouse, open *Mouse* in Titip, and click the place in the picture where the other computer stands. A Mac needs *Accessibility* for this, too.
 
 Push the pointer against that edge of the screen to go over, and push it back to return. Ctrl, Alt and Esc together (⌃⌥⎋ on a Mac) always bring it back.
 
-To stop for a while, turn it off with *Mouse* in the list of devices, on the page of the computer, or in the menu of Titip's icon. It keeps its position and its speed.
+To stop for a while, turn it off on the same page or in the menu of Titip's icon. It keeps its position and its speed.
 Several computers can share the mouse at the same time if they are on different sides. Of those on the same side, such as one at home and one at work, only one is on.
 
 Both computers have to be on the same network, because the relay would be too slow. For both directions, do this on both.
 
-Between a Mac and Windows, Command and Ctrl are swapped, so ⌘C copies on Windows and Ctrl+C on the Mac. The Windows key is then ⌃. This can be turned off in Settings.
+Between a Mac and Windows, Command and Ctrl are swapped, so ⌘C copies on Windows and Ctrl+C on the Mac. The Windows key is then ⌃. This can be turned off on the same page.
 Titip watches the mouse only while the other computer is connected, and the keys only while the pointer is there.
 
 What does not work: programs on Windows that run as administrator, its sign-in screen, and Linux.

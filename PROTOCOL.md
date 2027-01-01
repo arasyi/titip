@@ -218,6 +218,32 @@ Unknown acts are left out, and an empty list only asks whether this is allowed.
 A phone has one such question open at a time, so that nothing arrives in the wrong order, and joins the movements in between.
 While the button is held it asks at least every 5 seconds. The computer lets go after 12 seconds without a question.
 
+## One mouse and keyboard for several computers
+
+The computer with the mouse connects to the local server of the other one, as for files, and asks for:
+
+`POST /v1/rooms/<room>/files/input/<its nonce>?device=<its id>` with `Upgrade: titip-input`
+
+The answer is 403 if the other computer does not allow it under the same permission as the touchpad. Otherwise it is 101, with the other nonce in the header `titip-input`. Both nonces are 16 random bytes in hex.
+From then on, both sides send frames: two bytes for the length (big-endian), and that many bytes sealed as under "Encryption" (nonce, ciphertext and tag). The key is `HKDF(pair key, "titip/v2/input|<nonce of the one with the mouse>|<nonce of the other>")`, and the additional data is `titip/v2/input|controls|<n>` or `titip/v2/input|controlled|<n>`, where `n` counts the frames in that direction from 1. So nobody can repeat, leave out or move a frame.
+
+A frame is a JSON list of messages. Unknown ones are left out.
+
+| Message | Meaning |
+|---|---|
+| `{"hello":{"os":"mac" or "windows" or "linux","ready":<bool>}}` | The first one from the controlled computer. If it is not ready, its system does not allow this. |
+| `{"enter":{"edge":"left" or "right" or "above" or "below","at":<0 to 1>}}` | The pointer comes in over this edge, this far along it. |
+| `{"move":[<x>,<y>]}` | In points. |
+| `{"scroll":[<x>,<y>]}` | The content moves this far, in points. |
+| `{"button":[<n>,<down>]}` | 0 is left, 1 right, 2 the middle, 3 back and 4 forward. |
+| `{"key":[<n>,<down>]}` | The number of the key in the USB standard (HID usage page 7). The layout of the controlled computer applies. |
+| `"leave"` | The mouse is back. |
+| `{"out":{"at":<0 to 1 or null>}}` | From the controlled computer: the pointer went back over the edge where it came in. `null` if another computer took over. |
+| `"ping"`, `"pong"` | Every second while the pointer is there, otherwise every 5 seconds. |
+
+The controlled computer lets go of every key and button when the pointer leaves, when the connection ends, and after 4 seconds without a frame. The other one takes the mouse back after 3 seconds without an answer.
+This never goes through the relay.
+
 ## Finding a phone
 
 `{"what":"ring","on":<bool>}`, an `ask` as under "Browsing", lets a phone ring as loud as an alarm, or stops it.

@@ -138,6 +138,19 @@ Without it, macOS asks again after every update.
 The row above the keyboard has arrows and other keys. *Ctrl*, *Cmd*, *Option* and *Shift* apply to the next key or click, for example Ctrl and C; tap one twice to keep it on. Shortcuts go by the keys of an American keyboard. It needs *Touchpad and keyboard* in the settings of the phone on the Mac, which is separate because it allows everything that you can do there.
 On the local network it follows the finger closely. Through Cloudflare it lags behind a little.
 
+## Use one mouse and keyboard for a Mac and a Windows computer
+
+1. On the computer that is controlled, open the other one in Titip, and turn on *Mouse and keyboard*. On a Mac, also allow Titip under *Accessibility* when it asks.
+2. On the computer with the mouse, open the other one in Titip, and choose under *Where is it?* on which side it is. A Mac needs *Accessibility* for this, too.
+
+Push the pointer against that edge of the screen to go over, and push it back to return. Ctrl, Alt and Esc together (⌃⌥⎋ on a Mac) always bring it back.
+Both computers have to be on the same network, because the relay would be too slow. For both directions, do this on both.
+
+Between a Mac and Windows, Command and Ctrl are swapped, so ⌘C copies on Windows and Ctrl+C on the Mac. The Windows key is then ⌃. This can be turned off.
+Titip watches the mouse only while the other computer is connected, and the keys only while the pointer is there.
+
+What does not work: programs on Windows that run as administrator, its sign-in screen, and Linux.
+
 ## Find a phone
 
 Open the phone's page under *Devices* on the Mac and choose *Ring*, or its settings on another phone. It rings and vibrates for a minute, as loud as an alarm, even if it is on silent.

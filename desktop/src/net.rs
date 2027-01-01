@@ -628,10 +628,14 @@ impl Client {
 
     /// Tells the others where this computer can be reached, when that has changed.
     fn publish_addresses(&mut self) {
-        let urls: Vec<_> = match &self.lan {
+        #[allow(unused_mut)]
+        let mut urls: Vec<_> = match &self.lan {
             Some(l) => lan::addresses().iter().map(|a| format!("http://{a}:{}", l.port)).collect(),
             None => vec![],
         };
+        // For the check of how long a phone looks at addresses that do not answer.
+        #[cfg(debug_assertions)]
+        if let Ok(dead) = std::env::var("TITIP_DEAD") { urls.splice(0..0, dead.split(' ').map(String::from)); }
         let known = match &self.published {
             Some((u, at)) => *u == urls && now_ms().saturating_sub(*at) < ADDRESS_TTL_S * 500,
             None => false,

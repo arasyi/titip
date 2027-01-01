@@ -105,6 +105,9 @@ pub fn remove(key: &str) {
     if !instead(&format!("remove {key}")) { system::remove(key) }
 }
 
+/// Finds out whether the system still shows none, and tells it with `Did::Blocked`.
+pub fn check(tell: &Tell) { system::check(tell) }
+
 /// Opens the place where the user can allow notifications again.
 pub fn open_settings() { system::open_settings() }
 

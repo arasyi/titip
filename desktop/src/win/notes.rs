@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyV
 const ID: &str = if cfg!(debug_assertions) { "Titip.Test" } else { "Titip.Titip" };
 const GROUP: &str = "phone";
 
-enum Job { Show { key: String, below: String, note: Note }, Remove(String) }
+enum Job { Show { key: String, below: String, note: Note }, Remove(String), Check }
 
 fn register() {
     let set = |name: &str, value: &str| {
@@ -56,9 +56,11 @@ fn work(jobs: mpsc::Receiver<Job>, tell: Tell) -> Result<()> {
         known.lock().unwrap().remove(key);
         ToastNotificationManager::History().and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(key), &HSTRING::from(GROUP), &HSTRING::from(ID)))
     };
+    let blocked = || notifier.Setting().is_ok_and(|s| s != NotificationSetting::Enabled);
     for job in jobs {
         let (key, below, note) = match job {
             Job::Remove(key) => { let _ = drop_(&key); continue }
+            Job::Check => { tell(String::new(), Did::Blocked(blocked())); continue }
             Job::Show { key, below, note } => (key, below, note),
         };
         let shown = (|| {
@@ -89,21 +91,27 @@ fn work(jobs: mpsc::Receiver<Job>, tell: Tell) -> Result<()> {
             notifier.Show(&t)
         })();
         if let Err(e) = &shown { eprintln!("no notification: {e}") }
-        tell(String::new(), Did::Blocked(shown.is_err() || notifier.Setting().is_ok_and(|s| s != NotificationSetting::Enabled)));
+        tell(String::new(), Did::Blocked(shown.is_err() || blocked()));
     }
     Ok(())
 }
 
 static WORKER: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
 
-pub fn show(key: &str, below: &str, n: &Note, tell: &Tell) {
+fn send(job: Job, tell: &Tell) {
     let worker = WORKER.get_or_init(|| {
         let ((send, jobs), tell) = (mpsc::channel(), tell.clone());
         std::thread::spawn(move || if let Err(e) = work(jobs, tell.clone()) { eprintln!("no notifications: {e}"); tell(String::new(), Did::Blocked(true)) });
         Mutex::new(send)
     });
-    let _ = worker.lock().unwrap().send(Job::Show { key: key.into(), below: below.into(), note: n.clone() });
+    let _ = worker.lock().unwrap().send(job);
 }
+
+pub fn show(key: &str, below: &str, n: &Note, tell: &Tell) {
+    send(Job::Show { key: key.into(), below: below.into(), note: n.clone() }, tell);
+}
+
+pub fn check(tell: &Tell) { send(Job::Check, tell) }
 
 pub fn remove(key: &str) {
     if let Some(w) = WORKER.get() { let _ = w.lock().unwrap().send(Job::Remove(key.into())); }

@@ -114,6 +114,17 @@ pub fn remove(key: &str) {
     });
 }
 
+pub fn check(tell: &Tell) {
+    with(Some(tell), |c| {
+        let tell = tell.clone();
+        c.center.getNotificationSettingsWithCompletionHandler(&RcBlock::new(move |s: std::ptr::NonNull<UNNotificationSettings>| {
+            // SAFETY: macOS passes valid settings.
+            let status = unsafe { s.as_ref() }.authorizationStatus();
+            tell(String::new(), Did::Blocked(status == UNAuthorizationStatus::Denied));
+        }));
+    });
+}
+
 pub fn open_settings() {
     let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=id.titip.desktop").spawn();
 }

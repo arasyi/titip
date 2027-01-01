@@ -199,6 +199,7 @@ struct App {
     tell: notes::Tell,
     /// The system shows no notifications of Titip.
     notes_blocked: bool,
+    next_notes_check: Instant,
     /// Where the page should go next: a number that changes each time, and the notification to answer there.
     go: (u32, String),
     proxy: EventLoopProxy<Ui>,
@@ -322,7 +323,7 @@ pub fn run() -> Result<()> {
     let proxy = Mutex::new(events.create_proxy());
     let tell: notes::Tell = Arc::new(move |key, did| drop(proxy.lock().unwrap().send_event(Ui::Note(key, did))));
     let mut app = App {
-        notes: vec![], note_reqs: RefCell::default(), tell, notes_blocked: false, go: (0, String::new()),
+        notes: vec![], note_reqs: RefCell::default(), tell, notes_blocked: false, next_notes_check: Instant::now(), go: (0, String::new()),
         proxy: events.create_proxy(),
         history: History::load(settings.history),
         settings,
@@ -456,6 +457,11 @@ pub fn run() -> Result<()> {
         if Instant::now() >= next_poll {
             next_poll = Instant::now() + POLL;
             app.poll();
+            // The user may be allowing them in the settings right now.
+            if app.notes_blocked && app.page.is_some() && Instant::now() >= app.next_notes_check {
+                app.next_notes_check = Instant::now() + Duration::from_secs(2);
+                notes::check(&app.tell);
+            }
             #[cfg(not(target_os = "macos"))]
             match config::signalled().as_deref() {
                 Some("open") => app.open(target),
@@ -689,8 +695,12 @@ impl App {
     /// The user did something with a notification, in the system or on the page.
     fn on_did(&mut self, key: String, did: Did, target: Option<&EventLoopWindowTarget<Ui>>) {
         if let Did::Blocked(on) = did {
-            self.notes_blocked = on;
-            return self.show_status();
+            if self.notes_blocked != on {
+                self.notes_blocked = on;
+                if cfg!(debug_assertions) { eprintln!("notifications blocked: {on}") }
+                self.show_status();
+            }
+            return;
         }
         let Some(i) = self.notes.iter().position(|n| n.key == key) else {
             // From before a restart. The phone still knows it.

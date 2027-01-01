@@ -121,4 +121,7 @@ pub fn remove(key: &str) {
     if let Some(w) = WORKER.get() { let _ = w.lock().unwrap().send(Job::Remove(key.into())); }
 }
 
+/// Only showing one tells.
+pub fn check(_: &Tell) {}
+
 pub fn open_settings() {}

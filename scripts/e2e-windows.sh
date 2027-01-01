@@ -56,7 +56,31 @@ TITIP_HOME=$(w "$tmp/b") "$bin" 2>"$out/app.log" & app=$!; sleep 6; kill -0 $app
 echo "copied on another device" | A send 2>/dev/null; expect "the app puts a text on the clipboard" 15 '[[ $(powershell -NoProfile -Command Get-Clipboard) == "copied on another device"* ]]'
 (export TITIP_HOME; TITIP_HOME=$(w "$tmp/a"); exec "$bin" listen "$(w "$tmp/in")") >"$tmp/a.out" 2>/dev/null & l=$!; sleep 4; powershell -NoProfile -Command "Set-Clipboard 'copied in Windows'"; expect "and sends what is copied here" 15 'grep -q "copied in Windows" "$tmp/a.out"'
 powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; [Windows.Forms.Clipboard]::SetImage((New-Object Drawing.Bitmap 40,30))"; expect "also a picture" 20 'grep -q "^image" "$tmp/a.out"'
-kill $l; wait $l 2>/dev/null; sleep 14; shot app; TITIP_HOME=$(w "$tmp/b") "$bin" autostart on; TITIP_HOME=$(w "$tmp/b") reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' //v Titip >/dev/null && ok "it can start with Windows" || no autostart; "$bin" autostart off
+kill $l; wait $l 2>/dev/null
+# A notification of a phone, for which another computer stands in here. This answers it as a person would.
+cat >"$tmp/toast.ps1" <<'P'
+param($button, $text)
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$A = [Windows.Automation.AutomationElement]; $T = [Windows.Automation.TreeScope]
+function Named($in, $type, $name) { $in.FindAll($T::Descendants, (New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, $type))) | Where-Object { !$name -or $_.Current.Name -eq $name } | Select-Object -First 1 }
+foreach ($i in 1..40) {
+  $w = $A::RootElement.FindAll($T::Children, [Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -eq 'Windows.UI.Core.CoreWindow' -and (Named $_ ([Windows.Automation.ControlType]::Button) $button) } | Select-Object -First 1
+  if ($w) {
+    if ($text) { (Named $w ([Windows.Automation.ControlType]::Edit)).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($text) }
+    (Named $w ([Windows.Automation.ControlType]::Button) $button).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; exit
+  }
+  Start-Sleep -Milliseconds 250
+}
+'not found'; $A::RootElement.FindAll($T::Children, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "  $($_.Current.ClassName): $($_.Current.Name)" }
+P
+note() { : >"$tmp/asked"; (export TITIP_HOME TITIP_PHONE=1; TITIP_HOME=$(w "$tmp/a"); exec "$bin" note "$b" "$1") >"$tmp/asked" 2>/dev/null & n=$!; }
+toasts() { powershell -NoProfile -Command "[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]; [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Titip.Test').Count"; }
+press_toast() { powershell -NoProfile -ExecutionPolicy Bypass -File "$(w "$tmp/toast.ps1")" "$@"; }
+chat='{"id":"aa","ts":1767225600000,"app":"Chat","title":"Ana","text":"Lunch at 12 & <cake>?","actions":[{"name":"Reply","reply":true},{"name":"Mark as read"}]}'
+note "$chat"; (sleep 3; shot toast) & press_toast Reply "Ja & ok"; expect "an answer in the notification of Windows reaches the phone" 8 'grep -q "\"text\":\"Ja & ok\"" "$tmp/asked"'; cat "$tmp/asked"; kill $n; wait $n 2>/dev/null
+note "$chat"; press_toast "Mark as read"; expect "and so does a button" 8 'grep -q "\"n\":1" "$tmp/asked"'; grep -q dismiss "$tmp/asked" && no "it was dismissed, too"; kill $n; wait $n 2>/dev/null
+note "$chat"; expect "Windows keeps it in its list" 12 '[[ $(toasts) == 1* ]]'; kill $n; wait $n 2>/dev/null; note '{"id":"aa","ts":1,"gone":true}'; expect "until it is gone on the phone" 12 '[[ $(toasts) == 0* ]]'; kill $n; wait $n 2>/dev/null; cat "$out/app.log"
+sleep 8; shot app; TITIP_HOME=$(w "$tmp/b") "$bin" autostart on; TITIP_HOME=$(w "$tmp/b") reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' //v Titip >/dev/null && ok "it can start with Windows" || no autostart; "$bin" autostart off
 # The window has to react all the time: while a folder is chosen, and while a large file is sent.
 printf quit >"$tmp/b/signal"; wait $app 2>/dev/null; B unshare "$(w "$tmp/shared")" >/dev/null 2>&1; head -c 150000000 /dev/urandom >"$tmp/large.bin"
 B allow "$a" browse off >/dev/null

@@ -123,6 +123,17 @@ A ask "$b" '{"what":"control","key":"pointer","acts":[["move",-3000,-3000],["mov
 expect "a click and scrolling" 5 'grep -q "button 1" "$tmp/win.log" && grep -q scroll "$tmp/win.log"'
 tail -40 "$tmp/win.log" | sed 's/^/      /'; cat "$out/app.log"
 
+# Notifications of a phone, for which another computer stands in here. GNOME has no field for an answer, so Titip opens its own.
+note() { : >"$tmp/asked"; (export TITIP_HOME=$tmp/a TITIP_PHONE=1; exec "$bin" note "$b" "$1") >"$tmp/asked" 2>/dev/null & n=$!; }
+gnome() { gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.gnome.Shell.Eval "const all = Main.messageTray.getSources().flatMap(s => s.notifications); const n = all.find(n => n.title === 'Ana'); $1" 2>&1; }
+chat='{"id":"aa","ts":1767225600000,"app":"Chat","title":"Ana","text":"Lunch <b>at</b> 12 & cake?","actions":[{"name":"Reply","reply":true},{"name":"Mark as read"}]}'
+note "$chat"; expect "GNOME shows it with its buttons" 10 'gnome "n ? [n.body, ...n.actions.map(a => a.label)].join(\"|\") : all.length" | tee "$tmp/gnome" | grep -q "Lunch.*12.*Reply….*Mark as read"'; cat "$tmp/gnome"; sleep .5; shot note
+gnome "n.actions.find(a => a.label === 'Mark as read').activate()" >/dev/null; expect "its button reaches the phone" 10 'grep -q "\"do\":\"act\".*\"n\":1" "$tmp/asked"'; sleep 1; grep -q dismiss "$tmp/asked" && no "it was dismissed, too" || ok "and nothing else"; kill $n; wait $n 2>/dev/null
+note "$chat"; expect "it comes again" 10 'gnome "!!n" | grep -q "true, .true"'; gnome "n.actions.find(a => a.label.startsWith('Reply')).activate()" >/dev/null; sleep 2; leave
+shot reply; type_ 4f; type_ 4b; type_ ff0d; expect "an answer is typed in Titip" 10 'grep -qi "\"text\":\"OK\"" "$tmp/asked"'; cat "$tmp/asked"; shot replied; kill $n; wait $n 2>/dev/null
+note "$chat"; expect "and again" 10 'gnome "!!n" | grep -q "true, .true"'; gnome "n.destroy(2)" >/dev/null; expect "dismissing it reaches the phone" 10 'grep -q "\"do\":\"dismiss\"" "$tmp/asked"'; kill $n; wait $n 2>/dev/null
+note "$chat"; expect "and once more" 10 'gnome "!!n" | grep -q "true, .true"'; kill $n; wait $n 2>/dev/null; note '{"id":"aa","ts":1,"gone":true}'; expect "it goes away with the one on the phone" 10 'gnome "!!n" | grep -q "true, .false"'; kill $n; wait $n 2>/dev/null
+
 # Hidden behind another window, it has to go on: Wayland then does not draw it.
 stuck() { gdb -p $app -batch -ex 'thread apply all bt 25' 2>/dev/null | grep -E '^(Thread|#)' | cut -c1-160 >"$out/stuck.txt"; sed -n 1,40p "$out/stuck.txt"; }
 cat >"$tmp/cover.py" <<'P'
@@ -140,4 +151,25 @@ kill $win; sleep 1; TITIP_HOME=$tmp/b timeout 5 "$bin"; [[ $? == 0 ]] && ok "sta
 printf quit >"$tmp/b/signal"; expect "it ends when it is asked to" 5 '! kill -0 $app 2>/dev/null'; kill -0 $app 2>/dev/null && { stuck; kill -9 $app; }
 (export TITIP_HOME=$tmp/b; exec "$bin" run) 2>>"$out/app.log" & app=$!; sleep 4; press start >/dev/null; sleep 1; shot background; echo -n "from the background" | xclip -selection clipboard -i; sleep 2; grep -q "copied: text of 19" "$out/app.log" && ok "it also works without a window" || no "nothing happens without a window"
 printf quit >"$tmp/b/signal"; sleep 1; HOME=$tmp B autostart on; grep -q "titip\" run" "$tmp/.config/autostart/id.titip.Titip.desktop" && ok "it can start at login" || no "autostart"
+# KDE has a field for the answer. This stands in for it.
+cat >"$tmp/kde.py" <<'P'
+import sys
+from gi.repository import Gio, GLib
+x = Gio.DBusNodeInfo.new_for_xml("""<node><interface name='org.freedesktop.Notifications'>
+<method name='GetCapabilities'><arg type='as' direction='out'/></method><method name='CloseNotification'><arg type='u' direction='in'/></method>
+<method name='Notify'><arg type='s' direction='in'/><arg type='u' direction='in'/><arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='as' direction='in'/><arg type='a{sv}' direction='in'/><arg type='i' direction='in'/><arg type='u' direction='out'/></method>
+</interface></node>""")
+def call(bus, by, path, i, m, a, answer):
+    if m == 'GetCapabilities': return answer.return_value(GLib.Variant('(as)', (['actions', 'body', 'inline-reply'],)))
+    if m == 'CloseNotification': return answer.return_value(None)
+    print(a.unpack(), flush=True); answer.return_value(GLib.Variant('(u)', (7,)))
+    def reply():
+        bus.emit_signal(None, path, i, 'NotificationReplied', GLib.Variant('(us)', (7, 'Gern ü')))
+        bus.emit_signal(None, path, i, 'NotificationClosed', GLib.Variant('(uu)', (7, 2)))
+    GLib.timeout_add(500, reply)
+Gio.bus_own_name(Gio.BusType.SESSION, 'org.freedesktop.Notifications', 0, lambda b, n: b.register_object('/org/freedesktop/Notifications', x.interfaces[0], call, None, None), None, None)
+GLib.MainLoop().run()
+P
+TITIP_HOME=$tmp/b dbus-run-session bash -c 'python3 "$1" & sleep 1; exec "$2"' _ "$tmp/kde.py" "$bin" >"$out/kde.log" 2>&1 & sleep 6
+note "$chat"; expect "KDE's field for an answer works" 12 'grep -q "Gern ü" "$tmp/asked"'; grep -q dismiss "$tmp/asked" && no "it was dismissed, too"; grep -q "inline-reply" "$out/kde.log" || no "no field"; cat "$out/kde.log"; kill $n; printf quit >"$tmp/b/signal"; sleep 1
 exec 9>&-; exit $fail

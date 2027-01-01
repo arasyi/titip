@@ -259,6 +259,12 @@ fn main() -> Result<()> {
                 left.is_empty().then_some(Ok(()))
             })?
         }
+        // Then waits for what is done with it.
+        #[cfg(debug_assertions)]
+        ["note", to, note] => {
+            let _lock = config::lock()?;
+            drive(Config::load()?, Some(Cmd::Note { to: to.into(), note: serde_json::from_str(note)? }), 25, |_| None::<()>)
+        }
         ["ask", on, question] => {
             println!("{}", ask(on, serde_json::from_str(question)?)?);
             Ok(())

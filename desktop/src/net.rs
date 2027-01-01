@@ -123,6 +123,9 @@ pub enum Cmd {
     SendFile { path: PathBuf, to: Option<String>, dir: Option<String> },
     /// Ask a device about its files. Answered with `Event::Answer`.
     Ask { on: String, req: String, ask: Value },
+    /// For the checks: shows a notification on another computer, as a phone does.
+    #[cfg(debug_assertions)]
+    Note { to: String, note: Note },
     /// Get a file from another device.
     Fetch { on: String, path: String, size: u64, time: u64 },
     /// Get a folder with everything in it.
@@ -978,6 +981,14 @@ impl Client {
         if ask["what"] == "ring" {
             return self.give(from, req, json!({ "error": "Only phones can ring." }), reply);
         }
+        if ask["what"] == "note" {
+            #[cfg(debug_assertions)] // `titip note` stands in for a phone
+            if std::env::var_os("TITIP_PHONE").is_some() {
+                println!("asked: {ask}");
+                return self.give(from, req, json!({}), reply);
+            }
+            return self.give(from, req, json!({ "error": "Only phones show their notifications elsewhere." }), reply);
+        }
         if let Some(why) = self.refusal(from) {
             return self.give(from, req, json!({ "error": why }), reply);
         }
@@ -1379,6 +1390,8 @@ impl Client {
                     json!({"t": "remove", "device": self.cfg.device}));
             }
             Cmd::SendFile { path, to, dir } => self.send_file(path, to, dir),
+            #[cfg(debug_assertions)]
+            Cmd::Note { to, note } => self.queue_live(format!("note-{}", note.id), &to, &Plain::Note(note)),
             Cmd::Ask { on, req, ask } => {
                 self.ask(&on, req, ask);
             }

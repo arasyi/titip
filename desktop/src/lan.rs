@@ -5,6 +5,7 @@ use crate::{
     crypto::{kdf, pair_key, seal_bytes},
     files::{CHUNK, MAX_FILE, Outgoing, aad, chunks},
     net::Cmd,
+    share,
 };
 use anyhow::{Context, Result};
 use http_body_util::{BodyExt, Full, Limited};
@@ -96,6 +97,8 @@ struct State {
     keys: HashMap<String, Key32>,
     /// The devices that exchange files with this one, so they may also put large ones here.
     files: HashSet<String>,
+    /// Those that may use the mouse and the keyboard.
+    mice: HashSet<String>,
     incoming: HashMap<String, (String, u64, Instant)>, // sender, size, and when it began
     offered: HashMap<String, Offered>,
     dir: PathBuf,
@@ -186,7 +189,7 @@ impl Lan {
                         .timer(TokioTimer::new())
                         .header_read_timeout(Duration::from_secs(60))
                         .max_buf_size(16 * 1024)
-                        .serve_connection(TokioIo::new(stream), handle).await;
+                        .serve_connection(TokioIo::new(stream), handle).with_upgrades().await;
                 });
             }
         });
@@ -202,6 +205,7 @@ impl Lan {
         s.me = cfg.device.clone();
         s.keys = cfg.peers().filter(|d| { let p = cfg.perm(&d.id); !p.guest || p.files || p.browse || p.clipboard }).map(|d| (d.id.clone(), pair_key(&cfg.private, &d.public))).collect();
         s.keys.insert(cfg.device.clone(), self.own);
+        s.mice = cfg.peers().filter(|d| cfg.perm(&d.id).pointer).map(|d| d.id.clone()).collect();
         s.files = cfg.peers().filter(|d| cfg.perm(&d.id).files).map(|d| d.id.clone()).collect();
         let State { links, keys, .. } = &mut *s;
         links.retain(|d, l| keys.contains_key(d) || { l.wake.notify_waiters(); false });
@@ -277,7 +281,7 @@ impl Drop for Offer {
     }
 }
 
-async fn answer(state: &Mutex<State>, r: Request<Incoming>) -> Response<Full<Bytes>> {
+async fn answer(state: &Arc<Mutex<State>>, r: Request<Incoming>) -> Response<Full<Bytes>> {
     let (code, body) = match handle(state, r).await {
         Ok(x) => x,
         Err(e) => {
@@ -286,9 +290,34 @@ async fn answer(state: &Mutex<State>, r: Request<Incoming>) -> Response<Full<Byt
             (if full { StatusCode::INSUFFICIENT_STORAGE } else { StatusCode::INTERNAL_SERVER_ERROR }, vec![])
         }
     };
+    if code == StatusCode::SWITCHING_PROTOCOLS {
+        let mut r = Response::new(Full::default());
+        *r.status_mut() = code;
+        for (name, value) in [("connection", "upgrade".into()), ("upgrade", "titip-input".into()), ("titip-input", String::from_utf8_lossy(&body).into_owned())] {
+            if let Ok(v) = value.parse() { r.headers_mut().insert(name, v); }
+        }
+        return r;
+    }
     let mut r = Response::new(Full::new(Bytes::from(body)));
     *r.status_mut() = code;
     r
+}
+
+/// Another computer sends its mouse and keyboard over this connection from now on. Returns this side's part of the secret.
+fn mouse(state: Arc<Mutex<State>>, device: String, key: Key32, theirs: String, r: Request<Incoming>) -> String {
+    let ours = share::nonce();
+    let given = ours.clone();
+    tokio::spawn(async move {
+        let Ok(Ok(u)) = tokio::time::timeout(Duration::from_secs(10), hyper::upgrade::on(r)).await else { return };
+        let Ok(parts) = u.downcast::<TokioIo<tokio::net::TcpStream>>() else { return };
+        let Ok(stream) = parts.io.into_inner().into_std() else { return };
+        // A thread of its own, so that nothing else holds up the pointer.
+        let _ = std::thread::Builder::new().name("mouse-from".into()).spawn(move || {
+            let may = || { let s = state.lock().unwrap(); s.mice.contains(&device) && s.keys.get(&device) == Some(&key) };
+            share::serve(stream, &parts.read_buf, &key, &theirs, &given, may);
+        });
+    });
+    ours
 }
 
 /// Answers a phone when there is something for it.
@@ -333,7 +362,7 @@ async fn link(state: &Mutex<State>, device: &str, body: &[u8]) -> Result<(Status
     }
 }
 
-async fn handle(state: &Mutex<State>, r: Request<Incoming>) -> Result<(StatusCode, Vec<u8>)> {
+async fn handle(state: &Arc<Mutex<State>>, r: Request<Incoming>) -> Result<(StatusCode, Vec<u8>)> {
     let no = |code| Ok((code, vec![]));
     let device = r.uri().query().and_then(|q| q.strip_prefix("device=")).unwrap_or_default().to_owned();
     let (method, whole) = (r.method().clone(), r.uri().path().to_owned());
@@ -359,6 +388,10 @@ async fn handle(state: &Mutex<State>, r: Request<Incoming>) -> Result<(StatusCod
     if id == "link" && method == Method::POST {
         let body = Limited::new(r.into_body(), 64 * 1024).collect().await.map_err(|e| anyhow::anyhow!("{e}"))?.to_bytes();
         return link(state, &device, &body).await;
+    }
+    if id == "input" && method == Method::POST {
+        if !state.lock().unwrap().mice.contains(&device) { return no(StatusCode::FORBIDDEN) }
+        return Ok((StatusCode::SWITCHING_PROTOCOLS, mouse(state.clone(), device, key, rest.to_owned(), r).into_bytes()));
     }
     // Older versions only take answers as a "message", and refuse to have anything else delivered.
     if (id == "message" || id == "deliver" || id == "ask") && method == Method::POST {

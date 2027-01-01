@@ -92,6 +92,15 @@ impl Near {
         self.0.lock().unwrap().insert(device.into(), Known { urls, ways, open: None });
     }
 
+    /// The addresses of a device, the one that worked last first.
+    pub fn urls(&self, device: &str) -> Vec<String> {
+        let all = self.0.lock().unwrap();
+        let Some(k) = all.get(device) else { return vec![] };
+        let mut urls = k.urls.clone();
+        if let Some((i, _)) = k.open { urls[..=i].rotate_right(1) }
+        urls
+    }
+
     /// Forgets devices that are no longer in the group.
     pub fn keep(&self, cfg: &Config) {
         self.0.lock().unwrap().retain(|id, _| cfg.peers().any(|d| d.id == *id));

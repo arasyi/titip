@@ -344,6 +344,21 @@ const INFO = { mine: "It shares the clipboard, and can add and remove devices.",
 const whose = (value, onchange) => { const x = el("select", { onchange: () => onchange(x.value === "guest") }, new Option("My device", "mine"), new Option("Someone else's device", "guest")); x.value = value; x.ariaLabel = "Whose device is it?"; return x; };
 const FIRST = () => s.linux ? "Your desktop has to allow this once. It asks with a window on this screen." : "macOS has to allow this first. Turn on Titip under Accessibility.";
 const option = (name, sub, end) => el("div", { className: "row" }, el("div", { className: "grow" }, text(name, "name"), text(sub)), end);
+const MOUSE = { on: "Connected. Push the pointer against that edge of the screen to go over, and back to return.", away: "Not connected. Both computers have to be on the same network.",
+  refused: "Not allowed yet. On that computer, open this one in Titip and turn on Mouse and keyboard.", old: "That computer needs a newer Titip.", system: "Linux cannot do this yet.",
+  blocked: "macOS has to allow this on that computer. Turn on Titip there under Accessibility.", here: "macOS has to allow this first. Turn on Titip under Accessibility." };
+/** Using the mouse and keyboard of this computer on another one. */
+function mouseCard(d, card) {
+  if (!d.computer || s.linux) return [];
+  const x = el("select", { onchange: () => send("place", { id: d.id, edge: x.value || null }) }, ...[["Off", ""], ["On the left", "left"], ["On the right", "right"], ["Above", "above"], ["Below", "below"]].map((o) => new Option(...o)));
+  x.value = d.place ?? ""; x.ariaLabel = "Where is this computer?";
+  const keys = el("input", { type: "checkbox", className: "switch", checked: s.swap, onchange: () => send("swap", { on: keys.checked }) }); keys.ariaLabel = "Swap Command and Ctrl";
+  return card("Use this mouse and keyboard there",
+    option("Where is it?", !d.place ? "Choose a side, and the pointer can move over to that computer" : !s.lan ? "Turn on the local network in Settings first" : MOUSE[d.mouse] ?? "Connecting…",
+      el("span", { className: "end" }, d.place && d.mouse === "here" ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, x)),
+    !d.place ? null : option("Swap Command and Ctrl", s.swap ? "Between a Mac and Windows, ⌘C and Ctrl+C are the same keys" : "Every key stays what it is", keys),
+    !d.place ? null : option("If the pointer does not come back", "Press Ctrl, Alt and Esc together. On a Mac, these are ⌃⌥⎋.", null));
+}
 /** The page of one device: what this computer shares with it. */
 function devicePage(d) {
   const toggle = (what, label) => { const x = el("input", { type: "checkbox", className: "switch", checked: d[what], onchange: () => send("allow", { id: d.id, what, on: x.checked }) }); x.ariaLabel = label; return x; };
@@ -354,14 +369,14 @@ function devicePage(d) {
         : option("Part of the shared clipboard", "When off, none of your devices share what they copy with it automatically", toggle("clipboard", "Part of the shared clipboard")),
       option("Files", "You can send files to each other", toggle("files", "Files")),
       d.computer || d.guest || s.me?.guest || d.phone === undefined ? null : option("Show its notifications", !d.notes ? "They are not shown on this computer" : d.state?.notes ? "They appear on this computer, with their buttons" : "To start, turn on Notifications for this computer in Titip on the phone", toggle("notes", "Show its notifications"))),
+    ...mouseCard(d, card),
     ...card("What it may do on this computer",
       option("Browse files", !d.browse ? "It cannot see any files here" : s.shares.length ? "It can see the folders you share, which are listed in Settings" : "No folder is shared yet. Add one in Settings.", toggle("browse", "Browse files")),
       !d.browse ? null : option("Read-only", d.readonly ? "It can look and download, but not change anything" : "Off, so it can also add, change and delete files, without asking", toggle("readonly", "Read-only")),
       option("Control slides and music", !d.control ? "It cannot change slides, music or volume" : s.canPress ? "It can change slides, music and volume" : FIRST(),
         el("span", { className: "end" }, d.control && !s.canPress ? el("button", { textContent: s.linux ? "Allow…" : "Open Settings", onclick: () => send("keySettings") }) : null, toggle("control", "Control slides and music"))),
-      // Only phones have a touchpad for others.
-      d.computer && !d.pointer ? null : option("Touchpad and keyboard", !d.pointer ? "It cannot use the mouse or type" : s.canPress ? "It can use the mouse and type, so it can do anything you can do here" : FIRST(),
-        el("span", { className: "end" }, d.pointer && !s.canPress ? el("button", { textContent: s.linux ? "Allow…" : "Open Settings", onclick: () => send("keySettings") }) : null, toggle("pointer", "Touchpad and keyboard")))),
+      option(d.computer ? "Mouse and keyboard" : "Touchpad and keyboard", !d.pointer ? "It cannot use the mouse or type" : s.canPress ? "It can use the mouse and type, so it can do anything you can do here" : FIRST(),
+        el("span", { className: "end" }, d.pointer && !s.canPress ? el("button", { textContent: s.linux ? "Allow…" : "Open Settings", onclick: () => send("keySettings") }) : null, toggle("pointer", d.computer ? "Mouse and keyboard" : "Touchpad and keyboard")))),
     ...(s.me?.guest ? [] : card("Device",
       option("Whose device is it?", INFO[d.guest ? "guest" : "mine"], whose(d.guest ? "guest" : "mine", (guest) => send("role", { id: d.id, guest }))),
       option("Remove this device", "It stops syncing with all your devices at once", el("span", { className: "end" }, ...confirmed(d.id, "Remove", "Remove Device", () => { opened = null; send("remove", { id: d.id }); }))))));

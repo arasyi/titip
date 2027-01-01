@@ -1,10 +1,10 @@
 //! Preferences of this computer, and starting at login.
-use crate::config;
+use crate::{config, share::Edge};
 #[cfg(target_os = "macos")]
 use anyhow::Context;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -22,6 +22,10 @@ pub struct Settings {
     pub updates: bool,
     /// Keep a list of what was copied last.
     pub history: bool,
+    /// On which side other computers are, that the mouse and keyboard of this one can control.
+    pub places: BTreeMap<String, Edge>,
+    /// Command and control trade places between a Mac and another system.
+    pub swap: bool,
     /// "light", "dark", or "auto" to do as the system does.
     pub theme: String,
 }
@@ -29,7 +33,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
-        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true, history: true, theme: "auto".into() }
+        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true, history: true, places: BTreeMap::new(), swap: true, theme: "auto".into() }
     }
 }
 

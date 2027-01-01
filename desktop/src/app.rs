@@ -1,5 +1,6 @@
 //! The app: an icon in the menu bar or taskbar, a window, and what watches the clipboard.
 use crate::{
+    share::Edge,
     clipboard::{Clipboard, Content}, crypto::State, history::{self, History, Image, What}, keys, updates::{self, Update},
     config::{self, Config, Device, Perm},
     net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, Progress, Route, Transfer, now_ms},
@@ -148,6 +149,9 @@ enum Do {
     AutoSend { on: bool },
     Login { on: bool },
     Lan { on: bool },
+    /// On which side of this computer another one is. Without `edge`, it does not get the mouse.
+    Place { id: String, edge: Option<Edge> },
+    Swap { on: bool },
     Theme { theme: String },
     Check,
     PickDir,
@@ -223,6 +227,8 @@ struct App {
     me: Option<Device>,
     others: Vec<Device>,
     routes: HashMap<String, Route>,
+    /// How it goes with the mouse on other computers.
+    mice: HashMap<String, &'static str>,
     /// Whether it can be browsed, and whether it is a computer.
     phones: HashMap<String, (bool, bool, State)>,
     invite: Option<(String, Instant)>,
@@ -343,7 +349,7 @@ pub fn run() -> Result<()> {
         server: String::new(), moved: false,
         me: None,
         others: vec![],
-        routes: HashMap::new(),
+        routes: HashMap::new(), mice: HashMap::new(),
         phones: HashMap::new(),
         invite: None,
         invite_guest: false,
@@ -506,6 +512,7 @@ impl App {
         let (session, proxy) = (self.session, Mutex::new(self.proxy.clone()));
         let (client, send) = Client::new(cfg, last_seen, self.settings.receive_dir.clone(),
             Arc::new(move |e| drop(proxy.lock().unwrap().send_event(Ui::Net(session, e)))));
+        let _ = send.send(Cmd::Places(self.settings.places.clone(), self.settings.swap));
         let _ = send.send(Cmd::Lan(self.settings.lan));
         self.send = Some(send);
         let run = move || {
@@ -522,6 +529,7 @@ impl App {
         self.me = None;
         self.others.clear();
         self.routes.clear();
+        self.mice.clear();
         self.phones.clear();
         for n in std::mem::take(&mut self.notes) { notes::remove(&n.key) }
         self.invite = None;
@@ -633,6 +641,7 @@ impl App {
             Event::Route { device, route } => {
                 self.routes.insert(device, route);
             }
+            Event::Mouse { device, how } => if self.mice.insert(device, how) == Some(how) { return },
             Event::Phone { device, phone, computer, state } => {
                 if !state.notes || computer {
                     self.notes_from.remove(&device);
@@ -1028,6 +1037,24 @@ impl App {
                 self.settings.lan = on;
                 self.command(Cmd::Lan(on));
                 self.command(Cmd::Check);
+                self.save_settings();
+            }
+            Do::Place { id, edge } => {
+                self.mice.remove(&id);
+                match edge {
+                    Some(e) => {
+                        keys::request();
+                        self.settings.places.retain(|_, x| *x != e); // one on each side
+                        self.settings.places.insert(id, e);
+                    }
+                    None => drop(self.settings.places.remove(&id)),
+                }
+                self.command(Cmd::Places(self.settings.places.clone(), self.settings.swap));
+                self.save_settings();
+            }
+            Do::Swap { on } => {
+                self.settings.swap = on;
+                self.command(Cmd::Places(self.settings.places.clone(), on));
                 self.save_settings();
             }
             Do::Theme { theme } => {
@@ -1440,6 +1467,7 @@ impl App {
                     "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files,
                     "browse": self.perms[&d.id].browse, "readonly": self.perms[&d.id].readonly,
                     "state": self.phones.get(&d.id).map(|p| &p.2),
+                    "place": self.settings.places.get(&d.id), "mouse": self.mice.get(&d.id),
                     "notes": self.perms[&d.id].notes, "control": self.perms[&d.id].control, "pointer": self.perms[&d.id].pointer})
             }).collect::<Vec<_>>(),
             "server": self.server,
@@ -1458,6 +1486,7 @@ impl App {
             "reverse": self.settings.reverse,
             "autoSend": self.settings.auto_send,
             "lan": self.settings.lan,
+            "swap": self.settings.swap,
             "theme": self.settings.theme,
             "history": self.settings.history,
             "go": self.go,

@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{ffi::c_void, io::Write, process::Command, sync::{Mutex, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 
 #[repr(C)]
-struct CGEvent { _p: [u8; 0] }
+pub struct CGEvent { _p: [u8; 0] }
 // SAFETY: this is how the Objective-C runtime describes a CGEventRef.
 unsafe impl RefEncode for CGEvent {
     const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));

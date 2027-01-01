@@ -9,6 +9,7 @@ use crate::{
     lan::{self, Lan},
     near::Near,
     notes::Note,
+    share::{Edge, Share},
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -155,6 +156,8 @@ pub enum Cmd {
     Check,
     /// Use the local network when possible.
     Lan(bool),
+    /// On which side other computers are, and whether command and control trade places.
+    Places(BTreeMap<String, Edge>, bool),
     /// From the client's own transfer tasks.
     Offer { file: Arc<Outgoing>, to: Vec<String>, dir: Option<String> },
     /// `to` are the devices that did not take it directly, and `near` whether it was put on the one that is left.
@@ -229,6 +232,8 @@ pub enum Event {
     /// A device can be browsed, or not.
     Phone { device: String, phone: bool, computer: bool, state: State },
     Transfer(Transfer),
+    /// How it goes with the mouse and keyboard of this computer on another one.
+    Mouse { device: String, how: &'static str },
     /// A notification of a phone is new, has changed or is gone.
     Note { from: String, note: Note },
     /// `direct` if it came over the local network.
@@ -381,6 +386,9 @@ pub struct Client {
     jobs: Vec<Job>,
     lan: Option<Lan>,
     near: Near,
+    mouse: Share,
+    /// Where other computers are, and whether command and control trade places.
+    places: (BTreeMap<String, Edge>, bool),
     saving: HashMap<String, Turn>,
     /// The addresses the others know, and since when.
     published: Option<(Vec<String>, u64)>,
@@ -454,7 +462,7 @@ impl Client {
             clocks: HashMap::new(),
             fetching: HashMap::new(),
             jobs: vec![],
-            lan: None,
+            lan: None, mouse: Share::new(), places: (BTreeMap::new(), true),
             saving: HashMap::new(),
             published: None,
             routes: HashMap::new(),
@@ -725,10 +733,18 @@ impl Client {
             l.set_group(&self.cfg);
             self.published = None; // a new device needs the addresses too
         }
+        self.place();
         let Some(me) = self.cfg.devices.iter().find(|d| d.id == self.cfg.device) else { return };
         (self.emit)(Event::Devices { me: me.clone(),
             others: self.cfg.peers().map(|d| (d.clone(), self.cfg.perm(&d.id))).collect(),
             shares: self.cfg.shares.clone() });
+    }
+
+    /// Connects the mouse to the computers that have a place, if they are nearby.
+    fn place(&self) {
+        if self.lan.is_none() { return self.mouse.clear() }
+        let emit = self.emit.clone();
+        self.mouse.set(&self.cfg, &self.near, &self.places.0, self.places.1, Arc::new(move |id, how| emit(Event::Mouse { device: id.into(), how })));
     }
 
     fn save(&self) {
@@ -1392,6 +1408,11 @@ impl Client {
                 }
                 if let Some(l) = &self.lan { l.set_online(self.online) }
                 self.publish_addresses();
+                self.place();
+            }
+            Cmd::Places(places, swap) => {
+                self.places = (places, swap);
+                self.place();
             }
             Cmd::Offer { file: f, to, dir } => {
                 for d in to {

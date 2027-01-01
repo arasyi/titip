@@ -1,6 +1,7 @@
 //! What only Windows needs. The modules with the same names next to this folder are for the Mac.
 pub mod battery;
 pub mod clipboard;
+pub mod input;
 pub mod keys;
 pub mod notes;
 pub mod setup;

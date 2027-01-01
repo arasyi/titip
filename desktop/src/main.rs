@@ -11,6 +11,9 @@ mod config;
 mod crypto;
 mod files;
 mod folder;
+mod hid;
+#[cfg(target_os = "macos")]
+mod input;
 #[cfg(target_os = "macos")]
 mod keys;
 mod lan;
@@ -21,6 +24,7 @@ mod notes;
 #[cfg(target_os = "macos")]
 mod mac_notes;
 mod settings;
+mod share;
 mod updates;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -29,9 +33,9 @@ mod pictures;
 #[cfg(windows)]
 mod win;
 #[cfg(target_os = "linux")]
-use linux::{battery, clipboard, keys};
+use linux::{battery, clipboard, input, keys};
 #[cfg(windows)]
-use win::{battery, clipboard, keys};
+use win::{battery, clipboard, input, keys};
 
 use anyhow::{Context, Result, bail};
 use config::Config;
@@ -64,6 +68,8 @@ Titip: clipboard sync between your own devices
   titip allow <device id> clipboard|files|browse|readonly|control|pointer|notes on|off
   titip share [<folder>]         share a folder with devices that may browse, or list them
   titip unshare <folder>
+  titip beside <device id> left|right|above|below|off
+                                 on which side another computer is, to use the mouse and keyboard there
   titip routes                   how each device is connected now
   titip ask <device id> <json>   anything else about its files; see PROTOCOL.md
   titip get <device id> <path> [folder]
@@ -293,6 +299,15 @@ fn main() -> Result<()> {
             })?
         }
         ["autostart", on @ ("on" | "off")] => settings::autostart::set(on == "on"),
+        ["beside", id, edge] => {
+            if !Config::load()?.devices.iter().any(|d| d.id == id) { bail!("there is no such device") }
+            let mut s = settings::Settings::load();
+            match edge {
+                "off" => drop(s.places.remove(id)),
+                e => drop(s.places.insert(id.into(), share::Edge::parse(e).context("say left, right, above, below or off")?)),
+            }
+            s.save()
+        }
         ["listen", ref dir @ ..] if dir.len() <= 1 => {
             let _lock = config::lock()?;
             let dir = dir.first().map(|d| Cmd::ReceiveIn(d.into()));
@@ -314,6 +329,7 @@ fn main() -> Result<()> {
                     Event::Transfer(t) if matches!(t.state, Progress::Failed(_)) => {
                         eprintln!("{}: {:?}", t.name, t.state);
                     }
+                    Event::Mouse { device, how } => eprintln!("mouse {device}: {how}"),
                     Event::Connected => eprintln!("connected"),
                     Event::Local(on) => eprintln!("local network only: {on}"),
                     _ => {}
@@ -417,6 +433,8 @@ async fn drive_in<T>(
     let dir = dir.or_else(dirs::download_dir).unwrap_or_else(|| ".".into());
     let (client, tx) = Client::new(cfg, None, dir, std::sync::Arc::new(move |e| drop(ev.send(e))));
     if std::env::var("TITIP_LAN").is_ok_and(|v| v == "on") {
+        let s = settings::Settings::load();
+        if !s.places.is_empty() { let _ = tx.send(Cmd::Places(s.places, s.swap)); }
         let _ = tx.send(Cmd::Lan(true));
     }
     if let Some(c) = cmd {

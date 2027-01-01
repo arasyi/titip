@@ -1179,7 +1179,7 @@ impl App {
     fn mouse_menu(&self) -> Vec<(String, String, bool)> {
         self.others.iter().filter_map(|d| {
             let side = match self.settings.places.get(&d.id)? { Edge::Left => "left", Edge::Right => "right", Edge::Above => "above", Edge::Below => "below" };
-            Some((format!("mouse-{}", d.id), format!("Share Mouse with {} ({side})", d.name).replace('&', "&&"), !self.settings.mouse_off.contains(&d.id)))
+            Some((format!("mouse-{}", d.id), format!("Share Mouse & Keyboard with {} ({side})", d.name).replace('&', "&&"), !self.settings.mouse_off.contains(&d.id)))
         }).collect()
     }
 

@@ -140,8 +140,8 @@ On the local network it follows the finger closely. Through Cloudflare it lags b
 
 ## Use one mouse and keyboard for a Mac and a Windows computer
 
-1. On the computer that is controlled, open the other one in Titip, and turn on *Mouse and keyboard* under *What it may do on this computer*. On a Mac, also allow Titip under *Accessibility* when it asks.
-2. On the computer with the mouse, open *Mouse* in Titip, and click the place in the picture where the other computer stands. A Mac needs *Accessibility* for this, too.
+1. On the computer that is controlled, open the other one in Titip, and turn on *Mouse & Keyboard* under *What it may do on this computer*. On a Mac, also allow Titip under *Accessibility* when it asks.
+2. On the computer with the mouse, open *Mouse & Keyboard* in Titip, and click the place in the picture where the other computer stands. A Mac needs *Accessibility* for this, too.
 
 Push the pointer against that edge of the screen to go over, and push it back to return. Ctrl, Alt and Esc together (⌃⌥⎋ on a Mac) always bring it back.
 

@@ -36,6 +36,8 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 const val CHUNK = 1024 * 1024
@@ -113,11 +115,11 @@ class Files(
     @Volatile private var stopped = false
 
     /** [stop] interrupts what still runs. That must not end the app, whatever it was doing. */
-    private fun pool(threads: Int) = Executors.newFixedThreadPool(threads) { work ->
-        Thread {
-            // Not with a handler for the thread: Android would still report a crash.
-            try { work.run() } catch (e: Throwable) { if (stopped) Log.i("Titip", "stopped while working: $e") else throw e }
-        }
+    private fun pool(threads: Int) = Executors.newFixedThreadPool(threads, ::thread)
+
+    private fun thread(work: Runnable) = Thread {
+        // Not with a handler for the thread: Android would still report a crash.
+        try { work.run() } catch (e: Throwable) { if (stopped) Log.i("Titip", "stopped while working: $e") else throw e }
     }
 
     private val jobs = pool(2)
@@ -136,6 +138,7 @@ class Files(
         pictures.shutdownNow()
         bundles.shutdownNow()
         probes.shutdownNow()
+        pings.shutdownNow()
         messages.shutdownNow()
         questions.shutdownNow()
         wifi.stop()
@@ -174,13 +177,14 @@ class Files(
     @Volatile private var beside: Pair<Network, Ways>? = null
     private val messages = pool(4)
     private val questions = pool(4)
-    private val probes = pool(1)
+    private val probes = pool(4) // a computer that is away does not hold up the others
+    private val pings = ThreadPoolExecutor(12, 12, 10, TimeUnit.SECONDS, LinkedBlockingQueue(), ::thread).apply { allowCoreThreadTimeOut(true) }
     private class Used(val route: Route, val at: Long)
     private val used = ConcurrentHashMap<String, Used>() // direct ways that just worked
     private val addresses = ConcurrentHashMap<String, List<String>>()
     private class Known(val route: Route?, val at: Long, val until: Long)
     private val routes = ConcurrentHashMap<String, Known>()
-    private val probing = Any()
+    private val probing = ConcurrentHashMap<String, Any>()
     private val saved = context.getSharedPreferences("titip", Context.MODE_PRIVATE)
     private val links = mutableMapOf<String, Link>()
     private var online = true
@@ -272,7 +276,7 @@ class Files(
     }
 
     /** The way to a computer on this network, if it answers and is the one it should be. */
-    private fun direct(device: String, maxAge: Long = Long.MAX_VALUE, background: Boolean = false): Route? = synchronized(probing) {
+    private fun direct(device: String, maxAge: Long = Long.MAX_VALUE, background: Boolean = false): Route? = synchronized(probing.getOrPut(device) { Any() }) {
         val now = SystemClock.elapsedRealtime()
         // A busy connection may answer too late, but its use shows that it works.
         used[device]?.takeIf { now - it.at < 3000 }?.let { return it.route }
@@ -285,14 +289,12 @@ class Files(
         val tries = addresses[device].orEmpty().filter { wifi.canBeNear(it.removePrefix("http://").substringBefore(':')) }.flatMap { a ->
             listOfNotNull(other.takeIf { !a.startsWith("http://100.") }, usual).map { Route(a, key, device, it) }
         }
-        val found = tries.find { r ->
+        val found = best(tries.map { r -> {
             val nonce = randomBytes(16).toHex()
-            try {
-                r.ways!!.ping.newCall(request(r, "GET", "ping/$nonce")).execute().use {
-                    it.isSuccessful && it.body.string() == lanToken(key, "PONG", nonce)
-                }
-            } catch (e: IOException) { false }
-        }
+            r.ways!!.ping.newCall(request(r, "GET", "ping/$nonce")).execute().use {
+                it.isSuccessful && it.body.string() == lanToken(key, "PONG", nonce)
+            }
+        } }, pings)?.let { tries[it] }
         if (found != null) used[device] = Used(found, now)
         // A search in the background finds nothing while a computer is away, and must not keep a file from trying.
         if (found != null || !background) routes[device] = Known(found, now, now + if (found != null) 30_000 else 10_000)

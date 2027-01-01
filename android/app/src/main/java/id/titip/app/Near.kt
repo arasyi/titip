@@ -17,6 +17,8 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.NetworkInterface
 import java.net.Proxy
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /** The connections to computers nearby, over the default network, or over the Wi-Fi if Android prefers another one. */
@@ -30,6 +32,27 @@ class Ways(base: OkHttpClient, network: Network?) {
     /** Longer than a computer waits before it answers. */
     val link: OkHttpClient = files.newBuilder().readTimeout(250, TimeUnit.SECONDS).callTimeout(260, TimeUnit.SECONDS).build()
     val linkOffline: OkHttpClient = files.newBuilder().readTimeout(35, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS).build()
+}
+
+/**
+ * The first of [tries] that works. They run at the same time, so that one without an answer holds up the others
+ * only for a moment: that is how long one that works waits for a better one.
+ */
+fun best(tries: List<() -> Boolean>, on: Executor, better: Long = 150): Int? {
+    val done = LinkedBlockingQueue<Pair<Int, Boolean>>()
+    tries.forEachIndexed { i, t -> on.execute { done.put(i to (try { t() } catch (e: Exception) { false })) } }
+    val waiting = tries.indices.toMutableSet()
+    var found: Int? = null
+    var until = 0L
+    while (waiting.any { it < (found ?: Int.MAX_VALUE) }) {
+        val (i, ok) = (if (found == null) done.take()
+            else done.poll(until - System.nanoTime(), TimeUnit.NANOSECONDS)) ?: break
+        waiting -= i
+        if (!ok) continue
+        if (found == null) until = System.nanoTime() + better * 1_000_000
+        found = minOf(found ?: i, i)
+    }
+    return found
 }
 
 private fun ipv4(s: String): Int? {

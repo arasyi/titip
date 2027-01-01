@@ -21,6 +21,24 @@ class BatteryTest {
         assertFalse(k.asked)
     }
 
+    @Test fun anAddressWithoutAnAnswerHoldsNothingUp() {
+        val pool = java.util.concurrent.Executors.newCachedThreadPool()
+        fun t(ms: Long, ok: Boolean) = { Thread.sleep(ms); ok }
+        for ((tries, want, most) in listOf(
+            Triple(listOf(t(10, true), t(2000, false)), 0, 120), // the best one answers
+            Triple(listOf(t(2000, false), t(10, true)), 1, 500), // only the other one
+            Triple(listOf(t(80, true), t(10, true)), 0, 250), // the better one is a little slower
+            Triple(listOf(t(400, false), t(400, false), t(400, false)), null, 800), // at the same time
+            Triple(listOf({ throw java.io.IOException() }, t(10, true)), 1, 250),
+            Triple(listOf(), null, 50))) {
+            val began = System.nanoTime()
+            assertEquals(want, best(tries, pool))
+            val took = (System.nanoTime() - began) / 1_000_000
+            assertTrue("$took ms instead of $most", took < most)
+        }
+        pool.shutdownNow()
+    }
+
     @Test fun knowsWhichAddressesCanBeNear() {
         assertTrue(inNet("192.168.0.103", "192.168.0.1", 24))
         assertFalse(inNet("192.168.1.103", "192.168.0.1", 24))

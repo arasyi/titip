@@ -118,7 +118,7 @@ impl Drop for Lan {
 
 /// Addresses that other devices nearby, or in the same private network, can use.
 pub fn addresses() -> Vec<Ipv4Addr> {
-    let mut all: Vec<_> = if_addrs::get_if_addrs().unwrap_or_default().into_iter()
+    let mut all: Vec<_> = if_addrs::get_if_addrs().unwrap_or_default().into_iter().filter(|i| !is_inside(&i.name))
         .filter_map(|i| match i.ip() {
             IpAddr::V4(a) if is_near(a.into()) && !a.is_loopback() => Some(a),
             _ => None,
@@ -127,6 +127,11 @@ pub fn addresses() -> Vec<Ipv4Addr> {
     all.dedup();
     all.truncate(4);
     all
+}
+
+/// Networks of Docker, Podman and virtual machines. Nobody else can reach these, and looking there takes time.
+fn is_inside(name: &str) -> bool {
+    ["docker", "br-", "veth", "virbr", "podman", "cni"].iter().any(|p| name.starts_with(p))
 }
 
 pub fn is_near(a: IpAddr) -> bool {
@@ -461,6 +466,12 @@ async fn handle(state: &Mutex<State>, r: Request<Incoming>) -> Result<(StatusCod
 mod tests {
     use super::*;
     use crate::{config::random_hex, files::Http};
+
+    #[test]
+    fn leaves_out_networks_inside_this_computer() {
+        for n in ["docker0", "br-3f2a91c04d5e", "veth12ab", "virbr0", "podman0"] { assert!(is_inside(n), "{n}") }
+        for n in ["eth0", "enp3s0", "wlp2s0", "br0", "bridge100", "tun0", "tailscale0", "en0"] { assert!(!is_inside(n), "{n}") }
+    }
 
     #[tokio::test]
     async fn only_members_can_use_it() {

@@ -88,6 +88,7 @@ class TitipApp : Application() {
     /** Whether the list of apps is on the screen. */
     var showSources by mutableStateOf(false)
     fun allowSource(source: String, on: Boolean) { notes.allow(source, on); changed() }
+    fun allowOtherSources(on: Boolean) { notes.allowOthers(on); changed() }
 
     /** A computer pressed a button of a notification, answered or dismissed it. */
     private fun note(from: String, m: JSONObject) {

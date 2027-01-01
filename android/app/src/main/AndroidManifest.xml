@@ -25,6 +25,14 @@
     <!-- No backup: the settings hold the group secret.
          Plain http is only for computers on the same network, with contents encrypted by the app;
          the relay must use https. -->
+    <!-- To choose the apps whose notifications computers show. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".TitipApp"
         android:allowBackup="false"

@@ -67,15 +67,27 @@ class Notes(
     val settings: Intent get() = Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
         .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, component.flattenToString())
 
-    /** An app that has shown notifications, and whether computers get them. */
-    data class Source(val id: String, val name: String, val on: Boolean)
-    val sources get() = prefs.all.filterKeys { it.startsWith("name-") }
-        .map { (k, v) -> k.removePrefix("name-").let { Source(it, v as String, !prefs.getBoolean("off-$it", false)) } }.sortedBy { it.name.lowercase() }
+    /** An app, and whether it has shown notifications since this is on. */
+    data class Source(val id: String, val name: String, val seen: Boolean)
 
-    fun allow(source: String, on: Boolean) {
-        prefs.edit().putBoolean("off-$source", !on).apply()
-        if (!on) for ((id, s) in sent.toMap()) if (s.n.packageName == source) gone(id, s)
+    /** All apps that the user can open, and others that have shown something. Takes a moment, because of their names. */
+    fun sources(): List<Source> {
+        val seen = prefs.all.filterKeys { it.startsWith("name-") }.map { (k, v) -> k.removePrefix("name-") to v as String }.toMap()
+        val pm = app.packageManager
+        val all = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .map { it.activityInfo.applicationInfo }.distinctBy { it.packageName }.filter { it.packageName != app.packageName && it.packageName !in seen }
+        return (seen.map { (id, name) -> Source(id, name, true) } + all.map { Source(it.packageName, it.loadLabel(pm).toString(), false) }).sortedBy { it.name.lowercase() }
     }
+
+    /** What applies to apps that the user has not chosen anything for. */
+    val othersOn get() = !prefs.getBoolean("others-off", false)
+    fun isOn(source: String) = !prefs.getBoolean("off-$source", !othersOn)
+
+    fun allow(source: String, on: Boolean) { prefs.edit().putBoolean("off-$source", !on).apply(); tidy() }
+    fun allowOthers(on: Boolean) { prefs.edit().putBoolean("others-off", !on).apply(); tidy() }
+
+    /** Takes away what computers still show of apps that are off now. */
+    private fun tidy() { for ((id, s) in sent.toMap()) if (!isOn(s.n.packageName)) gone(id, s) }
 
     private fun idOf(key: String) = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).copyOf(8).toHex()
 
@@ -94,7 +106,7 @@ class Notes(
         val old = sent[id]
         if (!isNews(x.flags, importance, allowedNow, x.category, x.visibility == Notification.VISIBILITY_SECRET)) return
         val name = nameOf(n)
-        if (prefs.getBoolean("off-${n.packageName}", false)) return
+        if (!isOn(n.packageName)) return
         val m = describe(name, x)
         // The user has answered, or there is nothing to read.
         if (m == null) { if (old != null) gone(id, old); return }

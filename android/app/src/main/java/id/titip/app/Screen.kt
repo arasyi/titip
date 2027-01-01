@@ -186,7 +186,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
     }
     showing?.let { d ->
         Confirm("Show notifications on “${d.name}”?", "New notifications of this phone also appear there, with their text and buttons, and can be answered from there. " +
-            "So anyone who uses that computer can do that. You can leave out single apps." +
+            "So anyone who uses that computer can do that. You can leave out single apps, also before you turn this on." +
             if (state.notesAllowed) "" else "\n\nAndroid asks next whether Titip may read notifications.", "Show", { showing = null }) { actions.showNotes(d, true) }
     }
     if (unpairing) Confirm("Unpair this phone?", "It stops syncing until you pair it again.",
@@ -316,7 +316,7 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
                 state.notesAllowed -> "New ones appear there, and can be answered"
                 else -> "Needs access to notifications. Tap to allow it."
             }, shows && state.notesAllowed, "Notifications for ${d.name}") { if (it) show() else actions.showNotes(d, false) }
-            if (shows) Line(Modifier.clickable(onClick = actions::showSources), { Symbol(R.drawable.ic_tune, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+            Line(Modifier.clickable(onClick = actions::showSources), { Symbol(R.drawable.ic_tune, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                 "Choose apps", { Text("Which apps may appear on your computers") }) { Symbol(R.drawable.ic_right, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         val chosen = d.id in state.browsers

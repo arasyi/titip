@@ -129,7 +129,10 @@ gnome() { gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.gno
 chat='{"id":"aa","ts":1767225600000,"app":"Chat","title":"Ana","text":"Lunch <b>at</b> 12 & cake?","actions":[{"name":"Reply","reply":true},{"name":"Mark as read"}]}'
 note "$chat"; expect "GNOME shows it with its buttons" 10 'gnome "n ? [n.body, ...n.actions.map(a => a.label)].join(\"|\") : all.length" | tee "$tmp/gnome" | grep -q "Lunch.*12.*Reply….*Mark as read"'; cat "$tmp/gnome"; sleep .5; shot note
 gnome "n.actions.find(a => a.label === 'Mark as read').activate()" >/dev/null; expect "its button reaches the phone" 10 'grep -q "\"do\":\"act\".*\"n\":1" "$tmp/asked"'; sleep 1; grep -q dismiss "$tmp/asked" && no "it was dismissed, too" || ok "and nothing else"; kill $n; wait $n 2>/dev/null
-note "$chat"; expect "it comes again" 10 'gnome "!!n" | grep -q "true, .true"'; gnome "n.actions.find(a => a.label.startsWith('Reply')).activate()" >/dev/null; sleep 2; leave
+note "$chat"; expect "it comes again" 10 'gnome "!!n" | grep -q "true, .true"'; # Only a real click gives Titip the permit to come to the front.
+find="const f = (x) => x.label?.startsWith?.('Reply') ? x : x.get_children().map(f).find(Boolean); const at = f(Main.messageTray)"
+gnome "Main.messageTray._banner?.expand(false)" >/dev/null; sleep 1; at=$(gnome "$find; if (at) { const [x, y] = at.get_transformed_position(), [w, h] = at.get_transformed_size(); [x + w / 2, y + h / 2].join(' '); }" | tee "$tmp/at" | grep -oE '[0-9.]+ [0-9.]+' | head -1)
+shot buttons; echo "      Reply is at ${at:-$(cat "$tmp/at")}"; type_ click $at; sleep 2
 shot reply; type_ 4f; type_ 4b; type_ ff0d; expect "an answer is typed in Titip" 10 'grep -qi "\"text\":\"OK\"" "$tmp/asked"'; cat "$tmp/asked"; shot replied; kill $n; wait $n 2>/dev/null
 note "$chat"; expect "and again" 10 'gnome "!!n" | grep -q "true, .true"'; gnome "n.destroy(2)" >/dev/null; expect "dismissing it reaches the phone" 10 'grep -q "\"do\":\"dismiss\"" "$tmp/asked"'; kill $n; wait $n 2>/dev/null
 note "$chat"; expect "and once more" 10 'gnome "!!n" | grep -q "true, .true"'; kill $n; wait $n 2>/dev/null; note '{"id":"aa","ts":1,"gone":true}'; expect "it goes away with the one on the phone" 10 'gnome "!!n" | grep -q "true, .false"'; kill $n; wait $n 2>/dev/null

@@ -1049,7 +1049,7 @@ impl App {
             }
             Do::Place { id, edge } => {
                 self.mice.remove(&id);
-                if edge.is_some() { keys::request() }
+                if edge.is_some() { Self::ask_for_mouse() }
                 let other = self.settings.place(&id, edge);
                 self.mouse_changed(other);
             }
@@ -1154,11 +1154,16 @@ impl App {
         }
     }
 
-    fn share_mouse(&mut self, id: &str, on: bool) {
+    /// The system has to allow it. Linux has another question for this, which comes once the other computer is there.
+    fn ask_for_mouse() {
         #[cfg(not(target_os = "linux"))]
-        if on { keys::request() }
+        keys::request();
         #[cfg(target_os = "linux")]
-        if on { crate::input::allow_again() }
+        crate::input::allow_again();
+    }
+
+    fn share_mouse(&mut self, id: &str, on: bool) {
+        if on { Self::ask_for_mouse() }
         if cfg!(debug_assertions) { eprintln!("share the mouse: {on}") }
         self.mice.remove(id);
         let other = self.settings.share_mouse(id, on);

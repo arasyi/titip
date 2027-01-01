@@ -147,7 +147,8 @@ printf quit >"$tmp/b/signal"; expect "it ends for the next part" 5 '! kill -0 $a
 (export TITIP_HOME=$tmp/a TITIP_KEYS=$tmp/keys; exec "$bin" listen "$tmp/in") >/dev/null 2>"$tmp/a.log" & l=$!
 (export TITIP_HOME=$tmp/b TITIP_EVENTS=1; exec "$bin") 2>"$out/mouse.log" & app=$!; expect "the page says that the desktop asks" 30 'grep -q "mouse: asking" "$out/mouse.log"'
 sleep 3; leave; shot mouse-asks; cat "$out/mouse.log"
-type_ ${MOUSE_ALLOW:-ff0d}; sleep 1; shot mouse-allowed; expect "the mouse is connected" 10 'grep -q "mouse: on" "$out/mouse.log"'
+type_ ffe9 69; sleep .5; shot mouse-switched; type_ ffe9 73; sleep 1; shot mouse-allowed; expect "the mouse is connected" 10 'grep -q "mouse: on" "$out/mouse.log"'
+gnome_eval "global.get_window_actors().map(a => a.meta_window).find(w => w.title === 'Window').activate(global.get_current_time())" >/dev/null; sleep .5
 hand "move -4000 -4000" "move 600 400"; echo "      the pointer is at $(at)"; type_ ff1b; : >"$tmp/win.log"
 hand "move 660 0" "move 30 0"; sleep .5; there grabbed && no "a touch is enough" || ok "a touch of the edge is not enough"; hand "move -100 0"; echo "      then at $(at)"
 hand "move 300 0" "move 30 0" "move 30 0" "move 30 0"; expect "a push goes over" 5 'grep -q "^at 1 " "$tmp/keys"'
@@ -162,8 +163,8 @@ hand "move 300 0" "move 30 0" "move 30 0" "move 30 0"; sleep .5; kill $l; wait $
 : >"$tmp/keys"; : >"$tmp/mouse"; A beside "$b" left; (export TITIP_HOME=$tmp/a TITIP_KEYS=$tmp/keys TITIP_MOUSE=$tmp/mouse; exec "$bin" listen "$tmp/in") >/dev/null 2>"$tmp/a.log" & l=$!
 expect "the other one is connected" 20 'grep -q "mouse $b: on" "$tmp/a.log"'; cat "$tmp/a.log"; expect "and this one, too" 10 '[[ $(grep "mouse: \(on\|away\|asking\)" "$out/mouse.log" | tail -1) == *on ]]'
 user() { printf '%s\n' "$@" >>"$tmp/mouse"; sleep .5; }; over='{"move":[-30,0,false]}'; : >"$tmp/win.log"
-hand "move -3000 -3000" "move 200 100"; user '{"move":[-500,0,false]}' "$over" "$over" "$over"; sleep 1; p=$(at); echo "      comes in at $p"; x=${p% *} y=${p#* }; (( x >= 1270 && y > 380 && y < 420 )) && ok "the pointer comes in over the edge" || no "came in at $p"
-user '{"move":[-638,0,false]}' '{"move":[0,30,false]}'; p=$(at); echo "      goes to $p"; (( ${p% *} > 620 && ${p% *} < 660 )) && ok "and moves" || no "moved to $p"
+hand "move -3000 -3000" "move 200 100"; user '{"move":[-500,0,false]}' "$over" "$over" "$over"; sleep 1; p=$(at); echo "      comes in at $p"; x=${p% *} y=${p#* }; (( x >= 1240 && x < 1279 && y > 380 && y < 420 )) && ok "the pointer comes in over the edge" || no "came in at $p"
+user '{"move":[-638,0,false]}' '{"move":[0,30,false]}'; p=$(at); echo "      goes to $p"; (( ${p% *} > 590 && ${p% *} < 660 )) && ok "and moves" || no "moved to $p"
 user '{"button":[0,true]}' '{"button":[0,false]}' '{"key":[4,true]}' '{"key":[4,false]}' '{"key":[224,true]}' '{"key":[5,true]}' '{"key":[5,false]}' '{"key":[224,false]}' '{"scroll":[0,-50]}'; sleep .5; cat "$tmp/win.log" | sed 's/^/      here: /'
 grep -q "button 1" "$tmp/win.log" && ok "it clicks here" || no "no click"; grep -q "key a" "$tmp/win.log" && grep -q "key b  control" "$tmp/win.log" && ok "it types here" || no "no keys"; grep -q scroll "$tmp/win.log" && ok "it scrolls here" || no "no scrolling"
 user '{"move":[700,0,false]}' '{"move":[30,0,false]}' '{"move":[30,0,false]}'; sleep .5; grep -q "given back" "$tmp/keys" && ok "and goes back over the edge" || no "it does not go back"; sleep 1

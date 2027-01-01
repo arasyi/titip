@@ -109,7 +109,7 @@ pub fn screens() -> Vec<Screen> {
     }
     use gtk::gdk::prelude::*;
     let (tell, all) = channel();
-    gtk::glib::MainContext::default().invoke(move || {
+    gtk::glib::idle_add_once(move || {
         let Some(d) = gtk::gdk::Display::default() else { return };
         let _ = tell.send((0..d.n_monitors()).filter_map(|n| d.monitor(n)).map(|m| {
             let g = m.geometry();
@@ -129,6 +129,7 @@ pub fn start() {
     s.state = State::Asking;
     drop(s);
     std::thread::Builder::new().name("mouse-capture".into()).spawn(|| {
+        std::thread::sleep(AGAIN); // the window of Titip may just open, and would cover the question
         let how = match capture() {
             Ok(how) => how,
             Err(e) => { eprintln!("the desktop does not hand over the mouse: {e:#}"); State::Refused }

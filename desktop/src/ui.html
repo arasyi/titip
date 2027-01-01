@@ -94,7 +94,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
 .search { position:relative; flex:0 1 190px; min-width:110px; } .search svg { position:absolute; left:9px; top:7px; width:16px; height:16px; color:var(--dim); } .search input { padding-left:31px; }
 .toggle { display:flex; } .toggle button:first-child { border-radius:8px 0 0 8px; } .toggle button:last-child { border-radius:0 8px 8px 0; margin-left:-1px; }
 .toggle button:only-of-type, .toggle button:has(+ [hidden]) { border-radius:8px; } #clipTo { width:28px; } #clipTo svg { width:16px; }
-.toggle button[aria-pressed=true] { background-color:var(--soft); color:var(--accent); }
+.switchable[aria-pressed=true], .toggle button[aria-pressed=true] { background-color:var(--soft); color:var(--accent); }
 #entries { flex:1; min-height:0; overflow:auto; padding:10px 22px 16px; outline:none; position:relative; } #entries.over { box-shadow:inset 0 0 0 3px var(--accent); background:var(--soft); }
 #entries > .empty { min-height:80%; justify-content:center; }
 .entry { display:flex; align-items:center; border-radius:8px; position:relative; } .entry .name { overflow:hidden; text-overflow:ellipsis; } .entry:hover { background:var(--hover); }
@@ -351,6 +351,17 @@ const SIDE = { left: "left", right: "right", above: "top", below: "bottom" }, MA
 const MOUSE = { on: (d) => `Push the pointer over the ${SIDE[d.place]} edge of the screen to go there. ${MAC ? "⌃⌥⎋" : "Ctrl+Alt+Esc"} always brings it back.`, away: () => "Not connected. Both computers have to be on the same network.",
   refused: () => "Not allowed yet. On that computer, turn on Mouse and keyboard on the page of this one.", old: () => "That computer needs a newer Titip.", system: () => "Linux cannot do this yet.",
   blocked: () => "macOS has to allow this on that computer. Turn on Titip there under Accessibility.", here: FIRST };
+/** In the list of devices: turns it on and off there, and says how it goes. */
+function mouseButton(d) {
+  if (!d.computer || s.linux) return null;
+  const on = !!d.place && d.sharing, x = el("button", { className: "switchable", textContent: "Mouse", title: on ? (d.mouse === "on" ? "" : MOUSE[d.mouse] ? MOUSE[d.mouse](d) + " " : "") + "Click to stop using this mouse and keyboard there." : "Use this mouse and keyboard on that computer", onclick: () => send("shareMouse", { id: d.id, on: !on }) });
+  x.setAttribute("aria-pressed", on); return x;
+}
+/** Only what is wrong. That it is on is seen on the button. */
+function mouseNote(d) {
+  if (!d.place || !d.sharing || !d.computer || s.linux || d.mouse === "on") return null;
+  return !d.mouse ? "Mouse connecting…" : !s.lan || d.mouse === "away" ? "Mouse not connected" : "Mouse not allowed yet";
+}
 /** Using the mouse and keyboard of this computer on another one. The details are there only while it is on. */
 function mouseRows(d) {
   if (!d.computer || s.linux) return [];
@@ -632,7 +643,7 @@ function draw() {
   if (shown) devicePage(shown); else { opened = null; $("#device").replaceChildren(); }
   $("#list").replaceChildren(
     ...(s.me ? [row("laptop", s.me.name, text(s.me.guest ? "This computer, a guest in this group" : "This computer"))] : []),
-    ...s.others.map((d) => { const x = row(kind(d), d.name, about(d), actions(d),
+    ...s.others.map((d) => { const note = mouseNote(d), x = row(kind(d), d.name, note ? text(note) : about(d), mouseButton(d), actions(d),
       Object.assign(el("button", { className: "icon", title: "Settings of this device", onclick: () => { opened = d.id; asking = null; draw(); } }, pic("gear")), { ariaLabel: `Settings of ${d.name}` })); return x; }),
     ...(s.others.length || s.invite ? [] : [blank("phone", "No other device yet", "Install Titip on your phone or another computer, then add it here.")]));
 

@@ -215,7 +215,7 @@ fn give(e: Event, fields: &[(u32, i64)], more: u64) -> bool {
     unsafe {
         for (f, v) in fields { CGEventSetIntegerValueField(e, *f, *v) }
         CGEventSetFlags(e, HELD.load(Ordering::Relaxed) | more);
-        CGEventPost(0, e);
+        if !cfg!(test) { CGEventPost(0, e) }
         CFRelease(e.cast());
     }
     true
@@ -265,14 +265,36 @@ fn extra(hid: u16) -> u64 {
     }
 }
 
-pub fn key(hid: u16, down: bool) {
+pub fn key(hid: u16, down: bool) -> bool {
     static DOWN: Mutex<Vec<u16>> = Mutex::new(vec![]);
-    let Some(code) = hid::to_mac(hid) else { return };
+    let Some(code) = hid::to_mac(hid) else { return false };
     let mut all = DOWN.lock().unwrap();
     let again = down && all.contains(&hid);
     all.retain(|k| *k != hid);
     if down { all.push(hid) }
     HELD.store(MODIFIERS.iter().filter(|m| all.contains(&m.0)).fold(0, |f, m| f | m.1), Ordering::Relaxed);
     // SAFETY: takes numbers.
-    give(unsafe { CGEventCreateKeyboardEvent(null(), code, down) }, &[(REPEAT, again.into())], extra(hid));
+    give(unsafe { CGEventCreateKeyboardEvent(null(), code, down) }, &[(REPEAT, again.into())], extra(hid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_can_be_made() { // made, but not pressed
+        for h in hid::all().filter(|h| hid::to_mac(*h).is_some()) { assert!(key(h, true) && key(h, false), "{h:x}") }
+        key(0xE3, true);
+        assert_eq!(HELD.load(Ordering::Relaxed), 0x10_0008);
+        key(0xE3, false);
+        assert_eq!(HELD.load(Ordering::Relaxed), 0);
+        assert!(!key(0x46, true)); // a Mac has no such key
+    }
+
+    #[test]
+    fn there_is_a_screen_with_the_pointer() {
+        let p = position();
+        let all = screens();
+        assert!(all.is_empty() || all.iter().any(|s| p.0 >= s.x - 1.0 && p.0 <= s.x + s.w + 1.0), "{p:?} {all:?}");
+    }
 }

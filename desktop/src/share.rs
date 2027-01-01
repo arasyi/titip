@@ -217,7 +217,7 @@ mod pad {
 
     pub fn button(n: u8, down: bool) { if !note(format_args!("button {n} {down}")) { input::button(n, down) } }
     pub fn scroll(x: f64, y: f64) { if !note(format_args!("scroll {x:.0} {y:.0}")) { input::scroll(x, y) } }
-    pub fn key(hid: u16, down: bool) { if !note(format_args!("key {hid:x} {down}")) { input::key(hid, down) } }
+    pub fn key(hid: u16, down: bool) { if !note(format_args!("key {hid:x} {down}")) { let _ = input::key(hid, down); } }
     pub fn held() -> Vec<u16> { if test().is_some() { vec![] } else { input::held() } }
 
     /// Takes the mouse and the keyboard away from this computer, or gives them back with the pointer at `to`.

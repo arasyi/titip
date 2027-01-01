@@ -229,8 +229,8 @@ pub fn scroll(x: f64, y: f64) {
     if a != 0.0 { mouse(MOUSEEVENTF_HWHEEL, a as i32) }
 }
 
-pub fn key(hid: u16, down: bool) {
-    let Some(scan) = hid::to_windows(hid) else { return };
+pub fn key(hid: u16, down: bool) -> bool {
+    let Some(scan) = hid::to_windows(hid) else { return false };
     let up = if down { 0 } else { KEYEVENTF_KEYUP };
     let (vk, code, flags) = match hid {
         0x48 => (VK_PAUSE, 0, 0), // these two share a number
@@ -238,4 +238,5 @@ pub fn key(hid: u16, down: bool) {
         _ => (0, scan & 0xFF, KEYEVENTF_SCANCODE | if scan > 0xFF { KEYEVENTF_EXTENDEDKEY } else { 0 }),
     };
     send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: code, dwFlags: flags | up, time: 0, dwExtraInfo: 0 } } });
+    true
 }

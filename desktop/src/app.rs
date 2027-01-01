@@ -441,6 +441,8 @@ pub fn run() -> Result<()> {
                     app.invite_guest = false;
                     app.command(Cmd::Invite(false));
                 }
+                "mice-on" => app.share_all(true),
+                "mice-off" => app.share_all(false),
                 id => if let Some(id) = id.strip_prefix("clip-") { app.copy_clip(&id.to_owned()) } else if let Some(id) = id.strip_prefix("mouse-") {
                     app.share_mouse(id, app.settings.mouse_off.contains(id));
                 }
@@ -1170,6 +1172,20 @@ impl App {
         self.mouse_changed(other);
     }
 
+    /// Turns the mouse on for one computer on each side, or off for all.
+    fn share_all(&mut self, on: bool) {
+        if on {
+            Self::ask_for_mouse();
+            for id in self.can_share() { self.mice.remove(&id); self.settings.mouse_off.remove(&id); }
+        } else {
+            self.mice.clear();
+            self.settings.mouse_off.extend(self.settings.places.keys().cloned());
+        }
+        self.mouse_changed(None);
+    }
+
+    fn can_share(&self) -> Vec<String> { self.settings.can_share(self.others.iter().map(|d| d.id.as_str())) }
+
     /// `other` had to give way, because it is on the same side.
     fn mouse_changed(&mut self, other: Option<String>) {
         if let Some(d) = other.and_then(|o| self.others.iter().find(|d| d.id == o)) {
@@ -1584,6 +1600,11 @@ impl App {
             if *t.mice.borrow() != mice {
                 while t.mouse.remove_at(0).is_some() {}
                 for (id, label, on) in &mice { let _ = t.mouse.append(&CheckMenuItem::with_id(id, label, true, *on, None)); }
+                if mice.len() > 1 {
+                    let _ = t.mouse.append_items(&[&PredefinedMenuItem::separator(),
+                        &MenuItem::with_id("mice-on", "Turn On All", !self.can_share().is_empty(), None),
+                        &MenuItem::with_id("mice-off", "Turn Off All", mice.iter().any(|m| m.2), None)]);
+                }
                 t.mouse.set_enabled(!mice.is_empty());
                 t.mice.replace(mice);
             }

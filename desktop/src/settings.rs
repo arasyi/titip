@@ -62,6 +62,16 @@ impl Settings {
         self.mouse_off.insert(other.clone());
         Some(other)
     }
+    /// The computers among these that can be turned on without turning another one off: one on each side.
+    pub fn can_share<'a>(&self, all: impl Iterator<Item = &'a str>) -> Vec<String> {
+        let mut taken: Vec<_> = self.mouse().0.into_values().collect();
+        all.filter(|id| self.mouse_off.contains(*id)).filter_map(|id| {
+            let e = *self.places.get(id)?;
+            if taken.contains(&e) { return None }
+            taken.push(e);
+            Some(id.to_owned())
+        }).collect()
+    }
     /// A computer with a new place gets the mouse at once. One that was off stays off when it only moves.
     pub fn place(&mut self, id: &str, edge: Option<Edge>) -> Option<String> {
         let Some(e) = edge else {
@@ -146,8 +156,13 @@ mod tests {
         assert_eq!((on(&s), s.places.len()), (vec!["fedora".into()], 2), "the other one keeps its side");
         assert_eq!(s.share_mouse("pc", true), Some("fedora".into()));
         assert_eq!(s.share_mouse("pc", false), None);
+        assert_eq!(s.can_share(["fedora", "pc", "gone"].into_iter()), ["fedora"], "one on each side");
+        s.share_mouse("fedora", true);
+        assert!(s.can_share(["fedora", "pc"].into_iter()).is_empty(), "the one that is on stays");
+        s.share_mouse("fedora", false);
         assert_eq!(s.place("pc", Some(Edge::Above)), None);
         assert!(on(&s).is_empty(), "moving it does not turn it on");
+        assert_eq!(s.can_share(["fedora", "pc", "gone"].into_iter()), ["fedora", "pc"], "now each has its own side");
         assert_eq!(s.share_mouse("new", true), None);
         assert_eq!(s.places["new"], Edge::Left, "the first free side");
         s.place("new", None);

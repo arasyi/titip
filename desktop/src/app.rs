@@ -185,13 +185,10 @@ struct Tray {
     pause: CheckMenuItem,
     update: MenuItem,
     recent: Submenu,
-    menu: Menu,
-    /// The computers in the menu that can share the mouse.
+    mouse: Submenu,
+    /// What is in `mouse`.
     mice: RefCell<Vec<(String, String, bool)>>,
 }
-
-/// The place in the menu of what comes after "Pause".
-const AFTER_PAUSE: usize = 7;
 
 /// A notification that is still on a phone.
 struct Shown {
@@ -1179,7 +1176,7 @@ impl App {
     fn mouse_menu(&self) -> Vec<(String, String, bool)> {
         self.others.iter().filter_map(|d| {
             let side = match self.settings.places.get(&d.id)? { Edge::Left => "left", Edge::Right => "right", Edge::Above => "above", Edge::Below => "below" };
-            Some((format!("mouse-{}", d.id), format!("Share Mouse & Keyboard with {} ({side})", d.name).replace('&', "&&"), !self.settings.mouse_off.contains(&d.id)))
+            Some((format!("mouse-{}", d.id), format!("{} ({side})", d.name).replace('&', "&&"), !self.settings.mouse_off.contains(&d.id)))
         }).collect()
     }
 
@@ -1577,10 +1574,9 @@ impl App {
             t.pause.set_checked(!self.settings.auto_send);
             let mice = self.mouse_menu();
             if *t.mice.borrow() != mice {
-                for _ in t.mice.borrow().iter() { t.menu.remove_at(AFTER_PAUSE); }
-                for (i, (id, label, on)) in mice.iter().enumerate() {
-                    let _ = t.menu.insert(&CheckMenuItem::with_id(id, label, true, *on, None), AFTER_PAUSE + i);
-                }
+                while t.mouse.remove_at(0).is_some() {}
+                for (id, label, on) in &mice { let _ = t.mouse.append(&CheckMenuItem::with_id(id, label, true, *on, None)); }
+                t.mouse.set_enabled(!mice.is_empty());
                 t.mice.replace(mice);
             }
             t.update.set_text(match &self.update {
@@ -1620,6 +1616,7 @@ fn tray() -> Result<Tray> {
     let pause = CheckMenuItem::with_id("pause", "Pause Automatic Sync", true, false, None);
     let recent = Submenu::new("Recent Clips", false);
     let update = MenuItem::with_id("update", "Check for Updates…", true, None);
+    let mouse = Submenu::new("Share Mouse && Keyboard", false);
     let menu = Menu::with_items(&[
         &status,
         &PredefinedMenuItem::separator(),
@@ -1628,17 +1625,19 @@ fn tray() -> Result<Tray> {
         &recent,
         &MenuItem::with_id("add", "Add Device…", true, None),
         &pause,
+        #[cfg(not(target_os = "linux"))]
+        &mouse,
         &PredefinedMenuItem::separator(),
         &update,
         &MenuItem::with_id("quit", "Quit Titip", true, None),
     ])?;
-    let icon = TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_tooltip("Titip");
+    let icon = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Titip");
     #[cfg(target_os = "macos")]
     let icon = icon.with_icon_templated(self::icon(false)).with_autosave_name("Titip"); // lets macOS remember where the user put it
     #[cfg(not(target_os = "macos"))]
     let icon = icon.with_icon(self::icon(false)).with_menu_on_left_click(false);
     let icon = icon.build()?;
-    Ok(Tray { icon, status, pause, update, recent, menu, mice: RefCell::default() })
+    Ok(Tray { icon, status, pause, update, recent, mouse, mice: RefCell::default() })
 }
 
 #[cfg(target_os = "macos")]

@@ -4,7 +4,7 @@ use crate::{config, share::{Edge, Places}};
 use anyhow::Context;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::PathBuf};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -24,6 +24,8 @@ pub struct Settings {
     pub history: bool,
     /// On which side other computers are, that the mouse and keyboard of this one can control.
     pub places: BTreeMap<String, Edge>,
+    /// Those that keep their side, but do not get the mouse now.
+    pub mouse_off: BTreeSet<String>,
     /// Command and control trade places between a Mac and another system.
     pub swap: bool,
     /// How fast the pointer is on another computer, if not as usual.
@@ -35,7 +37,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
-        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true, history: true, places: BTreeMap::new(), swap: true, speeds: BTreeMap::new(), theme: "auto".into() }
+        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true, history: true, places: BTreeMap::new(), mouse_off: BTreeSet::new(), swap: true, speeds: BTreeMap::new(), theme: "auto".into() }
     }
 }
 
@@ -45,7 +47,27 @@ impl Settings {
         read().unwrap_or_default()
     }
     pub fn mouse(&self) -> Places {
-        (self.places.clone(), self.swap, self.speeds.clone())
+        let on = self.places.iter().filter(|p| !self.mouse_off.contains(p.0)).map(|(d, e)| (d.clone(), *e)).collect();
+        (on, self.swap, self.speeds.clone())
+    }
+    /// Returns the computer on the same side, which is off then. Only one can be there at a time.
+    pub fn share_mouse(&mut self, id: &str, on: bool) -> Option<String> {
+        let edge = *self.places.get(id)?;
+        if !on { self.mouse_off.insert(id.into()); return None }
+        self.mouse_off.remove(id);
+        let other = self.places.iter().find(|(d, e)| *d != id && **e == edge && !self.mouse_off.contains(*d))?.0.clone();
+        self.mouse_off.insert(other.clone());
+        Some(other)
+    }
+    /// A computer with a new place gets the mouse at once. One that was off stays off when it only moves.
+    pub fn place(&mut self, id: &str, edge: Option<Edge>) -> Option<String> {
+        let Some(e) = edge else {
+            self.places.remove(id);
+            self.mouse_off.remove(id);
+            return None;
+        };
+        self.places.insert(id.into(), e);
+        if self.mouse_off.contains(id) { None } else { self.share_mouse(id, true) }
     }
     /// None means as the system does.
     pub fn theme(&self) -> Option<tao::window::Theme> {
@@ -103,5 +125,29 @@ pub mod autostart {
 </dict></plist>
 "#, xml(&log.to_string_lossy())))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_computer_on_each_side_has_the_mouse() {
+        let on = |s: &Settings| s.mouse().0.into_keys().collect::<Vec<_>>();
+        let mut s = Settings::default();
+        assert_eq!(s.place("pc", Some(Edge::Right)), None);
+        assert_eq!(s.place("fedora", Some(Edge::Left)), None);
+        assert_eq!(on(&s), ["fedora", "pc"]);
+        assert_eq!(s.place("fedora", Some(Edge::Right)), Some("pc".into()));
+        assert_eq!((on(&s), s.places.len()), (vec!["fedora".into()], 2), "the other one keeps its side");
+        assert_eq!(s.share_mouse("pc", true), Some("fedora".into()));
+        assert_eq!(s.share_mouse("pc", false), None);
+        assert_eq!(s.place("pc", Some(Edge::Above)), None);
+        assert!(on(&s).is_empty(), "moving it does not turn it on");
+        assert_eq!(s.share_mouse("stranger", true), None);
+        s.place("pc", None);
+        assert_eq!(s.place("pc", Some(Edge::Above)), None);
+        assert_eq!(on(&s), ["pc"]);
     }
 }

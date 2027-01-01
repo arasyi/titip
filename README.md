@@ -144,6 +144,10 @@ On the local network it follows the finger closely. Through Cloudflare it lags b
 2. On the computer with the mouse, open the other one in Titip, and choose under *Where is it?* on which side it is. A Mac needs *Accessibility* for this, too.
 
 Push the pointer against that edge of the screen to go over, and push it back to return. Ctrl, Alt and Esc together (⌃⌥⎋ on a Mac) always bring it back.
+
+To stop for a while, turn off *Share mouse and keyboard*: in the menu of Titip's icon, in the list of devices, or on the page of the computer. It keeps its side and its speed.
+Several computers can share the mouse at the same time if they are on different sides. Of those on the same side, such as one at home and one at work, only one is on.
+
 Both computers have to be on the same network, because the relay would be too slow. For both directions, do this on both.
 
 Between a Mac and Windows, Command and Ctrl are swapped, so ⌘C copies on Windows and Ctrl+C on the Mac. The Windows key is then ⌃. This can be turned off.

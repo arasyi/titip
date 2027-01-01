@@ -303,8 +303,8 @@ fn main() -> Result<()> {
             if !Config::load()?.devices.iter().any(|d| d.id == id) { bail!("there is no such device") }
             let mut s = settings::Settings::load();
             match edge {
-                "off" => drop(s.places.remove(id)),
-                e => drop(s.places.insert(id.into(), share::Edge::parse(e).context("say left, right, above, below or off")?)),
+                "off" => drop(s.place(id, None)),
+                e => drop(s.place(id, Some(share::Edge::parse(e).context("say left, right, above, below or off")?))),
             }
             s.save()
         }

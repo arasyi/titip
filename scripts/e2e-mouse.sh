@@ -61,6 +61,18 @@ expect "connected to a screen with a high resolution" 25 'grep -q "mouse $b: on"
 did '{"move":[900,0,false]}' '{"move":[50,0,false]}'; expect "the pointer goes over" 3 'there "at 1 400"'; did '{"move":[50,10,false]}'
 expect "and moves four times as far" 3 'there "at 201 440"'
 kill $pa $pb; wait $pa $pb 2>/dev/null
+# The switch in the app, also while the pointer is on the other computer.
+: >$tmp/mouse; : >$tmp/a.keys; B
+press() { print -r -- "{\"do\":\"shareMouse\",\"id\":\"$b\",\"on\":$1}" >>$tmp/do; }; : >$tmp/do
+TITIP_HOME=$A TITIP_KEYS=$tmp/a.keys TITIP_MOUSE=$tmp/mouse TITIP_PASTEBOARD=id.titip.e2e.$$ TITIP_NOTES=$tmp/notes TITIP_DO=$tmp/do $bin 2>$tmp/app.log & pa=$!
+expect "the app connects" 25 'grep -q "mouse: on" $tmp/app.log'
+over() { did '{"move":[900,0,false]}' '{"move":[50,0,false]}'; sleep .4; }; grabs() { grep -c grabbed $tmp/a.keys; }
+over; expect "the pointer goes over" 3 '[[ $(grabs) == 1 ]]'; press false
+expect "turning it off brings the mouse back" 8 'here "given back"'
+over; over; [[ $(grabs) == 1 ]] && ok "and the edge is only an edge" || no "it went over although it is off"
+jq -e --arg b $b '.places[$b]=="right" and .mouse_off==[$b]' $A/settings.json >/dev/null && ok "its side is kept" || no "settings: $(cat $A/settings.json)"
+press true; expect "turned on again, it connects" 8 '[[ $(grep -c "mouse: on" $tmp/app.log) == 2 ]]'; over; expect "and the pointer goes over" 3 '[[ $(grabs) == 2 ]]'
+kill $pa $pb; wait $pa $pb 2>/dev/null
 grep -qiE "panick|not understood" $tmp/a.log $tmp/b.log && no "errors in the logs" || ok "no errors in the logs"
-(( fail )) && { echo "--- a"; tail -20 $tmp/a.log; cat $tmp/a.keys; echo "--- b"; tail -20 $tmp/b.log; tail -30 $tmp/b.keys; }
+(( fail )) && { echo "--- a"; tail -20 $tmp/a.log; cat $tmp/a.keys; echo "--- app"; tail -20 $tmp/app.log 2>/dev/null; echo "--- b"; tail -20 $tmp/b.log; tail -30 $tmp/b.keys; }
 exit $fail

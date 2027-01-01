@@ -152,6 +152,7 @@ enum Do {
     /// On which side of this computer another one is. Without `edge`, it does not get the mouse.
     Place { id: String, edge: Option<Edge> },
     Swap { on: bool },
+    ShareMouse { id: String, on: bool },
     /// How fast the pointer is on that computer. 1 is as usual.
     Speed { id: String, speed: f64 },
     Theme { theme: String },
@@ -184,7 +185,13 @@ struct Tray {
     pause: CheckMenuItem,
     update: MenuItem,
     recent: Submenu,
+    menu: Menu,
+    /// The computers in the menu that can share the mouse.
+    mice: RefCell<Vec<(String, String, bool)>>,
 }
+
+/// The place in the menu of what comes after "Pause".
+const AFTER_PAUSE: usize = 7;
 
 /// A notification that is still on a phone.
 struct Shown {
@@ -437,7 +444,9 @@ pub fn run() -> Result<()> {
                     app.invite_guest = false;
                     app.command(Cmd::Invite(false));
                 }
-                id => if let Some(id) = id.strip_prefix("clip-") { app.copy_clip(&id.to_owned()) }
+                id => if let Some(id) = id.strip_prefix("clip-") { app.copy_clip(&id.to_owned()) } else if let Some(id) = id.strip_prefix("mouse-") {
+                    app.share_mouse(id, app.settings.mouse_off.contains(id));
+                }
             },
             TaoEvent::UserEvent(Ui::Quit) => *flow = ControlFlow::Exit,
             TaoEvent::UserEvent(Ui::Note(key, did)) => app.on_did(key, did, Some(target)),
@@ -643,7 +652,7 @@ impl App {
             Event::Route { device, route } => {
                 self.routes.insert(device, route);
             }
-            Event::Mouse { device, how } => if self.mice.insert(device, how) == Some(how) { return },
+            Event::Mouse { device, how } => if { if cfg!(debug_assertions) { eprintln!("mouse: {how}") } self.mice.insert(device, how) == Some(how) } { return },
             Event::Phone { device, phone, computer, state } => {
                 if !state.notes || computer {
                     self.notes_from.remove(&device);
@@ -1043,17 +1052,11 @@ impl App {
             }
             Do::Place { id, edge } => {
                 self.mice.remove(&id);
-                match edge {
-                    Some(e) => {
-                        keys::request();
-                        self.settings.places.retain(|_, x| *x != e); // one on each side
-                        self.settings.places.insert(id, e);
-                    }
-                    None => drop(self.settings.places.remove(&id)),
-                }
-                self.command(Cmd::Places(self.settings.mouse()));
-                self.save_settings();
+                if edge.is_some() { keys::request() }
+                let other = self.settings.place(&id, edge);
+                self.mouse_changed(other);
             }
+            Do::ShareMouse { id, on } => self.share_mouse(&id, on),
             Do::Speed { id, speed } => {
                 if speed == 1.0 { self.settings.speeds.remove(&id); } else { self.settings.speeds.insert(id, speed); }
                 self.command(Cmd::Places(self.settings.mouse()));
@@ -1152,6 +1155,31 @@ impl App {
         if let Err(e) = self.settings.save() {
             self.notice = format!("Cannot save the settings: {e:#}");
         }
+    }
+
+    fn share_mouse(&mut self, id: &str, on: bool) {
+        if cfg!(debug_assertions) { eprintln!("share the mouse: {on}") }
+        self.mice.remove(id);
+        let other = self.settings.share_mouse(id, on);
+        self.mouse_changed(other);
+    }
+
+    /// `other` had to give way, because it is on the same side.
+    fn mouse_changed(&mut self, other: Option<String>) {
+        if let Some(d) = other.and_then(|o| self.others.iter().find(|d| d.id == o)) {
+            self.notice = format!("“{}” is on the same side, so it no longer shares this mouse and keyboard.", d.name);
+        }
+        self.command(Cmd::Places(self.settings.mouse()));
+        self.save_settings();
+        self.show_status();
+    }
+
+    /// For the menu: the computers that have a place, and whether they share the mouse.
+    fn mouse_menu(&self) -> Vec<(String, String, bool)> {
+        self.others.iter().filter_map(|d| {
+            let side = match self.settings.places.get(&d.id)? { Edge::Left => "left", Edge::Right => "right", Edge::Above => "above", Edge::Below => "below" };
+            Some((format!("mouse-{}", d.id), format!("Share Mouse with {} ({side})", d.name).replace('&', "&&"), !self.settings.mouse_off.contains(&d.id)))
+        }).collect()
     }
 
     fn set_auto_send(&mut self, on: bool) {
@@ -1329,6 +1357,15 @@ impl App {
     }
 
     fn poll(&mut self) {
+        // In tests, each new line of this file is something the page asks for. Timers in a hidden window hardly run.
+        if cfg!(debug_assertions) && let Some(f) = std::env::var_os("TITIP_DO") {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static DONE: AtomicUsize = AtomicUsize::new(0);
+            for l in fs::read_to_string(f).unwrap_or_default().lines().skip(DONE.load(Ordering::Relaxed)) {
+                DONE.fetch_add(1, Ordering::Relaxed);
+                match serde_json::from_str(l) { Ok(d) => self.on_page(d), Err(e) => eprintln!("not understood: {l}: {e}") }
+            }
+        }
         if self.settings.updates && Instant::now() >= self.next_check && !cfg!(debug_assertions) {
             self.check_update(false);
         }
@@ -1474,7 +1511,7 @@ impl App {
                     "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files,
                     "browse": self.perms[&d.id].browse, "readonly": self.perms[&d.id].readonly,
                     "state": self.phones.get(&d.id).map(|p| &p.2),
-                    "place": self.settings.places.get(&d.id), "mouse": self.mice.get(&d.id), "speed": self.settings.speeds.get(&d.id).unwrap_or(&1.0),
+                    "place": self.settings.places.get(&d.id), "mouse": self.mice.get(&d.id), "sharing": !self.settings.mouse_off.contains(&d.id), "speed": self.settings.speeds.get(&d.id).unwrap_or(&1.0),
                     "notes": self.perms[&d.id].notes, "control": self.perms[&d.id].control, "pointer": self.perms[&d.id].pointer})
             }).collect::<Vec<_>>(),
             "server": self.server,
@@ -1533,10 +1570,18 @@ impl App {
             }
             return;
         }
-        let new = format!("{:?}", (self.shown(), self.settings.auto_send, self.update.as_ref().map(|u| &u.version)));
+        let new = format!("{:?}", (self.shown(), self.settings.auto_send, self.update.as_ref().map(|u| &u.version), self.mouse_menu()));
         if let Some(t) = self.tray.as_ref().filter(|_| self.in_tray.replace(new.clone()) != new) {
             t.status.set_text(self.shown().1);
             t.pause.set_checked(!self.settings.auto_send);
+            let mice = self.mouse_menu();
+            if *t.mice.borrow() != mice {
+                for _ in t.mice.borrow().iter() { t.menu.remove_at(AFTER_PAUSE); }
+                for (i, (id, label, on)) in mice.iter().enumerate() {
+                    let _ = t.menu.insert(&CheckMenuItem::with_id(id, label, true, *on, None), AFTER_PAUSE + i);
+                }
+                t.mice.replace(mice);
+            }
             t.update.set_text(match &self.update {
                 Some(u) => format!("Update to {}…", u.version),
                 None => "Check for Updates…".into(),
@@ -1586,13 +1631,13 @@ fn tray() -> Result<Tray> {
         &update,
         &MenuItem::with_id("quit", "Quit Titip", true, None),
     ])?;
-    let icon = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Titip");
+    let icon = TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_tooltip("Titip");
     #[cfg(target_os = "macos")]
     let icon = icon.with_icon_templated(self::icon(false)).with_autosave_name("Titip"); // lets macOS remember where the user put it
     #[cfg(not(target_os = "macos"))]
     let icon = icon.with_icon(self::icon(false)).with_menu_on_left_click(false);
     let icon = icon.build()?;
-    Ok(Tray { icon, status, pause, update, recent })
+    Ok(Tray { icon, status, pause, update, recent, menu, mice: RefCell::default() })
 }
 
 #[cfg(target_os = "macos")]

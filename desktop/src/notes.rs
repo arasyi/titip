@@ -69,7 +69,7 @@ pub fn key(device: &str, id: &str) -> String { format!("{device}.{id}") }
 #[cfg(debug_assertions)]
 fn instead(line: &str) -> bool {
     use std::io::Write;
-    let Some(f) = std::env::var_os("TITIP_NOTES") else { return std::env::var_os("TITIP_TEST_JS").is_some() };
+    let Some(f) = std::env::var_os("TITIP_NOTES") else { return std::env::var_os("TITIP_TEST_JS").is_some() && std::env::var_os("TITIP_SHOW").is_none() };
     let _ = std::fs::OpenOptions::new().append(true).create(true).open(f).and_then(|mut f| writeln!(f, "{line}"));
     true
 }

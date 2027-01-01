@@ -98,7 +98,7 @@ echo shared >"$tmp/shared/x.txt"; B share "$tmp/shared" >/dev/null; for what in 
 (export TITIP_HOME=$tmp/a; exec "$bin" listen "$tmp/in") >"$tmp/a.out" 2>"$tmp/a.log" & l=$!; expect "one listens" 20 'grep -q connected "$tmp/a.log"'
 
 # Started by hand, so its window opens although it is set up. Later it stays in the background.
-(export TITIP_HOME=$tmp/b; exec "$bin") 2>"$out/app.log" & app=$!; sleep 5; leave; shot window; kill -0 $app && ok "the app runs" || { no "the app ended"; cat "$out/app.log"; }
+(export TITIP_HOME=$tmp/b TITIP_SHOW=1 TITIP_TEST_JS="addEventListener('keydown', e => { const h = document.querySelector('#notes-tab h1'); h.textContent += ' ' + e.key + (document.hasFocus() ? '+' : '-') + document.activeElement.tagName }, true)"; exec "$bin") 2>"$out/app.log" & app=$!; sleep 5; leave; shot window; kill -0 $app && ok "the app runs" || { no "the app ended"; cat "$out/app.log"; }
 python3 "$tmp/win.py" "$tmp/win.log" & win=$!; sleep 2; leave; type_ ff1b; sed "s/^/      first key: /" "$tmp/win.log"; : >"$tmp/win.log"
 type_ ffc4; expect "what is copied in a Wayland window goes to the other device" 10 'grep -q "copied in a window: é" "$tmp/a.out"'
 echo '      what the other device got:'; cat "$tmp/a.out" "$tmp/a.log" | sed 's/^/      /'; sed 's/^/      app: /' "$out/app.log"; xclip -selection clipboard -t TARGETS -o | tr '\n' ' ' | sed 's/^/      targets: /'; echo
@@ -134,6 +134,13 @@ find="const f = (x) => x.label?.startsWith?.('Reply') ? x : x.get_children().map
 gnome "Main.messageTray._banner?.expand(false)" >/dev/null; sleep 1; at=$(gnome "$find; if (at) { const [x, y] = at.get_transformed_position(), [w, h] = at.get_transformed_size(); [x + w / 2, y + h / 2].join(' '); }" | tee "$tmp/at" | grep -oE '[0-9.]+ [0-9.]+' | head -1)
 shot buttons; echo "      Reply is at ${at:-$(cat "$tmp/at")}"; type_ click $at; sleep 2
 shot reply; type_ 67; shot typed-1; type_ 65; type_ 72; type_ 6e; shot typed-4; type_ ff0d; expect "an answer is typed in Titip" 10 'grep -q "\"text\":\"gern\"" "$tmp/asked"'; cat "$tmp/asked"; shot replied; kill $n; wait $n 2>/dev/null
+# PROBE
+note "$chat"; expect "probe again" 10 'gnome "!!n" | grep -q "true, .true"'; # Only a real click gives Titip the permit to come to the front.
+find="const f = (x) => x.label?.startsWith?.('Reply') ? x : x.get_children().map(f).find(Boolean); const at = f(Main.messageTray)"
+gnome "Main.messageTray._banner?.expand(false)" >/dev/null; sleep 1; at=$(gnome "$find; if (at) { const [x, y] = at.get_transformed_position(), [w, h] = at.get_transformed_size(); [x + w / 2, y + h / 2].join(' '); }" | tee "$tmp/at" | grep -oE '[0-9.]+ [0-9.]+' | head -1)
+shot second-buttons; echo "      Reply is at ${at:-$(cat "$tmp/at")}"; type_ click $at; sleep 2
+shot second-reply; type_ 67; shot second-1; type_ 65; type_ 72; type_ 6e; shot second-4; type_ ff0d; expect "an answer is typed in Titip" 10 'grep -q "\"text\":\"gern\"" "$tmp/asked"'; cat "$tmp/asked"; shot second-replied; kill $n; wait $n 2>/dev/null
+# PROBE END
 note "$chat"; expect "and again" 10 'gnome "!!n" | grep -q "true, .true"'; gnome "n.destroy(2)" >/dev/null; expect "dismissing it reaches the phone" 10 'grep -q "\"do\":\"dismiss\"" "$tmp/asked"'; kill $n; wait $n 2>/dev/null
 note "$chat"; expect "and once more" 10 'gnome "!!n" | grep -q "true, .true"'; kill $n; wait $n 2>/dev/null; note '{"id":"aa","ts":1,"gone":true}'; expect "it goes away with the one on the phone" 10 'gnome "!!n" | grep -q "true, .false"'; kill $n; wait $n 2>/dev/null
 

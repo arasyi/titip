@@ -123,6 +123,16 @@ On the local network it follows the finger closely. Through Cloudflare it lags b
 
 Open the phone's page under *Devices* on the Mac and choose *Ring*, or its settings on another phone. It rings and vibrates for a minute, as loud as an alarm, even if it is on silent.
 It needs a connection. *Do Not Disturb* can still silence it, if alarms are not allowed there. Phones of somebody else do not ring.
+
+## Phone notifications on a computer
+
+On the phone, open the computer's settings and turn on *Show them on this computer*. Android then asks whether Titip may read notifications.
+They appear as notifications of that computer, with the buttons of the app, and can be answered there. GNOME has no field for an answer, so *Reply* opens one in Titip.
+Dismissing one removes it in both places.
+
+*Choose apps* lists every app on the phone, so you can leave some out before they have shown anything. The switch at the top decides about all others.
+Silent and ongoing notifications stay on the phone, and so does everything while *Do Not Disturb* is on. Computers of somebody else get none.
+The text is encrypted on the way like everything else, and the computer does not store it.
 Both apps also show how full the batteries of your other devices are.
 
 ## Updates and releases
@@ -170,6 +180,7 @@ scripts/e2e-guests.sh                 # what somebody else's device gets, withou
 scripts/e2e-perms.sh <relay URL>      # the same on an emulator
 scripts/e2e-explore.sh <relay URL>     # browses a computer from the phone
 scripts/e2e-control.sh <relay URL>     # controls a computer; the keys go to a file
+scripts/e2e-notes.sh <relay URL>       # notifications of the emulator on this computer, without showing any
 scripts/e2e-ring.sh <relay URL>        # lets the emulator ring, and shows its battery
 scripts/e2e-cutoff.sh <relay URL> <folder> [mobile]   # no internet, or only mobile data, on the same network
 scripts/e2e-direct.sh <relay URL>      # loses the local network in the middle of a transfer

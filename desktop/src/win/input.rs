@@ -34,13 +34,18 @@ fn is_down(vk: u16) -> bool {
     unsafe { GetAsyncKeyState(vk.into()) < 0 }
 }
 
+/// Whether an event comes from a program. The checks on GitHub have no other hand.
+fn is_made(flag: u32) -> bool {
+    flag != 0 && !(cfg!(debug_assertions) && std::env::var_os("TITIP_INJECTED").is_some())
+}
+
 unsafe extern "system" fn on_mouse(code: i32, what: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: Windows gives a valid event while this runs.
     unsafe {
         let next = || CallNextHookEx(null_mut(), code, what, l);
         if code < 0 { return next() }
         let e = &*(l as *const MSLLHOOKSTRUCT);
-        if e.flags & LLMHF_INJECTED != 0 { return next() } // made by Titip or another program
+        if is_made(e.flags & LLMHF_INJECTED) { return next() } // made by Titip or another program
         let high = (e.mouseData >> 16) as u16;
         let wheel = f64::from(high as i16) * 100.0 / 120.0;
         let side = if high == 1 { 3 } else { 4 };
@@ -77,7 +82,7 @@ unsafe extern "system" fn on_key(code: i32, what: WPARAM, l: LPARAM) -> LRESULT 
         if code < 0 { return next() }
         let e = &*(l as *const KBDLLHOOKSTRUCT);
         // The right Alt key of some layouts also says that Control is pressed, with a number that no key has.
-        if e.flags & LLKHF_INJECTED != 0 { return next() }
+        if is_made(e.flags & LLKHF_INJECTED) { return next() }
         if e.scanCode == 0x21D { return 1 }
         let scan = e.scanCode as u16 | if e.flags & LLKHF_EXTENDED != 0 && e.scanCode != 0x36 { 0xE000 } else { 0 };
         let Some(k) = hid::from_windows(scan) else { return next() };

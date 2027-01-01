@@ -70,7 +70,7 @@ $before = Color; [IO.File]::WriteAllText($ready, 'ready')
 foreach ($i in 1..100) { if ((Color) -ne $before) { break }; Start-Sleep -Milliseconds 100 }
 if ($i -eq 100) { 'nothing appeared'; exit }
 Start-Sleep -Milliseconds 800
-if ($text) { Click 795 627; [Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300; Click 966 628 } else { Click 826 675 }
+if ($text) { Click 795 627; Start-Sleep -Milliseconds 800; [Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300; Click 966 628 } else { Click 826 675 }
 'pressed'
 P
 note() { : >"$tmp/asked"; (export TITIP_HOME TITIP_PHONE=1; TITIP_HOME=$(w "$tmp/a"); exec "$bin" note "$b" "$1") >"$tmp/asked" 2>/dev/null & n=$!; }

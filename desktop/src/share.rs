@@ -812,7 +812,7 @@ mod tests {
         for screens in [&[a, b][..], &[b, a], &[a, b, c], &[a, s(0.0, 800.0, 1000.0, 800.0)], &[a, s(0.0, -1440.0, 2560.0, 1440.0)]] {
             let (way, end) = find(screens);
             for from in screens.iter().flat_map(|s| [(s.x, s.y), (s.x + s.w / 2.0, s.y + s.h / 3.0), (s.x + s.w - 1.0, s.y + 5.0)]) {
-                assert_eq!(way.iter().fold(from, |p, m| share::stay(screens, p, (p.0 + m.0, p.1 + m.1))), end, "{screens:?} {from:?} {way:?}");
+                assert_eq!(way.iter().fold(from, |p, m| stay(screens, p, (p.0 + m.0, p.1 + m.1))), end, "{screens:?} {from:?} {way:?}");
             }
         }
     }

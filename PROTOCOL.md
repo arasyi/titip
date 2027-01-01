@@ -225,7 +225,7 @@ The computer with the mouse connects to the local server of the other one, as fo
 `POST /v1/rooms/<room>/files/input/<its nonce>?device=<its id>` with `Upgrade: titip-input`
 
 The answer is 403 if the other computer does not allow it under the same permission as the touchpad. Otherwise it is 101, with the other nonce in the header `titip-input`. Both nonces are 16 random bytes in hex.
-From then on, both sides send frames: two bytes for the length (big-endian), and that many bytes sealed as under "Encryption" (nonce, ciphertext and tag). The key is `HKDF(pair key, "titip/v2/input|<nonce of the one with the mouse>|<nonce of the other>")`, and the additional data is `titip/v2/input|controls|<n>` or `titip/v2/input|controlled|<n>`, where `n` counts the frames in that direction from 1. So nobody can repeat, leave out or move a frame.
+From then on, both sides send frames: two bytes for the length (big-endian), and that many bytes sealed as under "Cryptography" (nonce, ciphertext and tag). The key is `HKDF(pair key, "titip/v2/input|<nonce of the one with the mouse>|<nonce of the other>")`, and the additional data is `titip/v2/input|controls|<n>` or `titip/v2/input|controlled|<n>`, where `n` counts the frames in that direction from 1. So nobody can repeat, leave out or move a frame.
 
 A frame is a JSON list of messages. Unknown ones are left out.
 

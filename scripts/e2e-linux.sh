@@ -133,7 +133,7 @@ note "$chat"; expect "it comes again" 10 'gnome "!!n" | grep -q "true, .true"'; 
 find="const f = (x) => x.label?.startsWith?.('Reply') ? x : x.get_children().map(f).find(Boolean); const at = f(Main.messageTray)"
 gnome "Main.messageTray._banner?.expand(false)" >/dev/null; sleep 1; at=$(gnome "$find; if (at) { const [x, y] = at.get_transformed_position(), [w, h] = at.get_transformed_size(); [x + w / 2, y + h / 2].join(' '); }" | tee "$tmp/at" | grep -oE '[0-9.]+ [0-9.]+' | head -1)
 shot buttons; echo "      Reply is at ${at:-$(cat "$tmp/at")}"; type_ click $at; sleep 2
-shot reply; type_ 4f; type_ 4b; type_ ff0d; expect "an answer is typed in Titip" 10 'grep -qi "\"text\":\"OK\"" "$tmp/asked"'; cat "$tmp/asked"; shot replied; kill $n; wait $n 2>/dev/null
+shot reply; type_ 67; shot typed-1; type_ 65; type_ 72; type_ 6e; shot typed-4; type_ ff0d; expect "an answer is typed in Titip" 10 'grep -q "\"text\":\"gern\"" "$tmp/asked"'; cat "$tmp/asked"; shot replied; kill $n; wait $n 2>/dev/null
 note "$chat"; expect "and again" 10 'gnome "!!n" | grep -q "true, .true"'; gnome "n.destroy(2)" >/dev/null; expect "dismissing it reaches the phone" 10 'grep -q "\"do\":\"dismiss\"" "$tmp/asked"'; kill $n; wait $n 2>/dev/null
 note "$chat"; expect "and once more" 10 'gnome "!!n" | grep -q "true, .true"'; kill $n; wait $n 2>/dev/null; note '{"id":"aa","ts":1,"gone":true}'; expect "it goes away with the one on the phone" 10 'gnome "!!n" | grep -q "true, .false"'; kill $n; wait $n 2>/dev/null
 

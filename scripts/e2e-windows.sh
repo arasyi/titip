@@ -80,7 +80,17 @@ toasts() { powershell -NoProfile -Command "[void][Windows.UI.Notifications.Toast
 press_toast() { powershell -NoProfile -ExecutionPolicy Bypass -File "$(w "$tmp/toast.ps1")" "$@"; }
 chat='{"id":"aa","ts":1767225600000,"app":"Chat","title":"Ana","text":"Lunch at 12 & <cake>?","actions":[{"name":"Reply","reply":true},{"name":"Mark as read"}]}'
 # GitHub's computers do not disturb. This is the button for it.
-powershell -NoProfile -Command "Start-Process ms-actioncenter:; Start-Sleep 3; Add-Type -Name M -Namespace W -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SetCursorPos(int x, int y); [DllImport(\"user32.dll\")] public static extern void mouse_event(int f, int x, int y, int d, int e);'; function Click(\$x, \$y) { [void][W.M]::SetCursorPos(\$x, \$y); Start-Sleep -Milliseconds 200; [W.M]::mouse_event(2,0,0,0,0); [W.M]::mouse_event(4,0,0,0,0); Start-Sleep 1 }; Click 913 33; Click 300 600"
+cat >"$tmp/disturb.ps1" <<'P'
+param($folder)
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms,System.Drawing
+Add-Type -Name M -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e);'
+function Shot($n) { $b = [Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save("$folder\$n.png") }
+function At { $e = [Windows.Automation.AutomationElement]::FromPoint((New-Object Windows.Point 913, 33)); "$($e.Current.ClassName): $($e.Current.Name)" }
+Start-Process ms-actioncenter:; Start-Sleep 4; At; Shot panel-1
+[Windows.Forms.Cursor]::Position = '913,33'; Start-Sleep -Milliseconds 500; [W.M]::mouse_event(2,0,0,0,0); Start-Sleep -Milliseconds 80; [W.M]::mouse_event(4,0,0,0,0); Start-Sleep 2; At; Shot panel-2
+[Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1; Shot panel-3
+P
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File "$(w "$tmp/disturb.ps1")" "$(w "$out")"
 note "$chat"; (sleep 4; shot toast) & press_toast Reply "Ja & ok"; expect "an answer in the notification of Windows reaches the phone" 8 'grep -q "\"text\":\"Ja & ok\"" "$tmp/asked"'; cat "$tmp/asked"; kill $n; wait $n 2>/dev/null
 note "$chat"; press_toast "Mark as read"; expect "and so does a button" 8 'grep -q "\"n\":1" "$tmp/asked"'; grep -q dismiss "$tmp/asked" && no "it was dismissed, too"; kill $n; wait $n 2>/dev/null
 note "$chat"; expect "Windows keeps it in its list" 12 '[[ $(toasts) == 1* ]]'; kill $n; wait $n 2>/dev/null; note '{"id":"aa","ts":1,"gone":true}'; expect "until it is gone on the phone" 12 '[[ $(toasts) == 0* ]]'; kill $n; wait $n 2>/dev/null; cat "$out/app.log"

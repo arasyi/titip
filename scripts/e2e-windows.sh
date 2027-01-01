@@ -59,25 +59,23 @@ powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms
 kill $l; wait $l 2>/dev/null
 # A notification of a phone, for which another computer stands in here. This answers it as a person would.
 cat >"$tmp/toast.ps1" <<'P'
-param($button, $text)
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase
-$A = [Windows.Automation.AutomationElement]; $T = [Windows.Automation.TreeScope]
-function Named($in, $type, $name) { $in.FindAll($T::Descendants, (New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, $type))) | Where-Object { !$name -or $_.Current.Name -eq $name } | Select-Object -First 1 }
-foreach ($i in 1..60) {
-  # It is not among the windows, so look where it appears: at the bottom right.
-  $w = $A::FromPoint((New-Object Windows.Point 850, 640)); $up = [Windows.Automation.TreeWalker]::ControlViewWalker
-  while ($w -and ($p = $up.GetParent($w)) -and $p -ne $A::RootElement) { $w = $p }
-  if ($w -and ($b = Named $w ([Windows.Automation.ControlType]::Button) $button)) {
-    if ($text) { (Named $w ([Windows.Automation.ControlType]::Edit)).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($text); Start-Sleep -Milliseconds 300 }
-    $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; exit
-  }
-  Start-Sleep -Milliseconds 200
-}
-"not found, but $($w.Current.ClassName): $($w.Current.Name)"
+param($ready, $button, $text)
+# The accessibility functions do not find it, so this clicks where it is on a screen of 1024 × 768.
+Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+Add-Type -Name M -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, int e);'
+$one = New-Object Drawing.Bitmap 1,1; $g = [Drawing.Graphics]::FromImage($one)
+function Color { $g.CopyFromScreen(652, 560, 0, 0, $one.Size); $one.GetPixel(0, 0).ToArgb() }
+function Click($x, $y) { [Windows.Forms.Cursor]::Position = "$x,$y"; Start-Sleep -Milliseconds 200; [W.M]::mouse_event(2,0,0,0,0); Start-Sleep -Milliseconds 60; [W.M]::mouse_event(4,0,0,0,0); Start-Sleep -Milliseconds 400 }
+$before = Color; [IO.File]::WriteAllText($ready, 'ready')
+foreach ($i in 1..100) { if ((Color) -ne $before) { break }; Start-Sleep -Milliseconds 100 }
+if ($i -eq 100) { 'nothing appeared'; exit }
+Start-Sleep -Milliseconds 800
+if ($text) { Click 795 627; [Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300; Click 966 628 } else { Click 826 675 }
+'pressed'
 P
 note() { : >"$tmp/asked"; (export TITIP_HOME TITIP_PHONE=1; TITIP_HOME=$(w "$tmp/a"); exec "$bin" note "$b" "$1") >"$tmp/asked" 2>/dev/null & n=$!; }
 toasts() { powershell -NoProfile -Command "[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]; [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Titip.Test') | Measure-Object | ForEach-Object Count"; }
-press_toast() { powershell -NoProfile -ExecutionPolicy Bypass -File "$(w "$tmp/toast.ps1")" "$@"; }
+press_toast() { rm -f "$tmp/ready"; powershell -NoProfile -STA -ExecutionPolicy Bypass -File "$(w "$tmp/toast.ps1")" "$(w "$tmp/ready")" "$@" & local p=$!; until [[ -s $tmp/ready ]]; do sleep .2; done; note "$chat"; wait $p; }
 chat='{"id":"aa","ts":1767225600000,"app":"Chat","title":"Ana","text":"Lunch at 12 & <cake>?","actions":[{"name":"Reply","reply":true},{"name":"Mark as read"}]}'
 # GitHub's computers do not disturb. This is the button for it.
 cat >"$tmp/disturb.ps1" <<'P'
@@ -91,8 +89,8 @@ Start-Process ms-actioncenter:; Start-Sleep 4; At; Shot panel-1
 [Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1; Shot panel-3
 P
 note "$chat"; sleep 5; powershell -NoProfile -STA -ExecutionPolicy Bypass -File "$(w "$tmp/disturb.ps1")" "$(w "$out")"; kill $n; wait $n 2>/dev/null
-note "$chat"; (sleep 4; shot toast) & press_toast Reply "Ja & ok"; expect "an answer in the notification of Windows reaches the phone" 8 'grep -q "\"text\":\"Ja & ok\"" "$tmp/asked"'; cat "$tmp/asked"; kill $n; wait $n 2>/dev/null
-note "$chat"; press_toast "Mark as read"; expect "and so does a button" 8 'grep -q "\"n\":1" "$tmp/asked"'; grep -q dismiss "$tmp/asked" && no "it was dismissed, too"; kill $n; wait $n 2>/dev/null
+press_toast Reply "Ja & ok"; shot toast; expect "an answer in the notification of Windows reaches the phone" 8 'grep -q "\"text\":\"Ja & ok\"" "$tmp/asked"'; cat "$tmp/asked"; kill $n; wait $n 2>/dev/null
+press_toast "Mark as read"; expect "and so does a button" 8 'grep -q "\"n\":1" "$tmp/asked"'; grep -q dismiss "$tmp/asked" && no "it was dismissed, too"; kill $n; wait $n 2>/dev/null
 note "$chat"; expect "Windows keeps it in its list" 12 '[[ $(toasts) == 1* ]]'; kill $n; wait $n 2>/dev/null; note '{"id":"aa","ts":1,"gone":true}'; expect "until it is gone on the phone" 12 '[[ $(toasts) == 0* ]]'; kill $n; wait $n 2>/dev/null; cat "$out/app.log"
 sleep 8; shot app; TITIP_HOME=$(w "$tmp/b") "$bin" autostart on; TITIP_HOME=$(w "$tmp/b") reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' //v Titip >/dev/null && ok "it can start with Windows" || no autostart; "$bin" autostart off
 # The window has to react all the time: while a folder is chosen, and while a large file is sent.

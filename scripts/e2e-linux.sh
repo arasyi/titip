@@ -123,6 +123,16 @@ A ask "$b" '{"what":"control","key":"pointer","acts":[["move",-3000,-3000],["mov
 expect "a click and scrolling" 5 'grep -q "button 1" "$tmp/win.log" && grep -q scroll "$tmp/win.log"'
 tail -40 "$tmp/win.log" | sed 's/^/      /'; cat "$out/app.log"
 
+# PROBE
+cat >"$tmp/bare.py" <<'P'
+import gi; gi.require_version('Gtk', '3.0'); gi.require_version('WebKit2', '4.1')
+from gi.repository import Gtk, WebKit2
+w = Gtk.Window(title='Bare'); v = WebKit2.WebView(); w.add(v); w.set_default_size(600, 300); w.show_all()
+v.load_html("<input autofocus oninput='document.title=this.value'>", None)
+v.connect('notify::title', lambda *_: print('bare page:', v.get_title(), flush=True)); Gtk.main()
+P
+python3 "$tmp/bare.py" 2>&1 & bare=$!; sleep 5; leave; for k in 67 65 72 6e; do type_ $k; done; shot bare; kill $bare; sleep 1
+# PROBE END
 # Notifications of a phone, for which another computer stands in here. GNOME has no field for an answer, so Titip opens its own.
 note() { : >"$tmp/asked"; (export TITIP_HOME=$tmp/a TITIP_PHONE=1; exec "$bin" note "$b" "$1") >"$tmp/asked" 2>/dev/null & n=$!; }
 gnome() { gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.gnome.Shell.Eval "const all = Main.messageTray.getSources().flatMap(s => s.notifications); const n = all.find(n => n.title === 'Ana'); $1" 2>&1; }
@@ -134,13 +144,6 @@ find="const f = (x) => x.label?.startsWith?.('Reply') ? x : x.get_children().map
 gnome "Main.messageTray._banner?.expand(false)" >/dev/null; sleep 1; at=$(gnome "$find; if (at) { const [x, y] = at.get_transformed_position(), [w, h] = at.get_transformed_size(); [x + w / 2, y + h / 2].join(' '); }" | tee "$tmp/at" | grep -oE '[0-9.]+ [0-9.]+' | head -1)
 shot buttons; echo "      Reply is at ${at:-$(cat "$tmp/at")}"; type_ click $at; sleep 2
 shot reply; type_ 67; shot typed-1; type_ 65; type_ 72; type_ 6e; shot typed-4; type_ ff0d; expect "an answer is typed in Titip" 10 'grep -q "\"text\":\"gern\"" "$tmp/asked"'; cat "$tmp/asked"; shot replied; kill $n; wait $n 2>/dev/null
-# PROBE
-note "$chat"; expect "probe again" 10 'gnome "!!n" | grep -q "true, .true"'; # Only a real click gives Titip the permit to come to the front.
-find="const f = (x) => x.label?.startsWith?.('Reply') ? x : x.get_children().map(f).find(Boolean); const at = f(Main.messageTray)"
-gnome "Main.messageTray._banner?.expand(false)" >/dev/null; sleep 1; at=$(gnome "$find; if (at) { const [x, y] = at.get_transformed_position(), [w, h] = at.get_transformed_size(); [x + w / 2, y + h / 2].join(' '); }" | tee "$tmp/at" | grep -oE '[0-9.]+ [0-9.]+' | head -1)
-shot second-buttons; echo "      Reply is at ${at:-$(cat "$tmp/at")}"; type_ click $at; sleep 2
-shot second-reply; type_ 67; shot second-1; type_ 65; type_ 72; type_ 6e; shot second-4; type_ ff0d; expect "an answer is typed in Titip" 10 'grep -q "\"text\":\"gern\"" "$tmp/asked"'; cat "$tmp/asked"; shot second-replied; kill $n; wait $n 2>/dev/null
-# PROBE END
 note "$chat"; expect "and again" 10 'gnome "!!n" | grep -q "true, .true"'; gnome "n.destroy(2)" >/dev/null; expect "dismissing it reaches the phone" 10 'grep -q "\"do\":\"dismiss\"" "$tmp/asked"'; kill $n; wait $n 2>/dev/null
 note "$chat"; expect "and once more" 10 'gnome "!!n" | grep -q "true, .true"'; kill $n; wait $n 2>/dev/null; note '{"id":"aa","ts":1,"gone":true}'; expect "it goes away with the one on the phone" 10 'gnome "!!n" | grep -q "true, .false"'; kill $n; wait $n 2>/dev/null
 

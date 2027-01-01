@@ -92,7 +92,10 @@ note "$chat"; sleep 5; powershell -NoProfile -STA -ExecutionPolicy Bypass -File 
 press_toast Reply "Ja & ok"; shot toast; expect "an answer in the notification of Windows reaches the phone" 8 'grep -q "\"text\":\"Ja & ok\"" "$tmp/asked"'; cat "$tmp/asked"; kill $n; wait $n 2>/dev/null
 press_toast "Mark as read"; expect "and so does a button" 8 'grep -q "\"n\":1" "$tmp/asked"'; grep -q dismiss "$tmp/asked" && no "it was dismissed, too"; kill $n; wait $n 2>/dev/null
 allowed() { powershell -NoProfile -Command "\$k='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings\\Titip.Test'; if (!(Test-Path \$k)) { New-Item -Force \$k | Out-Null }; Set-ItemProperty \$k Enabled $1 -Type DWord"; }
-allowed 0; note "$chat"; expect "it notices that Windows shows none" 12 'grep -q "blocked: true" "$out/app.log"'; kill $n; wait $n 2>/dev/null; allowed 1; expect "and that it does again, without a new one" 12 'grep -q "blocked: false" "$out/app.log"'; cat "$out/app.log"
+allowed 0; note "$chat"; expect "it notices that Windows shows none" 12 'grep -q "blocked: true" "$out/app.log"'; kill $n; wait $n 2>/dev/null; allowed 1; key='HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Titip.Test'; reg query "$key"; sleep 5
+grep -q "blocked: false" "$out/app.log" || { echo "      without the value"; reg delete "$key" //v Enabled //f; sleep 5; }
+grep -q "blocked: false" "$out/app.log" || { echo "      without the key"; reg delete "$key" //f; sleep 5; }
+expect "and that it does again, without a new one" 12 'grep -q "blocked: false" "$out/app.log"'; cat "$out/app.log"
 note "$chat"; expect "Windows keeps it in its list" 12 '[[ $(toasts) == 1* ]]'; kill $n; wait $n 2>/dev/null; note '{"id":"aa","ts":1,"gone":true}'; expect "until it is gone on the phone" 12 '[[ $(toasts) == 0* ]]'; kill $n; wait $n 2>/dev/null; cat "$out/app.log"
 sleep 8; shot app; TITIP_HOME=$(w "$tmp/b") "$bin" autostart on; TITIP_HOME=$(w "$tmp/b") reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' //v Titip >/dev/null && ok "it can start with Windows" || no autostart; "$bin" autostart off
 # The window has to react all the time: while a folder is chosen, and while a large file is sent.

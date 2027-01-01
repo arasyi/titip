@@ -72,6 +72,9 @@ expect "turning it off brings the mouse back" 8 'here "given back"'
 over; over; [[ $(grabs) == 1 ]] && ok "and the edge is only an edge" || no "it went over although it is off"
 jq -e --arg b $b '.places[$b]=="right" and .mouse_off==[$b]' $A/settings.json >/dev/null && ok "its side is kept" || no "settings: $(cat $A/settings.json)"
 press true; expect "turned on again, it connects" 8 '[[ $(grep -c "mouse: on" $tmp/app.log) == 2 ]]'; over; expect "and the pointer goes over" 3 '[[ $(grabs) == 2 ]]'
+pause() { print -r -- "{\"do\":\"pauseMouse\",\"on\":$1}" >>$tmp/do; }; n=$(grep -c "given back" $tmp/a.keys); pause true; expect "a pause brings the mouse back" 8 '(( $(grep -c "given back" $tmp/a.keys) > n ))'
+over; over; jq -e '.mouse_paused and .mouse_off==[]' $A/settings.json >/dev/null && [[ $(grabs) == 2 ]] && ok "and keeps which ones are on" || no "pause: $(cat $A/settings.json)"
+pause false; expect "then it goes on" 8 '[[ $(grep -c "mouse: on" $tmp/app.log) == 3 ]]'; over; expect "as before" 3 '[[ $(grabs) == 3 ]]'
 kill $pa $pb; wait $pa $pb 2>/dev/null
 grep -qiE "panick|not understood" $tmp/a.log $tmp/b.log && no "errors in the logs" || ok "no errors in the logs"
 (( fail )) && { echo "--- a"; tail -20 $tmp/a.log; cat $tmp/a.keys; echo "--- app"; tail -20 $tmp/app.log 2>/dev/null; echo "--- b"; tail -20 $tmp/b.log; tail -30 $tmp/b.keys; }

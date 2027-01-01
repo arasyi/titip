@@ -49,7 +49,7 @@ nav .dot { margin-left:auto; width:7px; height:7px; border-radius:50%; backgroun
 .spot { height:auto; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; padding:6px 10px; border-radius:10px; font-size:12px; border:1px dashed var(--line); background-color:transparent; color:var(--dim); } .spot .one { max-width:100%; } .spot .dim { font-size:11px; font-weight:400; }
 .spot.taken { border:1px solid var(--accent); background-color:var(--soft); color:var(--accent); } .spot.taken.off { border-color:var(--line); background-color:var(--card); color:var(--dim); } .spot.here { border:1px solid var(--line); background-color:var(--card); color:var(--text); font-weight:600; }
 .spot.above { grid-area:1/2; } .spot.left { grid-area:2/1; } .spot.here { grid-area:2/2; } .spot.right { grid-area:2/3; } .spot.below { grid-area:3/2; }
-#mice .card + .card { margin-top:10px; } #escape { margin-top:12px; font-size:12px; }
+#mousePaused { margin-bottom:14px; } #mice .card + .card { margin-top:10px; } #escape { margin-top:12px; font-size:12px; }
 nav .n { margin-left:auto; font-size:11px; font-weight:600; min-width:18px; padding:1px 5px; border-radius:9px; background:var(--accent); color:var(--accent-text); text-align:center; }
 .places { margin:0 0 6px; display:flex; flex-direction:column; gap:1px; } .places button { height:26px; padding:0 10px 0 38px; font-size:12px; color:var(--dim); display:block; overflow:hidden; text-overflow:ellipsis; }
 .places button.here { color:var(--accent); font-weight:600; }
@@ -268,6 +268,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
     <section id="mouse-tab" hidden>
       <div class="head"><div><h1>Mouse &amp; Keyboard</h1><p>Push the pointer over an edge of the screen to use them on another computer.</p></div></div>
       <div class="scroll">
+        <div class="card" id="mousePaused" hidden><div class="row"><div class="grow"><div class="name">Paused</div><div class="sub">The mouse and keyboard stay on this computer</div></div><button id="mouseResume">Resume</button></div></div>
         <div id="desk"></div>
         <div id="mice"></div>
         <h2>Keys</h2>
@@ -368,7 +369,7 @@ const MOUSE = { away: "Not connected. Both computers have to be on the same netw
 /** What the system of this computer has not allowed. */
 const mouseHow = (how) => how === "here" && s.linux ? "Your desktop has to allow this first" : MOUSE[how];
 /** One that was not seen yet since the start is known by its place. */
-const computers = () => s.others.filter((d) => d.computer || d.place), sharing = (d) => !!d.place && d.sharing;
+const computers = () => s.others.filter((d) => d.computer || d.place), sharing = (d) => !!d.place && d.sharing, active = (d) => sharing(d) && !s.mousePaused;
 const WHERE = { left: "On the left", right: "On the right", above: "Above", below: "Below" };
 /** A place around this computer: who is there, or room for somebody. */
 function spot(edge) {
@@ -376,7 +377,7 @@ function spot(edge) {
   const put = (x, e) => send("place", { id: x.id, edge: e }), x = el("button", { className: `spot ${edge}` });
   x.ariaLabel = `${WHERE[edge]}: ${d ? d.name : "nothing"}`;
   if (d) {
-    x.classList.add("taken"); x.classList.toggle("off", !sharing(d)); x.title = d.name;
+    x.classList.add("taken"); x.classList.toggle("off", !active(d)); x.title = d.name;
     x.append(pic("laptop"), el("span", { className: "one", textContent: d.name }), there.length > 1 ? el("span", { className: "dim", textContent: `and ${there.length - 1} more` }) : "");
   } else { x.title = "Put a computer here"; x.append(pic("plus")); }
   x.ariaHasPopup = "menu";
@@ -392,14 +393,15 @@ function spot(edge) {
 function drawMouse() {
   const all = computers();
   $("#mouseNav").hidden = !all.length; if (!all.length && tab === "mouse") tab = "devices";
-  $("#mouseOn").hidden = !all.some(sharing);
+  $("#mouseOn").hidden = !all.some(active);
   if (tab !== "mouse") return;
+  $("#mousePaused").hidden = !s.mousePaused;
   $("#desk").replaceChildren(spot("above"), spot("left"), el("div", { className: "spot here" }, pic("laptop"), el("span", { className: "one", textContent: "This computer" })), spot("right"), spot("below"));
   $("#mice").replaceChildren(...all.flatMap((d) => {
     const on = sharing(d), x = el("input", { type: "checkbox", className: "switch", checked: on, onchange: () => send("shareMouse", { id: d.id, on: x.checked }) }); x.ariaLabel = `Use them on ${d.name}`;
-    const how = !on ? (d.place ? `${WHERE[d.place]}, off` : "Off. In the picture, click the side where it stands.") : !s.lan ? "Turn on the local network in Settings first" : d.mouse === "on" ? `${WHERE[d.place]}, connected` : mouseHow(d.mouse) ?? "Connecting…";
+    const how = !on ? (d.place ? `${WHERE[d.place]}, off` : "Off. In the picture, click the side where it stands.") : s.mousePaused ? `${WHERE[d.place]}, paused` : !s.lan ? "Turn on the local network in Settings first" : d.mouse === "on" ? `${WHERE[d.place]}, connected` : mouseHow(d.mouse) ?? "Connecting…";
     const speed = el("select", { onchange: () => send("speed", { id: d.id, speed: +speed.value }) }, ...[["Slow", .7], ["Normal", 1], ["Fast", 1.4], ["Faster", 2], ["Fastest", 3]].map((o) => new Option(...o))); speed.value = d.speed ?? 1; speed.ariaLabel = `Pointer speed on ${d.name}`;
-    return [el("div", { className: "card" }, row("laptop", d.name, el("div", { className: on && s.lan && d.mouse && !["on", "away", "asking"].includes(d.mouse) ? "sub bad" : "sub", textContent: how }), on && d.mouse === "here" ? el("button", { textContent: s.linux ? "Allow…" : "Open Settings", onclick: () => s.linux ? send("shareMouse", { id: d.id, on: true }) : send("keySettings") }) : null, x),
+    return [el("div", { className: "card" }, row("laptop", d.name, el("div", { className: active(d) && s.lan && d.mouse && !["on", "away", "asking"].includes(d.mouse) ? "sub bad" : "sub", textContent: how }), on && d.mouse === "here" ? el("button", { textContent: s.linux ? "Allow…" : "Open Settings", onclick: () => s.linux ? send("shareMouse", { id: d.id, on: true }) : send("keySettings") }) : null, x),
       on ? option("Pointer speed", "How fast the pointer moves there", speed) : null)];
   }));
 }
@@ -1031,6 +1033,7 @@ for (const f of all("form")) f.onsubmit = (e) => { e.preventDefault(); send(f.id
 $("#pick").onclick = () => send("pickFiles", { to: $("#target").value || null });
 $("#target").onchange = () => send("target", { to: $("#target").value || null });
 $("#theme").onchange = () => send("theme", { theme: $("#theme").value });
+$("#mouseResume").onclick = () => send("pauseMouse", { on: false });
 $("#clip").onclick = () => clipShared() ? send("sendClipboard") : clipMenu(); $("#clipTo").onclick = () => $("#ctx").hidden ? clipMenu() : hideMenu();
 $("#name").onchange = () => send("rename", { name: $("#name").value });
 $("#name").onkeydown = (e) => { if (e.key === "Enter") e.target.blur(); };

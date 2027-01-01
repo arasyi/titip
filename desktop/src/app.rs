@@ -153,6 +153,7 @@ enum Do {
     Place { id: String, edge: Option<Edge> },
     Swap { on: bool },
     ShareMouse { id: String, on: bool },
+    PauseMouse { on: bool },
     /// How fast the pointer is on that computer. 1 is as usual.
     Speed { id: String, speed: f64 },
     Theme { theme: String },
@@ -187,7 +188,7 @@ struct Tray {
     recent: Submenu,
     mouse: Submenu,
     /// What is in `mouse`.
-    mice: RefCell<Vec<(String, String, bool)>>,
+    mice: RefCell<(Vec<(String, String, bool)>, bool)>,
 }
 
 /// A notification that is still on a phone.
@@ -441,8 +442,7 @@ pub fn run() -> Result<()> {
                     app.invite_guest = false;
                     app.command(Cmd::Invite(false));
                 }
-                "mice-on" => app.share_all(true),
-                "mice-off" => app.share_all(false),
+                "mice-pause" => app.pause_mouse(!app.settings.mouse_paused),
                 id => if let Some(id) = id.strip_prefix("clip-") { app.copy_clip(&id.to_owned()) } else if let Some(id) = id.strip_prefix("mouse-") {
                     app.share_mouse(id, app.settings.mouse_off.contains(id));
                 }
@@ -1055,6 +1055,7 @@ impl App {
                 let other = self.settings.place(&id, edge);
                 self.mouse_changed(other);
             }
+            Do::PauseMouse { on } => self.pause_mouse(on),
             Do::ShareMouse { id, on } => self.share_mouse(&id, on),
             Do::Speed { id, speed } => {
                 if speed == 1.0 { self.settings.speeds.remove(&id); } else { self.settings.speeds.insert(id, speed); }
@@ -1172,19 +1173,13 @@ impl App {
         self.mouse_changed(other);
     }
 
-    /// Turns the mouse on for one computer on each side, or off for all.
-    fn share_all(&mut self, on: bool) {
-        if on {
-            Self::ask_for_mouse();
-            for id in self.can_share() { self.mice.remove(&id); self.settings.mouse_off.remove(&id); }
-        } else {
-            self.mice.clear();
-            self.settings.mouse_off.extend(self.settings.places.keys().cloned());
-        }
+    /// Stops for all computers, and goes on with the same ones later.
+    fn pause_mouse(&mut self, on: bool) {
+        if !on { Self::ask_for_mouse() }
+        self.mice.clear();
+        self.settings.mouse_paused = on;
         self.mouse_changed(None);
     }
-
-    fn can_share(&self) -> Vec<String> { self.settings.can_share(self.others.iter().map(|d| d.id.as_str())) }
 
     /// `other` had to give way, because it is on the same side.
     fn mouse_changed(&mut self, other: Option<String>) {
@@ -1540,7 +1535,7 @@ impl App {
             "moved": self.moved,
             "at": config::address_id(&self.server),
             "shares": self.shares,
-            "canPress": self.can_press,
+            "canPress": self.can_press, "mousePaused": self.settings.mouse_paused,
             "updates": self.settings.updates,
             "updating": self.updating,
             "update": self.update.as_ref().map(|u| json!({ "version": u.version, "notes": u.notes })),
@@ -1592,21 +1587,19 @@ impl App {
             }
             return;
         }
-        let new = format!("{:?}", (self.shown(), self.settings.auto_send, self.update.as_ref().map(|u| &u.version), self.mouse_menu()));
+        let new = format!("{:?}", (self.shown(), self.settings.auto_send, self.update.as_ref().map(|u| &u.version), self.mouse_menu(), self.settings.mouse_paused));
         if let Some(t) = self.tray.as_ref().filter(|_| self.in_tray.replace(new.clone()) != new) {
             t.status.set_text(self.shown().1);
             t.pause.set_checked(!self.settings.auto_send);
-            let mice = self.mouse_menu();
-            if *t.mice.borrow() != mice {
+            let (mice, paused) = (self.mouse_menu(), self.settings.mouse_paused);
+            if *t.mice.borrow() != (mice.clone(), paused) {
                 while t.mouse.remove_at(0).is_some() {}
                 for (id, label, on) in &mice { let _ = t.mouse.append(&CheckMenuItem::with_id(id, label, true, *on, None)); }
-                if mice.len() > 1 {
-                    let _ = t.mouse.append_items(&[&PredefinedMenuItem::separator(),
-                        &MenuItem::with_id("mice-on", "Turn On All", !self.can_share().is_empty(), None),
-                        &MenuItem::with_id("mice-off", "Turn Off All", mice.iter().any(|m| m.2), None)]);
+                if mice.len() > 1 || paused {
+                    let _ = t.mouse.append_items(&[&PredefinedMenuItem::separator(), &CheckMenuItem::with_id("mice-pause", "Pause Sharing", true, paused, None)]);
                 }
                 t.mouse.set_enabled(!mice.is_empty());
-                t.mice.replace(mice);
+                t.mice.replace((mice, paused));
             }
             t.update.set_text(match &self.update {
                 Some(u) => format!("Update to {}…", u.version),

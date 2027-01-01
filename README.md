@@ -145,7 +145,7 @@ On the local network it follows the finger closely. Through Cloudflare it lags b
 
 Push the pointer against that edge of the screen to go over, and push it back to return. Ctrl, Alt and Esc together (⌃⌥⎋ on a Mac) always bring it back.
 
-To stop for a while, turn it off on the same page or under *Share Mouse & Keyboard* in the menu of Titip's icon. It keeps its position and its speed. With several computers, *Pause Sharing* in that menu stops all of them, and later goes on with the same ones.
+To stop for a while, turn it off on the same page or under *Share Mouse & Keyboard* in the menu of Titip's icon. It keeps its position and its speed. With several computers, *Pause Sharing* in both places stops all of them, and later goes on with the same ones.
 Several computers can share the mouse at the same time if they are on different sides. Of those on the same side, such as one at home and one at work, only one is on.
 
 Both computers have to be on the same network, because the relay would be too slow. For both directions, do this on both.

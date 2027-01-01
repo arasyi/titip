@@ -49,7 +49,7 @@ nav .dot { margin-left:auto; width:7px; height:7px; border-radius:50%; backgroun
 .spot { height:auto; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; padding:6px 10px; border-radius:10px; font-size:12px; border:1px dashed var(--line); background-color:transparent; color:var(--dim); } .spot .one { max-width:100%; } .spot .dim { font-size:11px; font-weight:400; }
 .spot.taken { border:1px solid var(--accent); background-color:var(--soft); color:var(--accent); } .spot.taken.off { border-color:var(--line); background-color:var(--card); color:var(--dim); } .spot.here { border:1px solid var(--line); background-color:var(--card); color:var(--text); font-weight:600; }
 .spot.above { grid-area:1/2; } .spot.left { grid-area:2/1; } .spot.here { grid-area:2/2; } .spot.right { grid-area:2/3; } .spot.below { grid-area:3/2; }
-#mousePaused { margin-bottom:14px; } #mice .card + .card { margin-top:10px; } #escape { margin-top:12px; font-size:12px; }
+#mousePaused { margin-bottom:10px; } #mice .card + .card { margin-top:10px; } #escape { margin-top:12px; font-size:12px; }
 nav .n { margin-left:auto; font-size:11px; font-weight:600; min-width:18px; padding:1px 5px; border-radius:9px; background:var(--accent); color:var(--accent-text); text-align:center; }
 .places { margin:0 0 6px; display:flex; flex-direction:column; gap:1px; } .places button { height:26px; padding:0 10px 0 38px; font-size:12px; color:var(--dim); display:block; overflow:hidden; text-overflow:ellipsis; }
 .places button.here { color:var(--accent); font-weight:600; }
@@ -268,8 +268,9 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
     <section id="mouse-tab" hidden>
       <div class="head"><div><h1>Mouse &amp; Keyboard</h1><p>Push the pointer over an edge of the screen to use them on another computer.</p></div></div>
       <div class="scroll">
-        <div class="card" id="mousePaused" hidden><div class="row"><div class="grow"><div class="name">Paused</div><div class="sub">The mouse and keyboard stay on this computer</div></div><button id="mouseResume">Resume</button></div></div>
         <div id="desk"></div>
+        <div class="card" id="mousePaused" hidden><div class="row"><div class="grow"><div class="name">Pause sharing</div><div class="sub">Keeps the mouse and keyboard on this computer for now</div></div>
+            <input type="checkbox" class="switch" id="mousePause" aria-label="Pause sharing"></div></div>
         <div id="mice"></div>
         <h2>Keys</h2>
         <div class="card"><div class="row"><div class="grow"><div class="name">Swap Command and Ctrl</div><div class="sub">Between a Mac and Windows, so that ⌘C and Ctrl+C are the same</div></div>
@@ -395,7 +396,7 @@ function drawMouse() {
   $("#mouseNav").hidden = !all.length; if (!all.length && tab === "mouse") tab = "devices";
   $("#mouseOn").hidden = !all.some(active);
   if (tab !== "mouse") return;
-  $("#mousePaused").hidden = !s.mousePaused;
+  $("#mousePaused").hidden = all.filter((d) => d.place).length < 2 && !s.mousePaused; $("#mousePause").checked = s.mousePaused; // as in the menu
   $("#desk").replaceChildren(spot("above"), spot("left"), el("div", { className: "spot here" }, pic("laptop"), el("span", { className: "one", textContent: "This computer" })), spot("right"), spot("below"));
   $("#mice").replaceChildren(...all.flatMap((d) => {
     const on = sharing(d), x = el("input", { type: "checkbox", className: "switch", checked: on, onchange: () => send("shareMouse", { id: d.id, on: x.checked }) }); x.ariaLabel = `Use them on ${d.name}`;
@@ -1033,7 +1034,7 @@ for (const f of all("form")) f.onsubmit = (e) => { e.preventDefault(); send(f.id
 $("#pick").onclick = () => send("pickFiles", { to: $("#target").value || null });
 $("#target").onchange = () => send("target", { to: $("#target").value || null });
 $("#theme").onchange = () => send("theme", { theme: $("#theme").value });
-$("#mouseResume").onclick = () => send("pauseMouse", { on: false });
+$("#mousePause").onchange = (e) => send("pauseMouse", { on: e.target.checked });
 $("#clip").onclick = () => clipShared() ? send("sendClipboard") : clipMenu(); $("#clipTo").onclick = () => $("#ctx").hidden ? clipMenu() : hideMenu();
 $("#name").onchange = () => send("rename", { name: $("#name").value });
 $("#name").onkeydown = (e) => { if (e.key === "Enter") e.target.blur(); };

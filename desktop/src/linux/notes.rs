@@ -8,6 +8,21 @@ const NAME: &str = "org.freedesktop.Notifications";
 
 enum Job { Show { key: String, below: String, note: Note }, Remove(String) }
 
+/// Wayland brings a window to the front only with a permit, which comes with a pressed button.
+static PERMIT: Mutex<Option<String>> = Mutex::new(None);
+
+unsafe extern "C" { fn gdk_wayland_display_set_startup_notification_id(display: *mut std::ffi::c_void, id: *const std::ffi::c_char); }
+
+/// Lets the next window that asks for it come to the front. On the main thread.
+pub fn use_permit() {
+    use gtk::{gdk::Display, glib::{prelude::*, translate::ToGlibPtr}};
+    let Some(id) = PERMIT.lock().unwrap().take().and_then(|p| std::ffi::CString::new(p).ok()) else { return };
+    let Some(display) = Display::default().filter(|d| d.type_().name() == "GdkWaylandDisplay") else { return };
+    let d: *mut gtk::gdk::ffi::GdkDisplay = display.to_glib_none().0;
+    // SAFETY: it is a display of this kind, and the function copies the text.
+    unsafe { gdk_wayland_display_set_startup_notification_id(d.cast(), id.as_ptr()) };
+}
+
 /// The desktop gives every notification a number.
 #[derive(Default)]
 struct Known { numbers: HashMap<String, u32>, keys: HashMap<u32, (String, Option<usize>)> }
@@ -31,6 +46,10 @@ fn work(jobs: mpsc::Receiver<Job>, tell: Tell) -> zbus::Result<()> {
         let Ok(signals) = heard.receive_all_signals() else { return };
         for m in signals {
             let (body, member) = (m.body(), m.header().member().map(|m| m.to_string()).unwrap_or_default());
+            if member == "ActivationToken" {
+                if let Ok((_, permit)) = body.deserialize::<(u32, String)>() { *PERMIT.lock().unwrap() = Some(permit) }
+                continue;
+            }
             let mut known = listener.lock().unwrap();
             // GNOME also reports the end of one whose button was pressed. That must not dismiss it on the phone, so it is forgotten first.
             let did = match member.as_str() {

@@ -63,8 +63,10 @@ param($button, $text)
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $A = [Windows.Automation.AutomationElement]; $T = [Windows.Automation.TreeScope]
 function Named($in, $type, $name) { $in.FindAll($T::Descendants, (New-Object Windows.Automation.PropertyCondition($A::ControlTypeProperty, $type))) | Where-Object { !$name -or $_.Current.Name -eq $name } | Select-Object -First 1 }
+# GitHub's computers do not disturb, so it is only in the list.
+Start-Sleep 4; Start-Process 'ms-actioncenter:'
 foreach ($i in 1..40) {
-  $w = $A::RootElement.FindAll($T::Children, [Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -eq 'Windows.UI.Core.CoreWindow' -and (Named $_ ([Windows.Automation.ControlType]::Button) $button) } | Select-Object -First 1
+  $w = $A::RootElement.FindAll($T::Children, [Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.ClassName -ne 'Window Class' -and $_.Current.ClassName -ne 'CASCADIA_HOSTING_WINDOW_CLASS' -and (Named $_ ([Windows.Automation.ControlType]::Button) $button) } | Select-Object -First 1
   if ($w) {
     if ($text) { (Named $w ([Windows.Automation.ControlType]::Edit)).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($text) }
     (Named $w ([Windows.Automation.ControlType]::Button) $button).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); 'pressed'; exit
@@ -74,10 +76,10 @@ foreach ($i in 1..40) {
 'not found'; $A::RootElement.FindAll($T::Children, [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "  $($_.Current.ClassName): $($_.Current.Name)" }
 P
 note() { : >"$tmp/asked"; (export TITIP_HOME TITIP_PHONE=1; TITIP_HOME=$(w "$tmp/a"); exec "$bin" note "$b" "$1") >"$tmp/asked" 2>/dev/null & n=$!; }
-toasts() { powershell -NoProfile -Command "[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]; [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Titip.Test').Count"; }
+toasts() { powershell -NoProfile -Command "[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]; [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('Titip.Test') | Measure-Object | ForEach-Object Count"; }
 press_toast() { powershell -NoProfile -ExecutionPolicy Bypass -File "$(w "$tmp/toast.ps1")" "$@"; }
 chat='{"id":"aa","ts":1767225600000,"app":"Chat","title":"Ana","text":"Lunch at 12 & <cake>?","actions":[{"name":"Reply","reply":true},{"name":"Mark as read"}]}'
-note "$chat"; (sleep 3; shot toast) & press_toast Reply "Ja & ok"; expect "an answer in the notification of Windows reaches the phone" 8 'grep -q "\"text\":\"Ja & ok\"" "$tmp/asked"'; cat "$tmp/asked"; kill $n; wait $n 2>/dev/null
+note "$chat"; (sleep 7; shot toast) & press_toast Reply "Ja & ok"; expect "an answer in the notification of Windows reaches the phone" 8 'grep -q "\"text\":\"Ja & ok\"" "$tmp/asked"'; cat "$tmp/asked"; kill $n; wait $n 2>/dev/null
 note "$chat"; press_toast "Mark as read"; expect "and so does a button" 8 'grep -q "\"n\":1" "$tmp/asked"'; grep -q dismiss "$tmp/asked" && no "it was dismissed, too"; kill $n; wait $n 2>/dev/null
 note "$chat"; expect "Windows keeps it in its list" 12 '[[ $(toasts) == 1* ]]'; kill $n; wait $n 2>/dev/null; note '{"id":"aa","ts":1,"gone":true}'; expect "until it is gone on the phone" 12 '[[ $(toasts) == 0* ]]'; kill $n; wait $n 2>/dev/null; cat "$out/app.log"
 sleep 8; shot app; TITIP_HOME=$(w "$tmp/b") "$bin" autostart on; TITIP_HOME=$(w "$tmp/b") reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' //v Titip >/dev/null && ok "it can start with Windows" || no autostart; "$bin" autostart off

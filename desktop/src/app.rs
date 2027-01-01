@@ -1229,6 +1229,8 @@ impl App {
     }
 
     fn open(&mut self, target: &EventLoopWindowTarget<Ui>) {
+        #[cfg(target_os = "linux")]
+        crate::linux::notes::use_permit();
         #[cfg(target_os = "macos")]
         target.set_activation_policy_at_runtime(ActivationPolicy::Regular);
         if self.page.is_none() {

@@ -3,6 +3,7 @@ pub mod battery;
 pub mod clipboard;
 pub mod keys;
 pub mod look;
+pub mod notes;
 pub mod setup;
 
 /// The name from the settings, or the one on the network.

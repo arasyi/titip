@@ -17,6 +17,9 @@ mod lan;
 mod history;
 mod near;
 mod net;
+mod notes;
+#[cfg(target_os = "macos")]
+mod mac_notes;
 mod settings;
 mod updates;
 #[cfg(target_os = "linux")]
@@ -58,7 +61,7 @@ Titip: clipboard sync between your own devices
   titip ls <device id> [folder]  list a folder of a device that allows it
   titip pair guest               the same for a device of somebody else
   titip role <device id> mine|guest
-  titip allow <device id> clipboard|files|browse|readonly|control|pointer on|off
+  titip allow <device id> clipboard|files|browse|readonly|control|pointer|notes on|off
   titip share [<folder>]         share a folder with devices that may browse, or list them
   titip unshare <folder>
   titip routes                   how each device is connected now
@@ -166,7 +169,7 @@ fn main() -> Result<()> {
             let _lock = config::lock()?;
             let mut c = Config::load()?;
             if !c.allow(id, what, on == "on") {
-                bail!("use `titip allow <device id> clipboard|files|browse|readonly|control|pointer on|off`");
+                bail!("use `titip allow <device id> clipboard|files|browse|readonly|control|pointer|notes on|off`");
             }
             if what != "clipboard" || c.is_guest() {
                 return c.save();
@@ -283,6 +286,7 @@ fn main() -> Result<()> {
                         println!("{text}");
                         let _ = std::io::stdout().flush();
                     }
+                    Event::Note { note, .. } => println!("note: {}", serde_json::to_string(note).unwrap_or_default()),
                     Event::Image { path, .. } => {
                         println!("image: {}", path.display());
                         let _ = std::io::stdout().flush();

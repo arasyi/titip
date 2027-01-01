@@ -1,4 +1,5 @@
 //! Message sealing. PROTOCOL.md describes the format.
+use crate::notes::Note;
 use crate::{
     config::{Config, Device, Key32},
     folder::Wanted,
@@ -29,6 +30,9 @@ pub struct State {
     pub ring: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ringing: bool,
+    /// A phone: it shows its notifications on the device that asks. A computer: it can show them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,6 +127,8 @@ pub enum Plain {
         state: State,
     },
     Refused { file: String, error: String },
+    /// A notification of a phone, for the computers that the user has chosen there.
+    Note(Note),
     Roster {
         v: u64,
         devices: Vec<Device>,

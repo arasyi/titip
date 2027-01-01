@@ -8,6 +8,7 @@ use crate::{
     folder::{self, Job},
     lan::{self, Lan},
     near::Near,
+    notes::Note,
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -221,6 +222,8 @@ pub enum Event {
     /// A device can be browsed, or not.
     Phone { device: String, phone: bool, computer: bool, state: State },
     Transfer(Transfer),
+    /// A notification of a phone is new, has changed or is gone.
+    Note { from: String, note: Note },
     /// `direct` if it came over the local network.
     Answer { req: String, answer: Value, direct: bool },
     Left,
@@ -644,6 +647,12 @@ impl Client {
             // Sorted after "lan-…", so the device knows the addresses when it gets this.
             self.queue_live(format!("near-{d}"), &d, &Plain::Check {});
         }
+    }
+
+    /// Only among the devices of one person.
+    fn takes_notes(&self, from: &str) -> bool {
+        let p = self.cfg.perm(from);
+        p.notes && !p.guest && !self.cfg.is_guest()
     }
 
     fn set_route(&mut self, device: &str, route: Route) {
@@ -1281,6 +1290,7 @@ impl Client {
                     Some((level, plugged)) if !self.cfg.perm(&device).guest => State { battery: Some(level), plugged, ..State::default() },
                     _ => State::default(),
                 };
+                let state = State { notes: self.takes_notes(&device), ..state };
                 self.queue_live(format!("route-{device}"), &device, &Plain::Route { lan: ok, phone: true, control: true, state });
             }
             Cmd::Near { device, ok, then: Then::Show } => self.set_route(&device, if ok { Route::Lan } else { Route::Relay }),
@@ -1926,6 +1936,9 @@ impl Client {
                     self.look_near(from, Then::Nothing); // so that the first file can already go directly
                 }
             }
+            Plain::Note(note) => if self.takes_notes(from) {
+                (self.emit)(Event::Note { from: from.into(), note: note.trimmed() });
+            },
             Plain::Check {} => self.look_near(from, Then::Answer),
             Plain::Route { lan, phone, control, state } => {
                 (self.emit)(Event::Phone { device: from.into(), phone, computer: control, state });

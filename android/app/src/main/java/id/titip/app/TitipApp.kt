@@ -65,9 +65,40 @@ class TitipApp : Application() {
     }
 
     /** What another device says about itself. */
-    data class About(val battery: Int?, val plugged: Boolean, val ring: Boolean, val ringing: Boolean)
+    data class About(val battery: Int?, val plugged: Boolean, val ring: Boolean, val ringing: Boolean,
+        /** A computer that can show notifications. */
+        val notes: Boolean)
     var abouts = emptyMap<String, About>()
         private set
+
+    val notes by lazy { Notes(this, { if (relay == null) emptyList() else noteTargets }) { to, id, m -> relay?.note(to, id, m) } }
+
+    /** The computers that the user has chosen. Only my own ones count, and none if this phone is a guest. */
+    val noteTargets get() = group?.takeIf { !it.isGuest && it.invite == null }?.peers.orEmpty().map { it.id }
+        .filter { it in prefs.getStringSet("note-to", null).orEmpty() && !isGuest(it) }
+
+    fun showNotes(device: String, on: Boolean) {
+        val now = prefs.getStringSet("note-to", null).orEmpty()
+        if (!on) notes.stop(device)
+        prefs.edit().putStringSet("note-to", if (on) now + device else now - device).apply()
+        sayHow(device)
+        changed()
+    }
+
+    /** Whether the list of apps is on the screen. */
+    var showSources by mutableStateOf(false)
+    fun allowSource(source: String, on: Boolean) { notes.allow(source, on); changed() }
+
+    /** A computer pressed a button of a notification, answered or dismissed it. */
+    private fun note(from: String, m: JSONObject) {
+        val late = kotlin.math.abs(System.currentTimeMillis() - m.getLong("ts")) > 120_000
+        val answer = when {
+            from !in noteTargets -> JSONObject().put("error", "This phone does not show its notifications there.")
+            late -> JSONObject().put("error", "Nothing was done, because the clocks of the two devices differ.").put("now", System.currentTimeMillis())
+            else -> notes.act(m.getString("req"), m.getJSONObject("ask"))
+        }
+        relay?.tell(from, JSONObject().put("kind", "answer").put("req", m.getString("req")).put("done", true).put("answer", answer))
+    }
 
     val ringer by lazy { Ringer(this) { tellRinging(); changed() } }
     /** The devices that want to know when this phone stops ringing. */
@@ -107,6 +138,7 @@ class TitipApp : Application() {
                 val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                 val (level, of) = (b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1) to (b?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100)
                 if (level >= 0 && of > 0) m.put("battery", level * 100 / of).put("plugged", (b?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0)
+                if (to in noteTargets && notes.isAllowed) m.put("notes", true)
                 m.put("ring", true).put("ringing", ringer.by != null)
             }
             relay?.tell(to, m)
@@ -335,7 +367,7 @@ class TitipApp : Application() {
                             prefs.edit().putStringSet("computers", if (from in computers) computers - from else computers + from).apply()
                             changed()
                         }
-                        val about = About(m.optInt("battery", -1).takeIf { it in 0..100 }, m.optBoolean("plugged"), m.optBoolean("ring"), m.optBoolean("ringing"))
+                        val about = About(m.optInt("battery", -1).takeIf { it in 0..100 }, m.optBoolean("plugged"), m.optBoolean("ring"), m.optBoolean("ringing"), m.optBoolean("notes"))
                         if (abouts[from] != about) { abouts = abouts + (from to about); changed() }
                         f.checkNear(from) { near -> setWay(from, if (near) Way.LAN else Way.RELAY) }
                     }
@@ -345,7 +377,11 @@ class TitipApp : Application() {
                         else f.receiveDirectly(from, m, b.folder(from, m.optString("dir").takeIf { m.has("dir") }), answer)
                     }
                     "answer", "progress", "refused" -> answered(from, m)
-                    else -> if (m.optJSONObject("ask")?.optString("what") == "ring") ring(from, m) else b.receive(from, m)
+                    else -> when (m.optJSONObject("ask")?.optString("what")) {
+                        "ring" -> ring(from, m)
+                        "note" -> note(from, m)
+                        else -> b.receive(from, m)
+                    }
                 }
             }, f)
                 .also { it.connect() }

@@ -81,6 +81,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
 .drop > div:nth-child(2) { flex:1; min-width:120px; } .drop b { font-weight:600; } .drop select { flex:0 1 210px; min-width:90px; }
 
 /* What was copied */
+.note { align-items:flex-start; } .note .words { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.4; margin:2px 0 3px; user-select:text; -webkit-user-select:text; } .note .acts, .note .reply { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; } .note .reply input { flex:1; min-width:160px; } #notesOff { display:flex; align-items:center; gap:12px; margin-bottom:16px; } #notesOff[hidden] { display:none; }
 .clip { align-items:center; } .clip .what { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.4; } .clip .sub { margin-top:2px; }
 .clip .shot { width:120px; height:76px; border-radius:8px; flex:none; display:grid; place-items:center; color:var(--dim); background:var(--hover); overflow:hidden; box-shadow:inset 0 0 0 1px var(--line); } .clip .shot img { width:100%; height:100%; object-fit:cover; display:block; }
 
@@ -129,6 +130,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
   <symbol id="gear" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/></symbol>
   <symbol id="devices" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="10" rx="1.5"/><path d="M2 19h11"/><rect x="16" y="9" width="6" height="11" rx="1.5" fill="var(--bg)"/></symbol>
   <symbol id="clipboard" viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1.2"/><path d="M9 12h6M9 16h4"/></symbol>
+  <symbol id="bell" viewBox="0 0 24 24"><path d="M6 17V11a6 6 0 0 1 12 0v6M4 17h16M10 20.5h4"/></symbol>
   <symbol id="more" viewBox="0 0 24 24"><path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.6"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5"/></symbol>
   <symbol id="reload-i" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-4.9M19 4v4h-4"/></symbol>
@@ -156,6 +158,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
   <symbol id="quieter" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM16 12h5"/></symbol>
   <symbol id="louder" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM16 12h5M18.5 9.5v5"/></symbol>
   <symbol id="mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5zM16 9.8l4.5 4.5M20.5 9.8 16 14.3"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="code" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2m4-2v6h-6"/></symbol>
 </svg>
@@ -187,6 +190,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
   <aside><div class="brand"><div class="logo"><svg class="i"><use href="#sync"/></svg></div>Titip</div>
     <nav><button data-tab="devices"><svg class="i"><use href="#devices"/></svg>Devices</button>
       <button data-tab="clips"><svg class="i"><use href="#clipboard"/></svg>Clipboard</button>
+      <button data-tab="notes" id="notesNav" hidden><svg class="i"><use href="#bell"/></svg>Notifications<span class="n" id="noteCount" hidden></span></button>
       <button data-tab="browse"><svg class="i"><use href="#folder"/></svg>Browse</button>
       <div class="places" id="places" hidden></div>
       <button data-tab="files"><svg class="i"><use href="#transfer"/></svg>Files<span class="n" id="moving" hidden></span></button>
@@ -227,6 +231,10 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
     <section id="clips-tab" hidden>
       <div class="head"><div><h1>Clipboard</h1><p>What you copied last, here and on your other devices. Kept only on this computer.</p></div><span class="tools" id="clear"></span></div>
       <div class="scroll"><div class="card" id="clips"></div></div>
+    </section>
+    <section id="notes-tab" hidden>
+      <div class="head"><div><h1>Notifications</h1><p>What is on your phone now. Nothing is stored on this computer.</p></div><span class="tools"><button id="noneLeft" title="Also on the phone">Dismiss All</button></span></div>
+      <div class="scroll"><div class="notice" id="notesOff" hidden></div><div class="card" id="notes"></div></div>
     </section>
     <section id="browse-tab" hidden>
       <div class="head"><div><h1>Browse</h1><p id="route"></p></div>
@@ -340,7 +348,8 @@ function devicePage(d) {
     ...card("Shared with it",
       s.me?.guest ? option("Clipboard", s.me.clip ? "What you copy on this computer goes to it, and the other way around" : "This computer is a guest, and the group does not share its clipboard with it", Object.assign(toggle("clipboard", "Clipboard"), { disabled: !s.me.clip }))
         : option("Part of the shared clipboard", "When off, none of your devices share what they copy with it automatically", toggle("clipboard", "Part of the shared clipboard")),
-      option("Files", "You can send files to each other", toggle("files", "Files"))),
+      option("Files", "You can send files to each other", toggle("files", "Files")),
+      d.computer || d.guest || s.me?.guest || d.phone === undefined ? null : option("Show its notifications", !d.notes ? "They are not shown on this computer" : d.state?.notes ? "They appear on this computer, with their buttons" : "To start, turn on Notifications for this computer in Titip on the phone", toggle("notes", "Show its notifications"))),
     ...card("What it may do on this computer",
       option("Browse files", !d.browse ? "It cannot see any files here" : s.shares.length ? "It can see the folders you share, which are listed in Settings" : "No folder is shared yet. Add one in Settings.", toggle("browse", "Browse files")),
       !d.browse ? null : option("Read-only", d.readonly ? "It can look and download, but not change anything" : "Off, so it can also add, change and delete files, without asking", toggle("readonly", "Read-only")),
@@ -477,6 +486,29 @@ function drawClips() {
 
 function render(next) { s = next; if (s.invite) deadline = Date.now() + s.invite.left * 1000; draw(); }
 
+/** The notification that is being answered, and what was typed so far. */
+let reply = { key: "", n: 0, text: "" }, went = 0;
+function drawNotes() {
+  const phones = s.others.filter((d) => d.state?.notes && !d.computer);
+  $("#notesNav").hidden = !s.notes.length && !phones.length; if ($("#notesNav").hidden && tab === "notes") tab = "devices";
+  $("#noteCount").hidden = !s.notes.length; $("#noteCount").textContent = s.notes.length; $("#noneLeft").hidden = !s.notes.length;
+  const off = $("#notesOff"); off.hidden = !s.notesBlocked;
+  if (s.notesBlocked) off.replaceChildren(el("div", { className: "grow" }, text("They only appear here", "name"), text(`${s.windows ? "Windows" : s.linux ? "Your desktop" : "macOS"} does not let Titip show notifications`)), s.linux ? null : el("button", { textContent: "Open Settings", onclick: () => send("noteSettings") }));
+  const old = $("#notes input"), at = old && document.activeElement === old ? [old.selectionStart, old.selectionEnd] : null;
+  $("#notes").replaceChildren(...s.notes.map((n) => {
+    const answer = () => { if (reply.text.trim()) { send("note", { key: n.key, act: reply.n, text: reply.text }); reply = { key: "", n: 0, text: "" }; drawNotes(); } };
+    const field = reply.key !== n.key ? null : el("form", { className: "reply", onsubmit: (e) => { e.preventDefault(); answer(); } },
+      Object.assign(el("input", { type: "text", value: reply.text, placeholder: "Reply", oninput: (e) => reply.text = e.target.value, onkeydown: (e) => { if (e.key === "Escape") { reply.key = ""; drawNotes(); } } }), { ariaLabel: "Reply" }), el("button", { className: "main", textContent: "Send" }));
+    return el("div", { className: "row note" }, el("span", { className: "badge" }, pic("bell")), el("div", { className: "grow" },
+      el("div", { className: "name", textContent: n.title }), n.text ? el("div", { className: "words", textContent: n.text }) : null,
+      text([n.app !== n.title && n.app, s.others.find((d) => d.id === n.on)?.name, ago(n.ts)].filter(Boolean).join(", ")), n.how ? text(n.how, n.bad ? "sub bad" : "sub") : null, field,
+      field || !n.actions?.length ? null : el("div", { className: "acts" }, ...n.actions.map((a, i) => el("button", { textContent: a.name, disabled: n.busy, onclick: () => { if (a.reply) { reply = { key: n.key, n: i, text: "" }; drawNotes(); $("#notes input")?.focus(); } else send("note", { key: n.key, act: i }); } })))),
+      Object.assign(el("button", { className: "icon", title: "Dismiss, also on the phone", onclick: () => send("note", { key: n.key }) }, pic("x")), { ariaLabel: "Dismiss" }));
+  }));
+  if (at) { const f = $("#notes input"); f?.focus(); f?.setSelectionRange(...at); }
+  if (!s.notes.length) $("#notes").append(blank("bell", "No notifications", "New ones from your phone appear here, and as notifications of this computer."));
+}
+
 /** Only how far the files are. This comes often, so nothing else is drawn again. */
 function moved(t) { s.transfers = t; drawMoves(); }
 
@@ -535,6 +567,12 @@ function draw() {
     return;
   }
   step = "choose";
+  if (s.go[0] !== went) {
+    went = s.go[0]; tab = "notes";
+    const n = s.notes.find((n) => n.key === s.go[1]);
+    if (n) { reply = { key: n.key, n: n.actions.findIndex((a) => a.reply), text: "" }; setTimeout(() => $("#notes input")?.focus()); }
+  }
+  drawNotes();
   for (const f of all("form")) f.reset();
   for (const b of all("[data-tab]")) {
     b.dataset.tab === tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
@@ -904,6 +942,7 @@ $("#talkReset").onclick = () => { talk.began = talk.ended = null; drawTalk(); };
 for (const b of all("[data-step]")) b.onclick = () => { step = b.dataset.step; s.notice = ""; draw(); $(`#${step} :is(textarea,input)`)?.focus(); };
 $("#as").onchange = () => send("inviteAs", { guest: $("#as").value === "guest" });
 for (const b of all("[data-do]")) b.onclick = () => send(b.dataset.do);
+$("#noneLeft").onclick = () => send("clearNotes");
 $("#part").onchange = () => send("allow", { id: s.me.id, what: "clipboard", on: $("#part").checked });
 for (const c of all("[data-set]")) c.onchange = () => send(c.dataset.set, { on: c.checked });
 for (const x of all(".scroll")) x.onscroll = scrolled;

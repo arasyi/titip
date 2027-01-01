@@ -4,6 +4,7 @@ use crate::{
     config::{self, Config, Device, Perm},
     net::{Client, Cmd, Event, INVITE_TTL_S, MAX_TEXT, Progress, Route, Transfer, now_ms},
     settings::{Settings, autostart},
+    notes::{self, Did, Note},
 };
 use anyhow::Result;
 use serde::Deserialize;
@@ -84,6 +85,8 @@ enum Ui {
     Copied { got: Result<Image, String>, copy: u64, to: SendTo },
     /// A picture from another device, also as PNG.
     Arrived { id: String, ts: u64, from: String, got: Result<(Image, Vec<u8>), String> },
+    /// The user has done something with this notification.
+    Note(String, Did),
     /// A small version of a picture for the page, in base64.
     Small { id: String, data: String },
 }
@@ -122,6 +125,10 @@ enum Do {
     History { on: bool },
     Small { id: String },
     KeySettings,
+    /// The button `act` of a notification, perhaps with a text. Without one, it is dismissed.
+    Note { key: String, act: Option<usize>, text: Option<String> },
+    ClearNotes,
+    NoteSettings,
     /// The user has had time to read the notice.
     Seen,
     CheckUpdate,
@@ -171,7 +178,28 @@ struct Tray {
     recent: Submenu,
 }
 
+/// A notification that is still on a phone.
+struct Shown {
+    key: String,
+    on: String,
+    note: Note,
+    /// The question that carries out what the user did with it.
+    req: String,
+    /// How that went.
+    how: String,
+    bad: bool,
+}
+
 struct App {
+    /// The newest first.
+    notes: Vec<Shown>,
+    /// Open questions about notifications.
+    note_reqs: RefCell<HashMap<String, String>>,
+    tell: notes::Tell,
+    /// The system shows no notifications of Titip.
+    notes_blocked: bool,
+    /// Where the page should go next: a number that changes each time, and the notification to answer there.
+    go: (u32, String),
     proxy: EventLoopProxy<Ui>,
     settings: Settings,
     clip: Clipboard,
@@ -290,7 +318,10 @@ pub fn run() -> Result<()> {
     let settings = Settings::load();
     #[cfg(target_os = "linux")]
     { crate::linux::look::choose(settings.theme()); crate::linux::look::follow(); }
+    let proxy = Mutex::new(events.create_proxy());
+    let tell: notes::Tell = Arc::new(move |key, did| drop(proxy.lock().unwrap().send_event(Ui::Note(key, did))));
     let mut app = App {
+        notes: vec![], note_reqs: RefCell::default(), tell, notes_blocked: false, go: (0, String::new()),
         proxy: events.create_proxy(),
         history: History::load(settings.history),
         settings,
@@ -351,6 +382,8 @@ pub fn run() -> Result<()> {
             TaoEvent::NewEvents(StartCause::Init) => {
                 #[cfg(target_os = "macos")]
                 app_menu().unwrap_or_else(|e| eprintln!("no menu: {e}"));
+                #[cfg(target_os = "macos")]
+                crate::mac_notes::start(&app.tell);
                 app.tray = tray().map_err(|e| eprintln!("no menu bar icon: {e}")).ok();
                 app.show_recent();
                 app.show_status();
@@ -383,6 +416,7 @@ pub fn run() -> Result<()> {
                 id => if let Some(id) = id.strip_prefix("clip-") { app.copy_clip(&id.to_owned()) }
             },
             TaoEvent::UserEvent(Ui::Quit) => *flow = ControlFlow::Exit,
+            TaoEvent::UserEvent(Ui::Note(key, did)) => app.on_did(key, did, Some(target)),
             TaoEvent::UserEvent(Ui::Page(d)) => app.on_page(d),
             TaoEvent::UserEvent(Ui::Checked(r, asked)) => app.on_checked(r, asked),
             TaoEvent::UserEvent(Ui::Copied { got, copy, to }) => app.on_copied(got, copy, to),
@@ -467,6 +501,7 @@ impl App {
         self.others.clear();
         self.routes.clear();
         self.phones.clear();
+        for n in std::mem::take(&mut self.notes) { notes::remove(&n.key) }
         self.invite = None;
         self.target = None;
         self.drop_into = None;
@@ -565,6 +600,9 @@ impl App {
                 self.me = Some(me);
                 self.perms = others.iter().map(|(d, p)| (d.id.clone(), *p)).collect();
                 self.others = others.into_iter().map(|(d, _)| d).collect();
+                let gone = |n: &Shown| !self.perms.get(&n.on).is_some_and(|p| p.notes && !p.guest);
+                self.notes.iter().filter(|n| gone(n)).for_each(|n| notes::remove(&n.key));
+                self.notes.retain(|n| !gone(n));
             }
             Event::Route { device, route } => {
                 self.routes.insert(device, route);
@@ -613,7 +651,10 @@ impl App {
                     }
                 }
             }
+            Event::Note { from, note } => self.on_note(from, note),
             Event::Answer { req, answer, direct } => {
+                let mark = self.note_reqs.borrow_mut().remove(&req);
+                if let Some(mark) = mark { return self.note_answered(&mark, &answer) }
                 if cfg!(debug_assertions) {
                     eprintln!("answer {}", if direct { "over the local network" } else { "through the relay" });
                 }
@@ -627,6 +668,92 @@ impl App {
                 self.notice = "This computer has left the group.".into();
             }
             Event::Idle => return,
+        }
+        self.show_status();
+    }
+
+    fn on_note(&mut self, from: String, note: Note) {
+        let key = notes::key(&from, &note.id);
+        self.notes.retain(|n| n.key != key);
+        if note.gone {
+            notes::remove(&key);
+        } else {
+            let name = self.others.iter().find(|d| d.id == from).map(|d| d.name.as_str()).unwrap_or("phone");
+            notes::show(&from, name, &note, &self.tell);
+            self.notes.insert(0, Shown { key, on: from, note, req: String::new(), how: String::new(), bad: false });
+            self.notes.truncate(notes::MAX);
+        }
+    }
+
+    /// The user did something with a notification, in the system or on the page.
+    fn on_did(&mut self, key: String, did: Did, target: Option<&EventLoopWindowTarget<Ui>>) {
+        if let Did::Blocked(on) = did {
+            self.notes_blocked = on;
+            return self.show_status();
+        }
+        let Some(i) = self.notes.iter().position(|n| n.key == key) else {
+            // From before a restart. The phone still knows it.
+            if let Some((on, id)) = key.split_once('.') {
+                match did {
+                    Did::Dismiss => self.ask_note(on, id, json!({ "do": "dismiss" }), String::new()),
+                    Did::Act(n, text) => self.ask_note(on, id, json!({ "do": "act", "n": n, "text": text }), format!("note-{key}")),
+                    _ => if let Some(t) = target { self.open(t) }
+                }
+            }
+            return;
+        };
+        let (on, id) = (self.notes[i].on.clone(), self.notes[i].note.id.clone());
+        match did {
+            Did::Dismiss => {
+                self.notes.remove(i);
+                self.ask_note(&on, &id, json!({ "do": "dismiss" }), String::new());
+            }
+            Did::Act(n, text) => {
+                let Some(a) = self.notes[i].note.actions.get(n).cloned() else { return };
+                let text = text.filter(|t| !t.trim().is_empty());
+                if a.reply && text.is_none() {
+                    // This desktop has no place for a text, or nothing was typed.
+                    self.go = (self.go.0 + 1, key);
+                    if let Some(t) = target { self.open(t) }
+                } else {
+                    let x = &mut self.notes[i];
+                    (x.req, x.bad) = (format!("note-{key}"), false);
+                    x.how = if a.reply { "Sending…".into() } else { format!("{}…", a.name) };
+                    let req = x.req.clone();
+                    self.ask_note(&on, &id, json!({ "do": "act", "n": n, "name": a.name, "text": text }), req);
+                }
+            }
+            _ => {
+                self.go = (self.go.0 + 1, String::new());
+                if let Some(t) = target { self.open(t) }
+            }
+        }
+        self.show_status();
+    }
+
+    /// The answer comes back with a `req` that starts with `mark`, if there is one.
+    fn ask_note(&self, on: &str, id: &str, mut ask: Value, mark: String) {
+        (ask["what"], ask["id"]) = ("note".into(), id.into());
+        // The phone carries out every `req` once, and expects 32 hexadecimal digits.
+        let req = config::random_hex::<16>();
+        if !mark.is_empty() { self.note_reqs.borrow_mut().insert(req.clone(), mark); }
+        self.command(Cmd::Ask { on: on.into(), req, ask });
+    }
+
+    fn note_answered(&mut self, mark: &str, answer: &Value) {
+        let error = answer["error"].as_str().map(str::to_owned);
+        if let Some(x) = self.notes.iter_mut().find(|n| n.req == mark) {
+            x.req.clear();
+            x.bad = error.is_some();
+            x.how = error.clone().unwrap_or_else(|| "Done".into());
+        }
+        if let Some(why) = error {
+            if self.page.is_none() {
+                // Nobody would see it otherwise, and think that it was sent.
+                let n = Note { id: config::random_hex::<8>(), title: "The phone did not do that".into(), text: why.clone(), ..Note::default() };
+                notes::show("titip", "Titip", &n, &self.tell);
+            }
+            self.notice = why;
         }
         self.show_status();
     }
@@ -700,6 +827,15 @@ impl App {
                 if on && (what == "control" || what == "pointer") { keys::request() }
                 self.command(Cmd::Allow { id, what, on });
             }
+            Do::Note { key, act, text } => {
+                if act.is_none() { notes::remove(&key) }
+                return self.on_did(key, act.map_or(Did::Dismiss, |n| Did::Act(n, text)), None);
+            }
+            Do::ClearNotes => for key in self.notes.iter().map(|n| n.key.clone()).collect::<Vec<_>>() {
+                notes::remove(&key);
+                self.on_did(key, Did::Dismiss, None);
+            },
+            Do::NoteSettings => notes::open_settings(),
             Do::KeySettings => keys::open_settings(),
             Do::Seen => {} // the notice was cleared above
             Do::CheckUpdate => self.check_update(true),
@@ -1193,7 +1329,7 @@ impl App {
                     "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files,
                     "browse": self.perms[&d.id].browse, "readonly": self.perms[&d.id].readonly,
                     "state": self.phones.get(&d.id).map(|p| &p.2),
-                    "control": self.perms[&d.id].control, "pointer": self.perms[&d.id].pointer})
+                    "notes": self.perms[&d.id].notes, "control": self.perms[&d.id].control, "pointer": self.perms[&d.id].pointer})
             }).collect::<Vec<_>>(),
             "server": self.server,
             "shares": self.shares,
@@ -1211,6 +1347,10 @@ impl App {
             "lan": self.settings.lan,
             "theme": self.settings.theme,
             "history": self.settings.history,
+            "go": self.go,
+            "notesBlocked": self.notes_blocked,
+            "notes": self.notes.iter().map(|n| json!({ "key": n.key, "on": n.on, "app": n.note.app, "title": n.note.title, "text": n.note.text,
+                "ts": n.note.ts, "actions": n.note.actions, "how": n.how, "bad": n.bad, "busy": !n.req.is_empty() })).collect::<Vec<_>>(),
             "clips": self.history.items.iter().map(|i| {
                 let mut c = json!({ "id": i.id, "ts": i.ts, "from": i.from });
                 match &i.what {

@@ -59,6 +59,9 @@ data class UiState(
     val abouts: Map<String, TitipApp.About> = emptyMap(),
     /** The device that lets this phone ring now. */
     val ringing: String? = null,
+    /** Computers that show the notifications of this phone, and whether Android lets Titip see them. */
+    val noteTargets: Set<String> = emptySet(),
+    val notesAllowed: Boolean = false,
 )
 
 class MainActivity : ComponentActivity() {
@@ -86,7 +89,8 @@ class MainActivity : ComponentActivity() {
                 pickFiles.launch("*/*")
             } else if (control != null && controlled != null) {
                 ControlScreen(control, controlled.name, state.ways[controlled.id]) { app.control(null) }
-            } else if (app.showHistory && state.status != null) HistoryScreen(app, state) { app.showHistory = false }
+            } else if (app.showSources && state.status != null) SourcesScreen(app) { app.showSources = false }
+            else if (app.showHistory && state.status != null) HistoryScreen(app, state) { app.showHistory = false }
             else TitipScreen(state, object : Actions {
                 override fun scan() = this@MainActivity.scan()
                 override fun pair(code: String) = this@MainActivity.pair(code)
@@ -104,6 +108,8 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(this@MainActivity, SendActivity::class.java).putExtra("ask", true))
                 override fun showHistory() { app.showHistory = true }
                 override fun keepHistory(on: Boolean) = app.keepHistory(on)
+                override fun showNotes(d: Device, on: Boolean) = this@MainActivity.showNotes(d, on)
+                override fun showSources() { app.showSources = true }
                 override fun setTheme(t: TitipApp.Theme) { app.theme = t }
                 override fun remove(d: Device) { app.relay?.remove(d.id) }
                 override fun allowBrowsing(d: Device, on: Boolean) = this@MainActivity.allowBrowsing(d, on)
@@ -162,7 +168,7 @@ class MainActivity : ComponentActivity() {
             if (app.status == Status.CONNECTED || app.status == Status.LOCAL) app.ways else emptyMap(), app.lookers, app.computers,
             app.updates.version, app.updates.available, app.updates.busy, app.updates.daily, app.theme,
             app.history.on, app.history.items, app.clipTargets.isNotEmpty(),
-            app.abouts, app.ringer.by)
+            app.abouts, app.ringer.by, app.noteTargets.toSet(), app.notes.isAllowed)
         app.toOpen?.let { app.toOpen = null; open(it) }
         // The connection's notification only matters once there is a connection.
         if (group != null && !askedNotifications &&
@@ -216,6 +222,11 @@ class MainActivity : ComponentActivity() {
     private fun installUpdate() {
         if (packageManager.canRequestPackageInstalls()) app.updates.install()
         else allowInstall.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+    }
+
+    private fun showNotes(d: Device, on: Boolean) {
+        app.showNotes(d.id, on)
+        if (on && !app.notes.isAllowed) startActivity(app.notes.settings)
     }
 
     private fun allowLan() = requestLan.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)

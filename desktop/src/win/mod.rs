@@ -2,6 +2,7 @@
 pub mod battery;
 pub mod clipboard;
 pub mod keys;
+pub mod notes;
 pub mod setup;
 
 /// Text for a Windows function.

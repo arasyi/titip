@@ -21,6 +21,8 @@ private const val ROSTER_TTL_S = 90L * 24 * 3600
 /** When the relay has not confirmed a message after this, it also goes directly. */
 private const val UNCONFIRMED_MS = 3000L
 private const val REMOVED = 4001
+/** A notification that could not be sent for this long is no news any more. */
+private const val NOTE_MS = 600_000L
 private const val LOOK_MS = 20_000L
 private const val TAG = "Titip"
 
@@ -120,6 +122,7 @@ class Relay(
                     // of them can say that a device does not share the clipboard any more.
                     current = false
                     webSocket.send("ping")
+                    outbox.entries.removeAll { (p, f) -> p.startsWith("note-") && SystemClock.elapsedRealtime() - f.since > NOTE_MS }
                     outbox.forEach { (purpose, f) -> if (purpose != "clip") webSocket.send(f.text) }
                     askToJoin()
                     if (group.invite == null && (group.untold.isNotEmpty() || group.told != group.roster)) tellChanges()
@@ -287,6 +290,15 @@ class Relay(
         val id = randomBytes(16).toHex()
         val (body, keys) = Crypto.sealMessage(group, id, message, listOf(to))
         tell(id, body, keys)
+    }
+
+    /** Tells computers about a notification. Repeated until it has arrived at the relay, unless there is newer news or it takes too long. */
+    fun note(to: List<String>, about: String, message: JSONObject) {
+        val known = to.filter { d -> group.peers.any { it.id == d } }
+        if (known.isEmpty()) return
+        val id = randomBytes(16).toHex()
+        val (body, keys) = Crypto.sealMessage(group, id, message, known)
+        queue("note-$about", JSONObject().put("t", "msg").put("body", body).put("keys", keys), id)
     }
 
     /** The same, but directly if possible: [near] gets the message, and what to do if it cannot send it. */

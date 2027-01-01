@@ -40,6 +40,8 @@ interface Actions {
     fun sendToOne()
     fun showHistory()
     fun keepHistory(on: Boolean)
+    fun showNotes(d: Device, on: Boolean)
+    fun showSources()
     fun setTheme(t: TitipApp.Theme)
     fun remove(d: Device)
     fun sendFile(d: Device)
@@ -117,6 +119,7 @@ private fun Welcome(actions: Actions) {
 private fun Home(state: UiState, status: Status, actions: Actions) {
     var removing by remember { mutableStateOf<Device?>(null) }
     var managing by remember { mutableStateOf<String?>(null) }
+    var showing by remember { mutableStateOf<Device?>(null) }
     var sharing by remember { mutableStateOf<Device?>(null) }
     var unpairing by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
@@ -168,7 +171,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
     }
     if (settings) SettingsSheet(state, status, actions, { unpairing = true }) { settings = false }
     state.devices.find { it.id == managing }?.let { d ->
-        DeviceSheet(d, state, actions, { sharing = d }, { removing = d }) { managing = null }
+        DeviceSheet(d, state, actions, { sharing = d }, { showing = d }, { removing = d }) { managing = null }
     }
     removing?.let { d ->
         Confirm("Remove “${d.name}”?", "It stops syncing with all your devices at once. To use it again, pair it again.",
@@ -180,6 +183,11 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
                 "Turn on Read-only afterwards to prevent changes.") +
             " Anyone who can use that device can do the same. Turn it off here at any time.",
             "Allow", { sharing = null }) { actions.allowBrowsing(d, true) }
+    }
+    showing?.let { d ->
+        Confirm("Show notifications on “${d.name}”?", "New notifications of this phone also appear there, with their text and buttons, and can be answered from there. " +
+            "So anyone who uses that computer can do that. You can leave out single apps." +
+            if (state.notesAllowed) "" else "\n\nAndroid asks next whether Titip may read notifications.", "Show", { showing = null }) { actions.showNotes(d, true) }
     }
     if (unpairing) Confirm("Unpair this phone?", "It stops syncing until you pair it again.",
         "Unpair", { unpairing = false }, true) { settings = false; actions.unpair() }
@@ -282,7 +290,7 @@ fun Ringing(by: String, stop: () -> Unit) = AlertDialog(stop, { Button(stop) { T
 
 /** What this phone shares with a device. */
 @Composable
-private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -> Unit, remove: () -> Unit, close: () -> Unit) {
+private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -> Unit, show: () -> Unit, remove: () -> Unit, close: () -> Unit) {
     val perm = state.perms[d.id] ?: return
     val way = state.ways[d.id]
     Sheet(d.name, if (way == null) null else {{ Route(way, more(d, state)) }}, close) {
@@ -299,6 +307,17 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
                 else -> "The group does not share its clipboard with this phone"
             }, if (state.isGuest) perm.clipboard else d.clip, "Clipboard for ${d.name}", state.clip || !state.isGuest) { actions.shareClipboard(d, it) }
             Choice(R.drawable.ic_file, "Files", "You can send files to each other", perm.files, "Files for ${d.name}") { actions.allowFiles(d, it) }
+        }
+        // Only computers that are new enough can show them.
+        val shows = d.id in state.noteTargets
+        if (!d.guest && !state.isGuest && (shows || about?.notes == true)) Section("Notifications") {
+            Choice(R.drawable.ic_bell, "Show them on this computer", when {
+                !shows -> "With their buttons, and you can reply there"
+                state.notesAllowed -> "New ones appear there, and can be answered"
+                else -> "Needs access to notifications. Tap to allow it."
+            }, shows && state.notesAllowed, "Notifications for ${d.name}") { if (it) show() else actions.showNotes(d, false) }
+            if (shows) Line(Modifier.clickable(onClick = actions::showSources), { Symbol(R.drawable.ic_tune, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                "Choose apps", { Text("Which apps may appear on your computers") }) { Symbol(R.drawable.ic_right, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         val chosen = d.id in state.browsers
         val open = chosen && state.filesAllowed

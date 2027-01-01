@@ -167,7 +167,8 @@ hand "move -3000 -3000" "move 200 100"; user '{"move":[-500,0,false]}' "$over" "
 user '{"move":[-638,0,false]}' '{"move":[0,30,false]}'; p=$(at); echo "      goes to $p"; (( ${p% *} > 590 && ${p% *} < 660 )) && ok "and moves" || no "moved to $p"
 user '{"button":[0,true]}' '{"button":[0,false]}' '{"key":[4,true]}' '{"key":[4,false]}' '{"key":[224,true]}' '{"key":[5,true]}' '{"key":[5,false]}' '{"key":[224,false]}' '{"scroll":[0,-50]}'; sleep .5; cat "$tmp/win.log" | sed 's/^/      here: /'
 grep -q "button 1" "$tmp/win.log" && ok "it clicks here" || no "no click"; grep -q "key a" "$tmp/win.log" && grep -q "key b  control" "$tmp/win.log" && ok "it types here" || no "no keys"; grep -q scroll "$tmp/win.log" && ok "it scrolls here" || no "no scrolling"
-user '{"move":[700,0,false]}' '{"move":[30,0,false]}' '{"move":[30,0,false]}'; sleep .5; grep -q "given back" "$tmp/keys" && ok "and goes back over the edge" || no "it does not go back"; sleep 1
+user '{"move":[700,0,false]}'; user '{"move":[30,0,false]}'; user '{"move":[30,0,false]}'; # at once, they would be one movement
+ grep -q "given back" "$tmp/keys" && ok "and goes back over the edge" || no "it does not go back"; sleep 1
 n=$(grep -c . "$tmp/keys"); hand "move -50 0"; p=$(at); hand "move -50 0"; [[ $(at) != "$p" ]] && ok "the mouse of this computer works again" || no "stuck after that"; kill $l; wait $l 2>/dev/null; A beside "$b" off
 sed 's/^/      there: /' "$tmp/keys" | tail -60; sed 's/^/      mouse: /' "$out/mouse.log" | tail -80; exec 8>&-
 

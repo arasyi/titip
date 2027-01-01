@@ -3,7 +3,7 @@
 # the storage of the first. Needs the debug build on the emulator. Usage: scripts/e2e-move-android.sh [port] [folder for screenshots]
 p1=${1:-8903}; p2=$((p1 + 1)); set -- http://127.0.0.1:$p1 ${2:-}; [[ -n $2 ]] || set -- $1
 source ${0:A:h}/android-lib.sh; export TITIP_LAN=off; tmp=$TITIP_HOME
-worker() { (cd $root/relay && exec npx wrangler dev $3 $4 --port $1 --inspector-port $(($1 + 1000)) --var RELAY_KEY:k --persist-to $tmp/state) >$tmp/relay$2.log 2>&1 & }
+worker() { (cd $root/relay && exec npx wrangler dev ${3:-} ${4:-} --port $1 --inspector-port $(($1 + 1000)) --var RELAY_KEY:k --persist-to $tmp/state) >$tmp/relay$2.log 2>&1 & }
 killtree() { for c in $(pgrep -P $1); do killtree $c; done; kill $1 2>/dev/null; }
 trap 'for p in ${${(v)jobstates##*:*:}%%=*}; do killtree $p; done; rm -rf $TITIP_HOME' EXIT
 up() { for i in {1..120}; do curl -sf localhost:$1/health >/dev/null && return; sleep .5; done; echo "no relay on $1"; exit 1; }

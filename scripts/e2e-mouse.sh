@@ -16,7 +16,7 @@ TITIP_HOME=$B $bin join <$tmp/code >/dev/null && wait $p && ok paired || no pair
 b=$(TITIP_HOME=$A $bin devices | awk '!/this device/{print $1}'); a=$(TITIP_HOME=$B $bin devices | awk '!/this device/{print $1}')
 TITIP_HOME=$A $bin beside $b right
 A() { TITIP_HOME=$A TITIP_KEYS=$tmp/a.keys TITIP_MOUSE=$tmp/mouse $bin listen $tmp/in >/dev/null 2>$tmp/a.log & pa=$!; }
-B() { TITIP_HOME=$B TITIP_KEYS=$tmp/b.keys $bin listen $tmp/in >/dev/null 2>$tmp/b.log & pb=$!; }
+B() { TITIP_HOME=$B TITIP_SCALE=${scale:-1} TITIP_KEYS=$tmp/b.keys $bin listen $tmp/in >/dev/null 2>$tmp/b.log & pb=$!; }
 did() { print -l "$@" >>$tmp/mouse; }
 there() { grep -qx -- "$1" $tmp/b.keys; }; here() { grep -qx -- "$1" $tmp/a.keys; }
 B; A
@@ -55,6 +55,12 @@ expect "it goes over again after that" 3 'there "key 7 true"'
 kill -STOP $pa
 expect "if this computer hangs, the other one lets go of the key" 7 'there "key 7 false"'
 kill -CONT $pa; kill $pa $pb; wait $pa $pb 2>/dev/null
+# A screen where a point is two pixels, and a pointer that is twice as fast.
+jq --arg b $b '.speeds[$b]=2' $A/settings.json >$tmp/s && mv $tmp/s $A/settings.json; : >$tmp/mouse; : >$tmp/b.keys; scale=2; B; A
+expect "connected to a screen with a high resolution" 25 'grep -q "mouse $b: on" $tmp/a.log'
+did '{"move":[900,0,false]}' '{"move":[50,0,false]}'; expect "the pointer goes over" 3 'there "at 1 400"'; did '{"move":[50,10,false]}'
+expect "and moves four times as far" 3 'there "at 201 440"'
+kill $pa $pb; wait $pa $pb 2>/dev/null
 grep -qiE "panick|not understood" $tmp/a.log $tmp/b.log && no "errors in the logs" || ok "no errors in the logs"
 (( fail )) && { echo "--- a"; tail -20 $tmp/a.log; cat $tmp/a.keys; echo "--- b"; tail -20 $tmp/b.log; tail -30 $tmp/b.keys; }
 exit $fail

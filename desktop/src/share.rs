@@ -215,6 +215,12 @@ mod pad {
         if note(format_args!("at {:.0} {:.0}", to.0, to.1)) { *lock(&TEST) = to } else { input::go(to, buttons.first().copied()) }
     }
 
+    /// How many units of the pointer are a point at this place.
+    pub fn scale(at: (f64, f64)) -> f64 {
+        if test().is_none() { return input::scale(at) }
+        std::env::var("TITIP_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0)
+    }
+
     pub fn button(n: u8, down: bool) { if !note(format_args!("button {n} {down}")) { input::button(n, down) } }
     pub fn scroll(x: f64, y: f64) { if !note(format_args!("scroll {x:.0} {y:.0}")) { input::scroll(x, y) } }
     pub fn key(hid: u16, down: bool) { if !note(format_args!("key {hid:x} {down}")) { let _ = input::key(hid, down); } }
@@ -256,6 +262,7 @@ struct Other {
     id: String,
     edge: Edge,
     swap: bool,
+    speed: f64,
     send: mpsc::Sender<Msg>,
 }
 
@@ -309,7 +316,7 @@ impl Engine {
         };
         let Some(o) = self.others.iter().find(|o| o.id == *id) else { self.leave(None, false); return false };
         let msg = match d {
-            Did::Move(x, y, _) => Msg::Move(x, y),
+            Did::Move(x, y, _) => Msg::Move(x * o.speed, y * o.speed),
             Did::Scroll(x, y) => Msg::Scroll(x, y),
             Did::Button(n, down) => {
                 if down { self.buttons.insert(n); } else if !self.buttons.remove(&n) { return false }
@@ -352,7 +359,10 @@ pub fn interrupted() {
 
 /// A computer that should get the mouse when the pointer goes over an edge.
 #[derive(Clone)]
-struct Wanted { edge: Edge, key: Key32, room: String, me: String, near: Near, swap: bool }
+struct Wanted { edge: Edge, key: Key32, room: String, me: String, near: Near, swap: bool, speed: f64 }
+
+/// On which side other computers are, whether command and control trade places, and how fast the pointer is there if not as usual.
+pub type Places = (BTreeMap<String, Edge>, bool, BTreeMap<String, f64>);
 
 type Tell = Arc<dyn Fn(&str, &'static str) + Send + Sync>;
 
@@ -370,9 +380,10 @@ impl Share {
     pub fn new() -> Self { Share(COUNT.fetch_add(1, Ordering::Relaxed)) }
 
     /// `tell` hears how it goes with each computer: on, away, refused, old, blocked, here or system.
-    pub fn set(&self, cfg: &Config, near: &Near, places: &BTreeMap<String, Edge>, swap: bool, tell: Tell) {
+    pub fn set(&self, cfg: &Config, near: &Near, (places, swap, speeds): &Places, tell: Tell) {
         let all: BTreeMap<_, _> = cfg.peers().filter_map(|d| Some((d.id.clone(), Wanted { edge: *places.get(&d.id)?, key: pair_key(&cfg.private, &d.public),
-            room: cfg.room.clone(), me: cfg.device.clone(), near: near.clone(), swap }))).collect();
+            room: cfg.room.clone(), me: cfg.device.clone(), near: near.clone(), swap: *swap,
+            speed: speeds.get(&d.id).map_or(1.0, |s| s.clamp(0.2, 5.0)) }))).collect();
         let mut plan = lock(&PLAN);
         let p = plan.get_or_insert_default();
         if p.owner > self.0 { return }
@@ -498,7 +509,7 @@ fn control(w: &Wanted, id: &str, os: &str, mut s: TcpStream, mut out: Seal, mut 
     });
     engine(|e| {
         e.others.retain(|o| o.id != id);
-        e.others.push(Other { id: id.into(), edge: w.edge, swap: swap(w), send });
+        e.others.push(Other { id: id.into(), edge: w.edge, swap: swap(w), speed: w.speed, send });
     });
     pad::watch(true);
     tell(id, "on");
@@ -517,7 +528,7 @@ fn control(w: &Wanted, id: &str, os: &str, mut s: TcpStream, mut out: Seal, mut 
             }
             if reader.is_finished() { bail!("the other computer closed the connection") }
             match wanted(id) {
-                Some(n) if n.key == w.key && n.me == w.me => engine(|e| for o in e.others.iter_mut().filter(|o| o.id == id) { (o.edge, o.swap) = (n.edge, swap(&n)) }),
+                Some(n) if n.key == w.key && n.me == w.me => engine(|e| for o in e.others.iter_mut().filter(|o| o.id == id) { (o.edge, o.swap, o.speed) = (n.edge, swap(&n), n.speed) }),
                 _ => return Ok(()),
             }
             let mut a = lock(&asked);
@@ -600,7 +611,8 @@ impl Guest {
                 } else if by < 0.0 {
                     self.pushed = 0.0;
                 }
-                self.go(stay(&screens, from, (from.0 + x, from.1 + y)));
+                let k = pad::scale(from);
+                self.go(stay(&screens, from, (from.0 + x * k, from.1 + y * k)));
             }
             Msg::Scroll(x, y) => pad::scroll(small(x), small(y)),
             Msg::Button(n @ 0..=4, down) => {

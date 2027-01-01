@@ -1,5 +1,5 @@
 //! Preferences of this computer, and starting at login.
-use crate::{config, share::Edge};
+use crate::{config, share::{Edge, Places}};
 #[cfg(target_os = "macos")]
 use anyhow::Context;
 use anyhow::Result;
@@ -26,6 +26,8 @@ pub struct Settings {
     pub places: BTreeMap<String, Edge>,
     /// Command and control trade places between a Mac and another system.
     pub swap: bool,
+    /// How fast the pointer is on another computer, if not as usual.
+    pub speeds: BTreeMap<String, f64>,
     /// "light", "dark", or "auto" to do as the system does.
     pub theme: String,
 }
@@ -33,7 +35,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
-        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true, history: true, places: BTreeMap::new(), swap: true, theme: "auto".into() }
+        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true, history: true, places: BTreeMap::new(), swap: true, speeds: BTreeMap::new(), theme: "auto".into() }
     }
 }
 
@@ -41,6 +43,9 @@ impl Settings {
     pub fn load() -> Self {
         let read = || serde_json::from_slice(&fs::read(config::dir().ok()?.join("settings.json")).ok()?).ok();
         read().unwrap_or_default()
+    }
+    pub fn mouse(&self) -> Places {
+        (self.places.clone(), self.swap, self.speeds.clone())
     }
     /// None means as the system does.
     pub fn theme(&self) -> Option<tao::window::Theme> {

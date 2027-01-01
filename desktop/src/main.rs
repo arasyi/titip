@@ -434,7 +434,7 @@ async fn drive_in<T>(
     let (client, tx) = Client::new(cfg, None, dir, std::sync::Arc::new(move |e| drop(ev.send(e))));
     if std::env::var("TITIP_LAN").is_ok_and(|v| v == "on") {
         let s = settings::Settings::load();
-        if !s.places.is_empty() { let _ = tx.send(Cmd::Places(s.places, s.swap)); }
+        if !s.places.is_empty() { let _ = tx.send(Cmd::Places(s.mouse())); }
         let _ = tx.send(Cmd::Lan(true));
     }
     if let Some(c) = cmd {

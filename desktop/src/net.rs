@@ -9,7 +9,7 @@ use crate::{
     lan::{self, Lan},
     near::Near,
     notes::Note,
-    share::{Edge, Share},
+    share::{Places, Share},
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
@@ -156,8 +156,7 @@ pub enum Cmd {
     Check,
     /// Use the local network when possible.
     Lan(bool),
-    /// On which side other computers are, and whether command and control trade places.
-    Places(BTreeMap<String, Edge>, bool),
+    Places(Places),
     /// From the client's own transfer tasks.
     Offer { file: Arc<Outgoing>, to: Vec<String>, dir: Option<String> },
     /// `to` are the devices that did not take it directly, and `near` whether it was put on the one that is left.
@@ -387,8 +386,7 @@ pub struct Client {
     lan: Option<Lan>,
     near: Near,
     mouse: Share,
-    /// Where other computers are, and whether command and control trade places.
-    places: (BTreeMap<String, Edge>, bool),
+    places: Places,
     saving: HashMap<String, Turn>,
     /// The addresses the others know, and since when.
     published: Option<(Vec<String>, u64)>,
@@ -462,7 +460,7 @@ impl Client {
             clocks: HashMap::new(),
             fetching: HashMap::new(),
             jobs: vec![],
-            lan: None, mouse: Share::new(), places: (BTreeMap::new(), true),
+            lan: None, mouse: Share::new(), places: Places::default(),
             saving: HashMap::new(),
             published: None,
             routes: HashMap::new(),
@@ -744,7 +742,7 @@ impl Client {
     fn place(&self) {
         if self.lan.is_none() { return self.mouse.clear() }
         let emit = self.emit.clone();
-        self.mouse.set(&self.cfg, &self.near, &self.places.0, self.places.1, Arc::new(move |id, how| emit(Event::Mouse { device: id.into(), how })));
+        self.mouse.set(&self.cfg, &self.near, &self.places, Arc::new(move |id, how| emit(Event::Mouse { device: id.into(), how })));
     }
 
     fn save(&self) {
@@ -1410,8 +1408,8 @@ impl Client {
                 self.publish_addresses();
                 self.place();
             }
-            Cmd::Places(places, swap) => {
-                self.places = (places, swap);
+            Cmd::Places(places) => {
+                self.places = places;
                 self.place();
             }
             Cmd::Offer { file: f, to, dir } => {

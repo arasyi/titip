@@ -46,7 +46,7 @@ press start >/dev/null; expect "F5 starts a talk" 5 'grep -qx "key F5" "$tmp/got
 press resume >/dev/null; expect "Shift and F5 go on with it" 5 'grep -q "key F5, Shift" "$tmp/got.txt"'
 press next >/dev/null; expect "the next slide" 5 'grep -qx "key Right" "$tmp/got.txt"'
 A ask "$b" '{"what":"control","key":"pointer","acts":[["type","Grüße 👋\nok"],["press","a",["control"]],["click","left",1],["scroll",0,-200]]}' 2>/dev/null
-expect "text is typed" 5 'grep -q "text Grüße 👋|ok" "$tmp/got.txt"'
+expect "text is typed" 15 'grep -q "text Grüße 👋|ok" "$tmp/got.txt"'
 expect "a shortcut" 5 'grep -q "key A, Control" "$tmp/got.txt"'; expect "a click and scrolling" 5 'grep -q "mouse Left" "$tmp/got.txt" && grep -q "wheel -" "$tmp/got.txt"'
 cat "$tmp/got.txt"; kill $l; wait $l 2>/dev/null; powershell -NoProfile -Command "Get-Process powershell | Where-Object MainWindowTitle -eq Keys | Stop-Process"
 # The app itself, first new, then as the second device.

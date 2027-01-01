@@ -4,9 +4,9 @@ use crate::{hid, share::{self, Did, Screen}};
 use std::{cell::Cell, ptr::{null, null_mut}, sync::{Mutex, mpsc}, time::Duration};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
+    Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
     System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
-    UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    UI::{HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
 /// The hooks belong to one thread, and everything about them happens there.
@@ -23,10 +23,12 @@ thread_local! {
 
 pub fn ready() -> bool { true }
 
-/// Pixels in a point.
-fn scale() -> f64 {
-    // SAFETY: takes nothing.
-    f64::from(unsafe { GetDpiForSystem() }.max(96)) / 96.0
+/// Pixels in a point, on the screen that has this place.
+pub fn scale(at: (f64, f64)) -> f64 {
+    let (mut x, mut y) = (96, 96);
+    // SAFETY: fills in the numbers. They stay as they are if this fails.
+    unsafe { GetDpiForMonitor(MonitorFromPoint(POINT { x: at.0 as i32, y: at.1 as i32 }, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+    f64::from(x.max(96)) / 96.0
 }
 
 fn is_down(vk: u16) -> bool {
@@ -55,7 +57,7 @@ unsafe extern "system" fn on_mouse(code: i32, what: WPARAM, l: LPARAM) -> LRESUL
             WM_MOUSEMOVE => {
                 let from = PARKED.get().unwrap_or((now.x, now.y));
                 let (x, y) = (e.pt.x - from.0, e.pt.y - from.1);
-                let k = scale();
+                let k = scale((from.0.into(), from.1.into()));
                 let held = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().any(is_down);
                 Did::Move(f64::from(x) / k, f64::from(y) / k, held)
             }

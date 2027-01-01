@@ -197,6 +197,9 @@ pub fn screens() -> Vec<Screen> {
     }
 }
 
+/// macOS counts in points itself.
+pub fn scale(_: (f64, f64)) -> f64 { 1.0 }
+
 pub fn position() -> (f64, f64) {
     // SAFETY: an event that is made here, and released after its use.
     unsafe {

@@ -12,3 +12,4 @@ pub fn go(_: (f64, f64), _: Option<u8>) {}
 pub fn button(_: u8, _: bool) {}
 pub fn scroll(_: f64, _: f64) {}
 pub fn key(_: u16, _: bool) -> bool { false }
+pub fn scale(_: (f64, f64)) -> f64 { 1.0 }

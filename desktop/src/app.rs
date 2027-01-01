@@ -152,6 +152,8 @@ enum Do {
     /// On which side of this computer another one is. Without `edge`, it does not get the mouse.
     Place { id: String, edge: Option<Edge> },
     Swap { on: bool },
+    /// How fast the pointer is on that computer. 1 is as usual.
+    Speed { id: String, speed: f64 },
     Theme { theme: String },
     Check,
     PickDir,
@@ -512,7 +514,7 @@ impl App {
         let (session, proxy) = (self.session, Mutex::new(self.proxy.clone()));
         let (client, send) = Client::new(cfg, last_seen, self.settings.receive_dir.clone(),
             Arc::new(move |e| drop(proxy.lock().unwrap().send_event(Ui::Net(session, e)))));
-        let _ = send.send(Cmd::Places(self.settings.places.clone(), self.settings.swap));
+        let _ = send.send(Cmd::Places(self.settings.mouse()));
         let _ = send.send(Cmd::Lan(self.settings.lan));
         self.send = Some(send);
         let run = move || {
@@ -1049,12 +1051,17 @@ impl App {
                     }
                     None => drop(self.settings.places.remove(&id)),
                 }
-                self.command(Cmd::Places(self.settings.places.clone(), self.settings.swap));
+                self.command(Cmd::Places(self.settings.mouse()));
+                self.save_settings();
+            }
+            Do::Speed { id, speed } => {
+                if speed == 1.0 { self.settings.speeds.remove(&id); } else { self.settings.speeds.insert(id, speed); }
+                self.command(Cmd::Places(self.settings.mouse()));
                 self.save_settings();
             }
             Do::Swap { on } => {
                 self.settings.swap = on;
-                self.command(Cmd::Places(self.settings.places.clone(), on));
+                self.command(Cmd::Places(self.settings.mouse()));
                 self.save_settings();
             }
             Do::Theme { theme } => {
@@ -1467,7 +1474,7 @@ impl App {
                     "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files,
                     "browse": self.perms[&d.id].browse, "readonly": self.perms[&d.id].readonly,
                     "state": self.phones.get(&d.id).map(|p| &p.2),
-                    "place": self.settings.places.get(&d.id), "mouse": self.mice.get(&d.id),
+                    "place": self.settings.places.get(&d.id), "mouse": self.mice.get(&d.id), "speed": self.settings.speeds.get(&d.id).unwrap_or(&1.0),
                     "notes": self.perms[&d.id].notes, "control": self.perms[&d.id].control, "pointer": self.perms[&d.id].pointer})
             }).collect::<Vec<_>>(),
             "server": self.server,

@@ -352,10 +352,13 @@ function mouseCard(d, card) {
   if (!d.computer || s.linux) return [];
   const x = el("select", { onchange: () => send("place", { id: d.id, edge: x.value || null }) }, ...[["Off", ""], ["On the left", "left"], ["On the right", "right"], ["Above", "above"], ["Below", "below"]].map((o) => new Option(...o)));
   x.value = d.place ?? ""; x.ariaLabel = "Where is this computer?";
+  const fast = el("select", { onchange: () => send("speed", { id: d.id, speed: +fast.value }) }, ...[["Slow", .7], ["Normal", 1], ["Fast", 1.4], ["Faster", 2], ["Fastest", 3]].map((o) => new Option(...o)));
+  fast.value = d.speed ?? 1; fast.ariaLabel = "Pointer speed";
   const keys = el("input", { type: "checkbox", className: "switch", checked: s.swap, onchange: () => send("swap", { on: keys.checked }) }); keys.ariaLabel = "Swap Command and Ctrl";
   return card("Use this mouse and keyboard there",
     option("Where is it?", !d.place ? "Choose a side, and the pointer can move over to that computer" : !s.lan ? "Turn on the local network in Settings first" : MOUSE[d.mouse] ?? "Connecting…",
       el("span", { className: "end" }, d.place && d.mouse === "here" ? el("button", { textContent: "Open Settings", onclick: () => send("keySettings") }) : null, x)),
+    !d.place ? null : option("Pointer speed", "How fast the pointer moves on that computer", fast),
     !d.place ? null : option("Swap Command and Ctrl", s.swap ? "Between a Mac and Windows, ⌘C and Ctrl+C are the same keys" : "Every key stays what it is", keys),
     !d.place ? null : option("If the pointer does not come back", "Press Ctrl, Alt and Esc together. On a Mac, these are ⌃⌥⎋.", null));
 }

@@ -56,7 +56,8 @@ expect "after a start it asks the phone what it shows" 15 'grep -q "list Still h
 grep -q "^restore.* \([2-9]\) of \1$" $TITIP_NOTES && ! grep -q "^show" $TITIP_NOTES && echo "ok    without showing it as new" || { echo "FAIL  $(cat $TITIP_NOTES)"; fail=1; }; kill $app; wait $app 2>/dev/null
 chat clear; chat plain "Only this"; sleep 2; watch 'const m=s.notes.filter(n=>n.app==="Test Chat");if(m.length){done=1;ipc.postMessage("list "+m.map(n=>n.text).join());send("note",{key:m[0].key})}'
 expect "and not what has gone meanwhile" 15 'grep -q "list Only this:*$" $TITIP_HOME/app.log'
-expect "one from the list can be dismissed, too" 10 '! $adb shell dumpsys notification --noredact | grep -A30 "pkg=$C" | grep -q "(Only this)"'; kill $app; wait $app 2>/dev/null
+expect "one from the list can be dismissed, too" 10 '! $adb shell dumpsys notification --noredact | grep -A30 "pkg=$C" | grep -q "(Only this)"'; : >$TITIP_NOTES; $adb shell am force-stop $A; chat plain "Phone was off"; sleep 2; $adb shell am start -W -n $A/.MainActivity >/dev/null
+expect "after the phone was off, it is asked again" 25 'grep -q "^restore" $TITIP_NOTES'; kill $app; wait $app 2>/dev/null
 $bin listen $TITIP_HOME/in >>$TITIP_HOME/out 2>/dev/null & l=$!; sleep 4; chat clear; sleep 1; : >$TITIP_HOME/out
 chat say "Fifth"; expect "one more" 10 'note Fifth'; chat clear; expect "dismissed on the phone means gone here" 10 'note "\"gone\":true"'
 tap "Choose apps" || { device_settings; tap "Choose apps"; }; sleep 1; has "Test Chat" && echo "ok    the app can be left out" || { echo "FAIL  no list of apps"; fail=1; }; shot 33-apps; tap "Test Chat"; sleep 1

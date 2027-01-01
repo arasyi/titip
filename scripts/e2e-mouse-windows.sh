@@ -83,7 +83,7 @@ did '{"key":[224,true]}' '{"key":[4,true]}' '{"key":[4,false]}' '{"key":[224,fal
 did '{"key":[80,true]}' '{"key":[80,false]}'; expect "an arrow key" 5 'grep -q "key Left" "$tmp/got"'
 did '{"scroll":[0,-100]}'; expect "the wheel" 5 'grep -q "wheel -120" "$tmp/got"'
 did '{"move":[-900,0,false]}'; sleep .5; did '{"move":[-50,0,false]}'; expect "it goes back over the left edge" 5 'grep -q "given back" "$tmp/keys-a"'
-hand "move -3000 200"; where >/dev/null; did '{"move":[900,0,false]}' '{"move":[50,0,false]}'; sleep .5; did '{"move":[-20,-3000,false]}'; sleep .5; did '{"move":[-50,0,false]}'; expect "also in the corner" 5 '[[ $(grep -c "given back" "$tmp/keys-a") == 2 ]]'
+hand "move -3000 200"; where >/dev/null; did '{"move":[900,0,false]}' '{"move":[50,0,false]}'; sleep .5; did '{"move":[5,-3000,false]}'; sleep .5; did '{"move":[-50,0,false]}'; sleep .5; at=$(where); [[ $at == "0 0 "* ]] || no "not in the corner: $at"; did '{"move":[-50,0,false]}'; expect "also in the corner" 5 '[[ $(grep -c "given back" "$tmp/keys-a") == 2 ]]'
 cat "$tmp/got"; grep -i panick "$tmp/a.log" "$tmp/b.log" && no "errors in the logs"
 (( fail )) && { tail -n 20 "$tmp/a.log"; tail -n 20 "$tmp/b.log"; }
 hand end; kill $l $m 2>/dev/null; powershell -NoProfile -Command "Get-Process powershell | Where-Object MainWindowTitle -eq Keys | Stop-Process"

@@ -52,8 +52,11 @@ impl Settings {
     }
     /// Returns the computer on the same side, which is off then. Only one can be there at a time.
     pub fn share_mouse(&mut self, id: &str, on: bool) -> Option<String> {
-        let edge = *self.places.get(id)?;
         if !on { self.mouse_off.insert(id.into()); return None }
+        // The first time, it gets a side that is free.
+        let free = || [Edge::Right, Edge::Left, Edge::Above, Edge::Below].into_iter().find(|e| !self.places.values().any(|p| p == e)).unwrap_or(Edge::Right);
+        let edge = self.places.get(id).copied().unwrap_or_else(free);
+        self.places.insert(id.into(), edge);
         self.mouse_off.remove(id);
         let other = self.places.iter().find(|(d, e)| *d != id && **e == edge && !self.mouse_off.contains(*d))?.0.clone();
         self.mouse_off.insert(other.clone());
@@ -145,7 +148,9 @@ mod tests {
         assert_eq!(s.share_mouse("pc", false), None);
         assert_eq!(s.place("pc", Some(Edge::Above)), None);
         assert!(on(&s).is_empty(), "moving it does not turn it on");
-        assert_eq!(s.share_mouse("stranger", true), None);
+        assert_eq!(s.share_mouse("new", true), None);
+        assert_eq!(s.places["new"], Edge::Left, "the first free side");
+        s.place("new", None);
         s.place("pc", None);
         assert_eq!(s.place("pc", Some(Edge::Above)), None);
         assert_eq!(on(&s), ["pc"]);

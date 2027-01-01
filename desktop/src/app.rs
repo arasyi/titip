@@ -1158,6 +1158,7 @@ impl App {
     }
 
     fn share_mouse(&mut self, id: &str, on: bool) {
+        if on { keys::request() }
         if cfg!(debug_assertions) { eprintln!("share the mouse: {on}") }
         self.mice.remove(id);
         let other = self.settings.share_mouse(id, on);

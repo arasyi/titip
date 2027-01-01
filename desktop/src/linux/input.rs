@@ -51,7 +51,6 @@ enum Heard {
 
 /// Where the pointer is. Nobody tells, so this counts from where it was put.
 static AT: Mutex<Option<(f64, f64)>> = Mutex::new(None);
-const FAR: f64 = 30_000.0;
 
 pub fn ready() -> bool { keys::allowed() }
 
@@ -62,36 +61,13 @@ pub fn position() -> (f64, f64) { AT.lock().unwrap_or_else(|e| e.into_inner()).u
 pub fn go(to: (f64, f64), _: Option<u8>) {
     let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
     let from = at.unwrap_or_else(|| {
-        let (way, end) = find(&screens());
+        let (way, end) = share::find(&screens());
         // Two each, so that they are not joined.
         for (x, y) in way { keys::soon(vec![Do::Move(x, y), Do::Move(0.0, 0.0)]) }
         end
     });
     *at = Some(to);
     keys::soon(vec![Do::Move(to.0 - from.0, to.1 - from.1)]);
-}
-
-/// Movements after which the pointer is at a known place, wherever it was. It stops at the edges of the screens.
-fn find(screens: &[Screen]) -> (Vec<(f64, f64)>, (f64, f64)) {
-    // The last corner, because the first one opens something in GNOME.
-    let first = (FAR, FAR);
-    let corners: Vec<_> = screens.iter().map(|s| s.nearest(first)).collect();
-    let Some(&end) = corners.first() else { return (vec![first], (0.0, 0.0)) };
-    let mut steps = vec![(FAR, 0.0), (0.0, FAR), (-FAR, 0.0), (0.0, -FAR)];
-    for s in screens { steps.extend([(s.w / 2.0, 0.0), (-s.w / 2.0, 0.0), (0.0, s.h / 2.0), (0.0, -s.h / 2.0)]) }
-    let mut seen = vec![corners.clone()];
-    let mut all = std::collections::VecDeque::from([(vec![first], corners)]);
-    while let Some((way, places)) = all.pop_front() {
-        if places.iter().all(|p| *p == places[0]) { return (way, places[0]) }
-        if seen.len() > 3000 { break }
-        for s in &steps {
-            let next: Vec<_> = places.iter().map(|p| share::stay(screens, *p, (p.0 + s.0, p.1 + s.1))).collect();
-            if seen.contains(&next) { continue }
-            seen.push(next.clone());
-            all.push_back((way.iter().copied().chain([*s]).collect(), next));
-        }
-    }
-    (vec![first], end)
 }
 
 pub fn button(n: u8, down: bool) { keys::soon(vec![Do::Button(0x110 + i32::from(n), down)]) }
@@ -417,18 +393,5 @@ mod tests {
         assert_eq!(lines(&[a], Edge::Below), [(12, 800, 987, 800)]);
         assert_eq!(lines(&[a, b], Edge::Right), [(1000, 12, 1000, 199), (1000, 600, 1000, 787), (1500, 212, 1500, 587)]);
         assert_eq!(lines(&[a, b], Edge::Left), [(0, 12, 0, 787)]);
-    }
-
-    #[test]
-    fn the_pointer_is_found_on_any_screen() {
-        let s = |x, y, w, h| Screen { x, y, w, h };
-        let (a, b, c) = (s(0.0, 0.0, 1000.0, 800.0), s(1000.0, 200.0, 500.0, 400.0), s(-600.0, -100.0, 600.0, 1000.0));
-        assert_eq!(find(&[a]), (vec![(FAR, FAR)], (999.0, 799.0)));
-        for screens in [&[a, b][..], &[b, a], &[a, b, c], &[a, s(0.0, 800.0, 1000.0, 800.0)], &[a, s(0.0, -1440.0, 2560.0, 1440.0)]] {
-            let (way, end) = find(screens);
-            for from in screens.iter().flat_map(|s| [(s.x, s.y), (s.x + s.w / 2.0, s.y + s.h / 3.0), (s.x + s.w - 1.0, s.y + 5.0)]) {
-                assert_eq!(way.iter().fold(from, |p, m| share::stay(screens, p, (p.0 + m.0, p.1 + m.1))), end, "{screens:?} {from:?} {way:?}");
-            }
-        }
     }
 }

@@ -107,6 +107,41 @@ pub fn stay(screens: &[Screen], from: (f64, f64), to: (f64, f64)) -> (f64, f64) 
     screens.iter().find(|s| s.has(from)).or(screens.first()).map_or(from, |s| s.nearest(to))
 }
 
+#[cfg(any(target_os = "linux", test))]
+const FAR: f64 = 30_000.0;
+
+/// Movements after which the pointer is at a known place, wherever it was. It stops at the edges of the screens.
+#[cfg(any(target_os = "linux", test))]
+pub fn find(screens: &[Screen]) -> (Vec<(f64, f64)>, (f64, f64)) {
+    let go = |p: (f64, f64), by: (f64, f64)| stay(screens, p, (p.0 + by.0, p.1 + by.1));
+    // The last corner, because the first one opens something in GNOME.
+    let mut way = vec![(FAR, FAR)];
+    let mut places: Vec<_> = screens.iter().map(|s| s.nearest(way[0])).collect();
+    let mut steps = vec![(FAR, 0.0), (0.0, FAR), (-FAR, 0.0), (0.0, -FAR)];
+    for s in screens { steps.extend([(s.w / 2.0, 0.0), (-s.w / 2.0, 0.0), (0.0, s.h / 2.0), (0.0, -s.h / 2.0)]) }
+    // Brings two of them together at a time.
+    while let Some(&other) = places.iter().find(|p| **p != places[0]) {
+        let mut seen = vec![((places[0], other), 0, (0.0, 0.0))]; // and from where, with which step
+        let mut i = 0;
+        let met = loop {
+            let Some(&((a, b), ..)) = seen.get(i).filter(|_| seen.len() < 5000) else { break None };
+            if a == b { break Some(i) }
+            for &s in &steps {
+                let next = (go(a, s), go(b, s));
+                if !seen.iter().any(|x| x.0 == next) { seen.push((next, i, s)) }
+            }
+            i += 1;
+        };
+        let Some(mut i) = met else { break };
+        let mut part = vec![];
+        while i > 0 { part.push(seen[i].2); i = seen[i].1 }
+        part.reverse();
+        for p in &mut places { for s in &part { *p = go(*p, *s) } }
+        way.extend(part);
+    }
+    (way, places.first().copied().unwrap_or_default())
+}
+
 /// What the mouse and the keyboard of this computer do.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -767,5 +802,18 @@ mod tests {
         assert!(other.read(&mut &wire[..]).is_err(), "another connection");
         assert_eq!(b.read(&mut &wire[..]).unwrap(), [Msg::Key(4, true)]);
         assert!(b.read(&mut &wire[..]).is_err(), "twice");
+    }
+
+    #[test]
+    fn the_pointer_is_found_on_any_screen() {
+        let s = |x, y, w, h| Screen { x, y, w, h };
+        let (a, b, c) = (s(0.0, 0.0, 1000.0, 800.0), s(1000.0, 200.0, 500.0, 400.0), s(-600.0, -100.0, 600.0, 1000.0));
+        assert_eq!(find(&[a]), (vec![(FAR, FAR)], (999.0, 799.0)));
+        for screens in [&[a, b][..], &[b, a], &[a, b, c], &[a, s(0.0, 800.0, 1000.0, 800.0)], &[a, s(0.0, -1440.0, 2560.0, 1440.0)]] {
+            let (way, end) = find(screens);
+            for from in screens.iter().flat_map(|s| [(s.x, s.y), (s.x + s.w / 2.0, s.y + s.h / 3.0), (s.x + s.w - 1.0, s.y + 5.0)]) {
+                assert_eq!(way.iter().fold(from, |p, m| share::stay(screens, p, (p.0 + m.0, p.1 + m.1))), end, "{screens:?} {from:?} {way:?}");
+            }
+        }
     }
 }

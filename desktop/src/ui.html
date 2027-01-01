@@ -540,7 +540,7 @@ let last = null, ended = null; // what the files did when this was drawn last
 function drawServer() {
   // Only devices that have said where they are since this computer was started.
   const old = s.others.filter((d) => d.state?.at !== s.at).map((d) => d.name), list = new Intl.ListFormat("en").format(old);
-  $("#serverInfo").textContent = !s.others.length ? "New devices get this address from the pairing code" : old.length ? `Not confirmed by ${list} yet` : "All your devices use this address";
+  $("#serverInfo").textContent = !s.moved || !s.others.length ? "New devices get this address from the pairing code" : old.length ? `The address was changed. Not confirmed by ${list} yet` : "The address was changed, and all your devices use the new one";
   $("#move").hidden = !!s.me?.guest || !$("#moveRow").hidden; if (s.me?.guest) $("#moveRow").hidden = true;
 }
 $("#move").onclick = () => { $("#moveRow").hidden = false; $("#newServer").value = ""; drawServer(); $("#newServer").focus(); };

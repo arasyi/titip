@@ -36,13 +36,13 @@ The address is made of this name and the name of your Cloudflare account. Strang
 cd relay && npm install
 npx wrangler login
 npx wrangler deploy --name <name>       # prints the relay URL
-openssl rand -hex 32 > ../.relay-key    # ignored by git
-npx wrangler secret put RELAY_KEY --name <name> < ../.relay-key
-
-cd .. && scripts/install-mac.sh
+node -p "crypto.randomBytes(32).toString('hex')"    # makes an access key
+npx wrangler secret put RELAY_KEY --name <name>     # paste the key
 ```
 
-Titip opens its window. Choose *Start a new group*, and enter the relay URL and the content of `.relay-key`.
+Install Titip on a computer, from the [download page](https://arasyi.github.io/titip/#download) or, on a Mac, with `scripts/install-mac.sh`.
+Choose *Start a new group*, and enter the relay URL and the access key.
+The scripts that test against a relay read the key from the file `.relay-key` in this folder, which git ignores.
 Only this first device needs them. Every other device gets the address from the pairing code.
 
 This device's private key is stored in `~/Library/Application Support/Titip/config.json`, readable only by your user.

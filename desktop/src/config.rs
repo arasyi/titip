@@ -104,6 +104,9 @@ fn yes() -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub relay: String,
+    /// The relay had another address before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
     pub room: String,
     pub device: String,
     pub token: String,
@@ -213,6 +216,7 @@ impl Config {
         let (device, private) = (random_hex::<8>(), Key32::random());
         Ok(Config {
             relay: check_relay(relay)?,
+            moved: false,
             room,
             token: random_hex::<32>(),
             create: None,

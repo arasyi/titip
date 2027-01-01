@@ -1412,7 +1412,7 @@ impl Client {
             },
             Cmd::Moved { url, got: Ok(()), tell } => {
                 if url == self.cfg.relay { return }
-                self.cfg.relay = url.clone();
+                (self.cfg.relay, self.cfg.moved) = (url.clone(), true);
                 self.save();
                 if tell {
                     // Kept for devices that are off now.

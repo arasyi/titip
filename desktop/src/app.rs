@@ -218,6 +218,8 @@ struct App {
     /// The group is saved. Until then, a first connection is being tried.
     ready: bool,
     server: String,
+    /// The server had another address before.
+    moved: bool,
     me: Option<Device>,
     others: Vec<Device>,
     routes: HashMap<String, Route>,
@@ -338,7 +340,7 @@ pub fn run() -> Result<()> {
         session: 0,
         send: None,
         ready: false,
-        server: String::new(),
+        server: String::new(), moved: false,
         me: None,
         others: vec![],
         routes: HashMap::new(),
@@ -498,7 +500,7 @@ pub fn run() -> Result<()> {
 impl App {
     fn connect(&mut self, cfg: Config) {
         self.disconnect();
-        self.server = cfg.relay.clone();
+        (self.server, self.moved) = (cfg.relay.clone(), cfg.moved);
         self.status = (Status::Wait, "Connecting…".into());
         let last_seen = config::dir().ok().and_then(|d| fs::read_to_string(d.join("last-seen")).ok());
         let (session, proxy) = (self.session, Mutex::new(self.proxy.clone()));
@@ -698,7 +700,7 @@ impl App {
                 self.notice = "This computer has left the group.".into();
             }
             Event::Moved { url, here } => {
-                self.server = url;
+                (self.server, self.moved) = (url, true);
                 if here { self.notice = "The address was changed. Your other devices follow when they are connected.".into() }
             }
             Event::MoveFailed(why) => self.notice = why,
@@ -1441,6 +1443,7 @@ impl App {
                     "notes": self.perms[&d.id].notes, "control": self.perms[&d.id].control, "pointer": self.perms[&d.id].pointer})
             }).collect::<Vec<_>>(),
             "server": self.server,
+            "moved": self.moved,
             "at": config::address_id(&self.server),
             "shares": self.shares,
             "canPress": self.can_press,

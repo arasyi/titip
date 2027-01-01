@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 data=$(jq -r .data "$out/latest.json")
 get() { jq -r "$1" <<<"$data"; }
 size() { echo "$(( ($(get ".files.$1.size // 0") + 500000) / 1000000 )) MB"; }
-cp site/icon.png "$out/"
+cp site/*.png "$out/"
 export VERSION=$(get .version) NOTES=$(get '.notes | @html') MAC=$(get .files.mac.path) MAC_SIZE=$(size mac) MAC_SHA=$(get .files.mac.sha256) \
   APK=$(get .files.android.path) APK_SIZE=$(size android) APK_SHA=$(get .files.android.sha256) \
   RPM=$(get .files.linux.path) RPM_SIZE=$(size linux) RPM_SHA=$(get .files.linux.sha256) \

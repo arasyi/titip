@@ -3,25 +3,50 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<meta name="description" content="Clipboard, files and notifications between your own devices, on any network.">
 <title>Titip</title>
 <link rel="icon" href="icon.png">
 <style>
 :root { color-scheme: light dark; --bg: light-dark(#f6f8f7, #141817); --card: light-dark(#fff, #1e2322); --line: light-dark(#dfe5e3, #303735); --dim: light-dark(#5b6664, #9aa6a3); --main: light-dark(#0e7a6d, #35b3a2); --on: light-dark(#fff, #06201c); }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); font: 16px/1.55 system-ui, sans-serif; }
-main { max-width: 720px; margin: 0 auto; padding: 64px 24px; }
-header { display: flex; gap: 20px; align-items: center; margin-bottom: 40px; }
+body { margin: 0; background: var(--bg); font: 16px/1.6 system-ui, sans-serif; }
+main { max-width: 920px; margin: 0 auto; padding: 64px 24px; }
+header { display: flex; gap: 20px; align-items: center; margin-bottom: 24px; }
 header img { width: 80px; height: 80px; }
-h1 { margin: 0; font-size: 34px; line-height: 1.2; } h2 { font-size: 20px; margin: 0 0 4px; }
-p { margin: 0; } .dim { color: var(--dim); font-size: 14px; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px; }
+h1 { margin: 0; font-size: 38px; line-height: 1.2; } h2 { font-size: 26px; line-height: 1.3; margin: 64px 0 16px; } h3, .card h2 { font-size: 18px; margin: 0 0 4px; }
+p { margin: 0 0 12px; max-width: 68ch; } .dim { color: var(--dim); font-size: 14px; } a { color: var(--main); }
+nav { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 40px; }
+.button { display: block; margin: 16px 0; padding: 12px 20px; border-radius: 10px; background: var(--main); color: var(--on); text-align: center; text-decoration: none; font-weight: 600; } nav .button { margin: 0; } .plain { background: none; color: inherit; box-shadow: inset 0 0 0 1px var(--line); }
+.picture { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 14px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
-.button { display: block; margin: 16px 0; padding: 12px; border-radius: 10px; background: var(--main); color: var(--on); text-align: center; text-decoration: none; font-weight: 600; }
-ol { margin: 0; padding-left: 20px; } li { margin: 6px 0; }
-details { margin-top: 24px; } code { overflow-wrap: anywhere; font-size: 13px; }
+.list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 24px 32px; margin-bottom: 32px; } .list p { margin: 0; color: var(--dim); }
+ol, ul { margin: 0; padding-left: 20px; max-width: 68ch; } li { margin: 6px 0; }
+details { margin-top: 24px; } summary { cursor: pointer; } code { overflow-wrap: anywhere; font-size: 13px; }
+footer { margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--line); }
 </style>
 <main>
-  <header><img src="icon.png" alt=""><div><h1>Titip</h1><p>Copy on one device, paste on another, on any network.</p></div></header>
+  <header><img src="icon.png" alt=""><div><h1>Titip</h1><p style="margin:0">Copy on one device, paste on another, on any network.</p></div></header>
+  <p>Titip connects your own computers and phones. They share a clipboard, send each other files, and show the notifications of your phone. The name is Indonesian for handing something to someone to carry for you.</p>
+  <nav><a class="button" href="#download">Download</a><a class="button plain" href="https://github.com/arasyi/titip">Source code</a></nav>
+  <picture><source srcset="devices-dark.png" media="(prefers-color-scheme: dark)"><img class="picture" src="devices-light.png" width="1720" height="1200" alt="The Titip window with a phone and two other computers, each with buttons to send a file and to browse it"></picture>
+
+  <h2>What it does</h2>
+  <div class="list">
+    <div><h3>Clipboard</h3><p>Texts and pictures you copy on a computer are ready to paste on the others. On the phone, one tap sends its clipboard.</p></div>
+    <div><h3>Files</h3><p>Send files, or browse another device and download from it. With a computer on the same network they go directly, and can have any size.</p></div>
+    <div><h3>Notifications</h3><p>See those of your phone on your computer, press their buttons, and reply there.</p></div>
+    <div><h3>Slides and music</h3><p>Use the phone as a remote for a presentation or for what is playing.</p></div>
+    <div><h3>Touchpad and keyboard</h3><p>Move the pointer of a computer and type on it from the phone.</p></div>
+    <div><h3>Find a phone</h3><p>Let it ring, even if it is on silent.</p></div>
+  </div>
+  <picture><source srcset="notes-dark.png" media="(prefers-color-scheme: dark)"><img class="picture" src="notes-light.png" width="1720" height="1200" loading="lazy" alt="The notifications of a phone in the Titip window, with buttons to reply and to dismiss them"></picture>
+
+  <h2>How it works</h2>
+  <p>Devices on the same network talk to each other directly where they can. Otherwise, messages go through a small relay that runs on Cloudflare. They are encrypted on your device and only your other devices can read them. You decide for each device what it may do, and can remove any of them.</p>
+  <p><strong>You need a relay of your own.</strong> There is no public one and no account. It fits in the free plan of Cloudflare, and the <a href="https://github.com/arasyi/titip#set-up">instructions</a> take a few commands. Only your first device needs its address and key. The others scan or paste a pairing code.</p>
+
+  <h2 id="download">Download</h2>
   <div class="cards">
     <section class="card">
       <h2>Mac</h2><p class="dim">Apple silicon, {{MAC_SIZE}}</p>
@@ -45,5 +70,10 @@ details { margin-top: 24px; } code { overflow-wrap: anywhere; font-size: 13px; }
     </section>
   </div>
   <details><summary>Version {{VERSION}}</summary><p>{{NOTES}}</p><p class="dim">SHA-256 of the Mac file: <code>{{MAC_SHA}}</code></p><p class="dim">SHA-256 of the Windows file: <code>{{EXE_SHA}}</code></p><p class="dim">SHA-256 of the Linux file: <code>{{RPM_SHA}}</code></p><p class="dim">SHA-256 of the Android file: <code>{{APK_SHA}}</code></p></details>
+
+  <h2>About this project</h2>
+  <p>Titip is a personal project, made because other tools kept losing the connection. It is vibe coded: an AI, Claude, wrote nearly all of the code, and a person decided what it should do and tried it on their own devices.</p>
+  <p>It has many automatic tests, but no security expert has reviewed it. It can read your clipboard, your files and your notifications if you allow it, so look at the code first if that matters to you. It comes without any warranty, and there is no promise of support.</p>
+  <footer class="dim"><a href="https://github.com/arasyi/titip">Source code</a>, under the MIT licence. <a href="https://github.com/arasyi/titip/blob/main/PROTOCOL.md">How the encryption and the messages work</a>.</footer>
 </main>
 </html>

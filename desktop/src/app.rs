@@ -202,6 +202,8 @@ struct App {
     next_notes_check: Instant,
     /// The phones that were asked what they show, and their `since`.
     notes_from: HashMap<String, u64>,
+    /// Phones that did not answer when they were asked for theirs: when to ask again, and how often that was done.
+    notes_again: HashMap<String, (Instant, u32)>,
     /// Where the page should go next: a number that changes each time, and the notification to answer there.
     go: (u32, String),
     proxy: EventLoopProxy<Ui>,
@@ -325,7 +327,7 @@ pub fn run() -> Result<()> {
     let proxy = Mutex::new(events.create_proxy());
     let tell: notes::Tell = Arc::new(move |key, did| drop(proxy.lock().unwrap().send_event(Ui::Note(key, did))));
     let mut app = App {
-        notes: vec![], note_reqs: RefCell::default(), tell, notes_blocked: false, next_notes_check: Instant::now(), notes_from: HashMap::new(), go: (0, String::new()),
+        notes: vec![], note_reqs: RefCell::default(), tell, notes_blocked: false, next_notes_check: Instant::now(), notes_from: HashMap::new(), notes_again: HashMap::new(), go: (0, String::new()),
         proxy: events.create_proxy(),
         history: History::load(settings.history),
         settings,
@@ -466,6 +468,7 @@ pub fn run() -> Result<()> {
         if Instant::now() >= next_poll {
             next_poll = Instant::now() + POLL;
             app.poll();
+            app.ask_notes_again();
             // The user may be allowing them in the settings right now.
             if app.notes_blocked && app.page.is_some() && Instant::now() >= app.next_notes_check {
                 app.next_notes_check = Instant::now() + Duration::from_secs(2);
@@ -630,6 +633,7 @@ impl App {
             Event::Phone { device, phone, computer, state } => {
                 if !state.notes || computer {
                     self.notes_from.remove(&device);
+                    self.notes_again.remove(&device);
                 } else if self.notes_from.insert(device.clone(), state.since) != Some(state.since) {
                     self.ask_note(&device, "", json!({ "do": "list" }), format!("list {device}"));
                 }
@@ -700,6 +704,7 @@ impl App {
     /// This computer may have missed some. The phones answer how they are, and are then asked.
     fn find_notes(&mut self) {
         self.notes_from.clear();
+        self.notes_again.clear();
         if self.ready { self.command(Cmd::Check) }
     }
 
@@ -798,11 +803,36 @@ impl App {
         self.command(Cmd::Ask { on: on.into(), req, ask });
     }
 
+    /// The question or its answer can get lost while both devices stay connected.
+    fn ask_notes_again(&mut self) {
+        let now = Instant::now();
+        let due: Vec<_> = self.notes_again.iter().filter(|(d, a)| now >= a.0 && !self.notes_from.contains_key(*d))
+            .map(|(d, _)| d.clone()).collect();
+        for d in due {
+            let since = self.phones.get(&d).filter(|(_, computer, s)| s.notes && !computer).map(|p| p.2.since);
+            let Some(since) = since.filter(|_| self.routes.get(&d) != Some(&Route::Offline)) else {
+                self.notes_again.remove(&d); // it says so when it is back
+                continue;
+            };
+            self.notes_from.insert(d.clone(), since);
+            self.ask_note(&d, "", json!({ "do": "list" }), format!("list {d}"));
+        }
+    }
+
     fn note_answered(&mut self, mark: &str, answer: &Value) {
         if let Some(from) = mark.strip_prefix("list ") {
             match serde_json::from_value(answer["notes"].clone()) {
-                Ok(all) => self.on_notes(from, all),
-                Err(_) => drop(self.notes_from.remove(from)), // not reached, so it is asked when it is there again
+                Ok(all) => {
+                    self.notes_again.remove(from);
+                    self.on_notes(from, all);
+                }
+                Err(_) => {
+                    // Asked when it says that it is there, but it may never have been away.
+                    self.notes_from.remove(from);
+                    let n = self.notes_again.get(from).map_or(0, |a| a.1);
+                    let wait = Duration::from_secs((5 << n.min(6)).min(300));
+                    self.notes_again.insert(from.into(), (Instant::now() + wait, n + 1));
+                }
             }
             return;
         }
@@ -890,7 +920,9 @@ impl App {
             Do::Allow { id, what, on: true } if what == "browse" && self.shares.is_empty() => self.pick(Pick::Share(Some(id))),
             Do::Allow { id, what, on } => {
                 if on && (what == "control" || what == "pointer") { keys::request() }
+                let notes = on && what == "notes";
                 self.command(Cmd::Allow { id, what, on });
+                if notes { self.find_notes() } // they were not taken until now
             }
             Do::Note { key, act, text } => {
                 if act.is_none() { notes::remove(&key) }

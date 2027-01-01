@@ -985,6 +985,13 @@ impl Client {
             #[cfg(debug_assertions)] // `titip note` stands in for a phone
             if std::env::var_os("TITIP_PHONE").is_some() {
                 println!("asked: {ask}");
+                if ask["do"] == "list" && std::env::var("TITIP_PHONE").is_ok_and(|v| v == "deaf") {
+                    // Loses the first question, also when that is sent again.
+                    static LOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                    if *LOST.get_or_init(|| req.clone()) == req { return }
+                    let note = json!({ "id": "l", "ts": now_ms(), "app": "Chat", "title": "Lena", "text": "Later", "actions": [] });
+                    return self.give(from, req, json!({ "notes": [note] }), reply);
+                }
                 return self.give(from, req, json!({}), reply);
             }
             return self.give(from, req, json!({ "error": "Only phones show their notifications elsewhere." }), reply);
@@ -1302,6 +1309,11 @@ impl Client {
                     _ => State::default(),
                 };
                 let state = State { notes: self.takes_notes(&device), ..state };
+                #[cfg(debug_assertions)]
+                if std::env::var("TITIP_PHONE").is_ok_and(|v| v == "deaf") {
+                    let state = State { notes: true, since: 1, ..state };
+                    return self.queue_live(format!("route-{device}"), &device, &Plain::Route { lan: ok, phone: true, control: false, state });
+                }
                 self.queue_live(format!("route-{device}"), &device, &Plain::Route { lan: ok, phone: true, control: true, state });
             }
             Cmd::Near { device, ok, then: Then::Show } => self.set_route(&device, if ok { Route::Lan } else { Route::Relay }),

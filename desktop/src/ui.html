@@ -81,6 +81,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
 .drop > div:nth-child(2) { flex:1; min-width:120px; } .drop b { font-weight:600; } .drop select { flex:0 1 210px; min-width:90px; }
 
 /* What was copied */
+.phones { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:14px; } .phones[hidden] { display:none; } .phones button { max-width:240px; display:flex; align-items:center; gap:7px; border-radius:15px; } .phones .one { min-width:0; } .phones .n { color:var(--dim); font-variant-numeric:tabular-nums; } .phones [aria-pressed=true] { background:var(--soft); border-color:var(--accent); color:var(--accent); } .phones [aria-pressed=true] .n { color:inherit; }
 .note { align-items:flex-start; } .row .grow > .reply { overflow:visible; } .note .words { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.4; margin:2px 0 3px; user-select:text; -webkit-user-select:text; } .note .acts, .note .reply { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; } .note .reply input { flex:1; min-width:160px; } #notesOff { display:flex; align-items:center; gap:12px; margin-bottom:16px; } #notesOff[hidden] { display:none; }
 .clip { align-items:center; } .clip .what { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.4; } .clip .sub { margin-top:2px; }
 .clip .shot { width:120px; height:76px; border-radius:8px; flex:none; display:grid; place-items:center; color:var(--dim); background:var(--hover); overflow:hidden; box-shadow:inset 0 0 0 1px var(--line); } .clip .shot img { width:100%; height:100%; object-fit:cover; display:block; }
@@ -233,8 +234,8 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
       <div class="scroll"><div class="card" id="clips"></div></div>
     </section>
     <section id="notes-tab" hidden>
-      <div class="head"><div><h1>Notifications</h1><p>What is on your phone now. Nothing is stored on this computer.</p></div><span class="tools"><button id="noneLeft" title="Also on the phone">Dismiss All</button></span></div>
-      <div class="scroll"><div class="notice" id="notesOff" hidden></div><div class="card" id="notes"></div></div>
+      <div class="head"><div><h1>Notifications</h1><p><span id="whose">What is on your phone now</span>. Nothing is stored on this computer.</p></div><span class="tools"><button id="noneLeft" title="Also on the phone">Dismiss All</button></span></div>
+      <div class="scroll"><div class="notice" id="notesOff" hidden></div><div class="phones" id="phones" role="group" aria-label="Phone" hidden></div><div class="card" id="notes"></div></div>
     </section>
     <section id="browse-tab" hidden>
       <div class="head"><div><h1>Browse</h1><p id="route"></p></div>
@@ -488,14 +489,22 @@ function render(next) { s = next; if (s.invite) deadline = Date.now() + s.invite
 
 /** The notification that is being answered, and what was typed so far. */
 let reply = { key: "", n: 0, text: "" }, went = 0;
+/** The phone whose notifications are shown, or all. */
+let onlyPhone = "";
 function drawNotes() {
-  const phones = s.others.filter((d) => d.state?.notes && !d.computer);
+  const phones = s.others.filter((d) => d.state?.notes && !d.computer || s.notes.some((n) => n.on === d.id));
+  if (phones.length < 2 || !phones.some((d) => d.id === onlyPhone)) onlyPhone = "";
+  const shown = s.notes.filter((n) => !onlyPhone || n.on === onlyPhone), one = phones.find((d) => d.id === onlyPhone);
+  const pick = (id, name) => { const b = el("button", { onclick: () => { onlyPhone = id; drawNotes(); [...all("#phones button")].find((x) => x.dataset.id === id)?.focus(); } }, el("span", { className: "one", textContent: name }), el("span", { className: "n", textContent: s.notes.filter((n) => !id || n.on === id).length }));
+    b.dataset.id = id; b.ariaPressed = String(onlyPhone === id); return b; };
+  $("#phones").hidden = phones.length < 2; $("#phones").replaceChildren(...(phones.length < 2 ? [] : [pick("", "All"), ...phones.map((d) => pick(d.id, d.name))]));
+  $("#whose").textContent = one ? `What is on “${one.name}” now` : `What is on your ${phones.length > 1 ? "phones" : "phone"} now`;
   $("#notesNav").hidden = !s.notes.length && !phones.length; if ($("#notesNav").hidden && tab === "notes") tab = "devices";
-  $("#noteCount").hidden = !s.notes.length; $("#noteCount").textContent = s.notes.length; $("#noneLeft").hidden = !s.notes.length;
+  $("#noteCount").hidden = !s.notes.length; $("#noteCount").textContent = s.notes.length; $("#noneLeft").hidden = !shown.length; $("#noneLeft").title = one ? `Only those of “${one.name}”, also on the phone` : phones.length > 1 ? "On all phones, too" : "Also on the phone";
   const off = $("#notesOff"); off.hidden = !s.notesBlocked;
   if (s.notesBlocked) off.replaceChildren(el("div", { className: "grow" }, text("They only appear here", "name"), text(`${s.windows ? "Windows" : s.linux ? "Your desktop" : "macOS"} does not let Titip show notifications`)), s.linux ? null : el("button", { textContent: "Open Settings", onclick: () => send("noteSettings") }));
   const old = $("#notes input"), at = old && document.activeElement === old ? [old.selectionStart, old.selectionEnd] : null;
-  $("#notes").replaceChildren(...s.notes.map((n) => {
+  $("#notes").replaceChildren(...shown.map((n) => {
     const answer = () => { if (reply.text.trim()) { send("note", { key: n.key, act: reply.n, text: reply.text }); reply = { key: "", n: 0, text: "" }; drawNotes(); } };
     const field = reply.key !== n.key ? null : el("form", { className: "reply", onsubmit: (e) => { e.preventDefault(); answer(); } },
       Object.assign(el("input", { type: "text", value: reply.text, placeholder: "Reply", oninput: (e) => reply.text = e.target.value, onkeydown: (e) => { if (e.key === "Escape") { reply.key = ""; drawNotes(); } } }), { ariaLabel: "Reply" }), el("button", { className: "main", textContent: "Send" }));
@@ -506,7 +515,7 @@ function drawNotes() {
       Object.assign(el("button", { className: "icon", title: "Dismiss, also on the phone", onclick: () => send("note", { key: n.key }) }, pic("x")), { ariaLabel: "Dismiss" }));
   }));
   if (at) { const f = $("#notes input"); f?.focus(); f?.setSelectionRange(...at); }
-  if (!s.notes.length) $("#notes").append(blank("bell", "No notifications", "New ones from your phone appear here, and as notifications of this computer."));
+  if (!shown.length) $("#notes").append(blank("bell", "No notifications", `New ones from ${one ? `“${one.name}”` : phones.length > 1 ? "your phones" : "your phone"} appear here, and as notifications of this computer.`));
 }
 
 /** Only how far the files are. This comes often, so nothing else is drawn again. */
@@ -568,7 +577,7 @@ function draw() {
   }
   step = "choose";
   if (s.go[0] !== went) {
-    went = s.go[0]; tab = "notes";
+    went = s.go[0]; tab = "notes"; onlyPhone = "";
     const n = s.notes.find((n) => n.key === s.go[1]);
     if (n) { reply = { key: n.key, n: n.actions.findIndex((a) => a.reply), text: "" }; setTimeout(() => $("#notes input")?.focus()); }
   }
@@ -942,7 +951,7 @@ $("#talkReset").onclick = () => { talk.began = talk.ended = null; drawTalk(); };
 for (const b of all("[data-step]")) b.onclick = () => { step = b.dataset.step; s.notice = ""; draw(); $(`#${step} :is(textarea,input)`)?.focus(); };
 $("#as").onchange = () => send("inviteAs", { guest: $("#as").value === "guest" });
 for (const b of all("[data-do]")) b.onclick = () => send(b.dataset.do);
-$("#noneLeft").onclick = () => send("clearNotes");
+$("#noneLeft").onclick = () => send("clearNotes", onlyPhone ? { on: onlyPhone } : {});
 $("#part").onchange = () => send("allow", { id: s.me.id, what: "clipboard", on: $("#part").checked });
 for (const c of all("[data-set]")) c.onchange = () => send(c.dataset.set, { on: c.checked });
 for (const x of all(".scroll")) x.onscroll = scrolled;

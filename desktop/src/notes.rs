@@ -5,6 +5,16 @@ use std::sync::Arc;
 /// How many the window lists.
 pub const MAX: usize = 50;
 
+/// Leaves that many of each phone, so that a busy one does not push out the others. The newest are first.
+pub fn limit<T>(all: &mut Vec<T>, phone: impl Fn(&T) -> &str) {
+    let mut counts = std::collections::HashMap::<String, usize>::new();
+    all.retain(|n| {
+        let c = counts.entry(phone(n).to_owned()).or_default();
+        *c += 1;
+        *c <= MAX
+    });
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Action {
     pub name: String,
@@ -108,6 +118,13 @@ mod tests {
         let n = Note { app: "é".repeat(100), text: "ü".repeat(9000), actions: vec![a(), a(), a(), a(), a()], ..Note::default() }.trimmed();
         assert_eq!((n.app.chars().count(), n.text.chars().count(), n.actions.len(), n.actions[0].name.len()), (61, 2001, 4, 63));
         assert_eq!(n.title, n.app);
+    }
+
+    #[test]
+    fn a_busy_phone_leaves_the_others_alone() {
+        let mut all: Vec<(&str, usize)> = (0..70).map(|i| ("busy", i)).chain([("quiet", 0)]).collect();
+        limit(&mut all, |n| n.0);
+        assert_eq!((all.len(), all[MAX - 1], all[MAX]), (MAX + 1, ("busy", MAX - 1), ("quiet", 0)));
     }
 
     #[test]

@@ -127,7 +127,8 @@ enum Do {
     KeySettings,
     /// The button `act` of a notification, perhaps with a text. Without one, it is dismissed.
     Note { key: String, act: Option<usize>, text: Option<String> },
-    ClearNotes,
+    /// Dismisses all, or those of one phone.
+    ClearNotes { on: Option<String> },
     NoteSettings,
     /// The user has had time to read the notice.
     Seen,
@@ -681,7 +682,7 @@ impl App {
             let name = self.others.iter().find(|d| d.id == from).map(|d| d.name.as_str()).unwrap_or("phone");
             notes::show(&from, name, &note, &self.tell);
             self.notes.insert(0, Shown { key, on: from, note, req: String::new(), how: String::new(), bad: false });
-            self.notes.truncate(notes::MAX);
+            notes::limit(&mut self.notes, |n| &n.on);
         }
     }
 
@@ -831,7 +832,7 @@ impl App {
                 if act.is_none() { notes::remove(&key) }
                 return self.on_did(key, act.map_or(Did::Dismiss, |n| Did::Act(n, text)), None);
             }
-            Do::ClearNotes => for key in self.notes.iter().map(|n| n.key.clone()).collect::<Vec<_>>() {
+            Do::ClearNotes { on } => for key in self.notes.iter().filter(|n| on.as_ref().is_none_or(|on| *on == n.on)).map(|n| n.key.clone()).collect::<Vec<_>>() {
                 notes::remove(&key);
                 self.on_did(key, Did::Dismiss, None);
             },

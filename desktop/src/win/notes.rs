@@ -63,7 +63,13 @@ fn work(jobs: mpsc::Receiver<Job>, tell: Tell) -> Result<()> {
     for job in jobs {
         let (key, below, note) = match job {
             Job::Remove(key) => { let _ = drop_(&key); continue }
-            Job::Check => { tell(String::new(), Did::Blocked(blocked())); continue }
+            Job::Check => {
+                let began = std::time::Instant::now();
+                let b = blocked();
+                if cfg!(debug_assertions) { eprintln!("asked Windows: blocked {b}, {:?} after {:?}", notifier().and_then(|n| n.Setting()), began.elapsed()) }
+                tell(String::new(), Did::Blocked(b));
+                continue
+            }
             Job::Show { key, below, note } => (key, below, note),
         };
         let shown = (|| {

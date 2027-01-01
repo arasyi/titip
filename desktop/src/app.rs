@@ -383,6 +383,13 @@ pub fn run() -> Result<()> {
         let began = Instant::now();
         match event {
             // macOS wants menus and the status item created once the loop is running.
+            // A call to the notifications of Windows that takes forever would also hold up the usual end of a program.
+            #[cfg(windows)]
+            TaoEvent::LoopDestroyed => {
+                if cfg!(debug_assertions) { eprintln!("quitting") }
+                app.tray = None; // otherwise its icon stays until the pointer touches it
+                crate::win::end();
+            }
             TaoEvent::NewEvents(StartCause::Init) => {
                 #[cfg(target_os = "macos")]
                 app_menu().unwrap_or_else(|e| eprintln!("no menu: {e}"));

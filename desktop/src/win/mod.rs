@@ -5,6 +5,14 @@ pub mod keys;
 pub mod notes;
 pub mod setup;
 
+/// Ends this program at once. Everything is saved when it changes, so nothing is lost.
+pub fn end() -> ! {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    // SAFETY: always allowed for the own process.
+    unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    std::process::exit(0)
+}
+
 /// Text for a Windows function.
 pub fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;

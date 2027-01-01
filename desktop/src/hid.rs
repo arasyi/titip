@@ -37,7 +37,7 @@ pub fn to_mac(hid: u16) -> Option<u16> {
     KEYS.iter().find(|k| k.0 == hid && k.1 != NONE).map(|k| k.1)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub fn from_windows(scan: u16) -> Option<u16> {
     KEYS.iter().find(|k| k.2 == scan).map(|k| k.0)
 }
@@ -50,6 +50,20 @@ pub fn to_windows(hid: u16) -> Option<u16> {
 #[cfg(any(target_os = "macos", windows, test))]
 pub fn all() -> impl Iterator<Item = u16> {
     KEYS.iter().map(|k| k.0)
+}
+
+/// Linux has the numbers of Windows for the keys of the first keyboards, and its own for the later ones.
+#[cfg(any(target_os = "linux", test))]
+pub fn from_linux(code: u32) -> Option<u16> {
+    from_windows(match code {
+        69 => 0xE045,
+        1..=88 => code as u16,
+        96 => 0xE01C, 97 => 0xE01D, 98 => 0xE035, 99 => 0xE037, 100 => 0xE038,
+        102 => 0xE047, 103 => 0xE048, 104 => 0xE049, 105 => 0xE04B, 106 => 0xE04D, 107 => 0xE04F, 108 => 0xE050, 109 => 0xE051, 110 => 0xE052, 111 => 0xE053,
+        119 => 0x45, 125 => 0xE05B, 126 => 0xE05C, 127 => 0xE05D,
+        183..=185 => code as u16 - 183 + 0x64,
+        _ => return None,
+    })
 }
 
 /// Command and control trade places between a Mac and another system, so that copying is the same movement of the hand.
@@ -71,6 +85,9 @@ mod tests {
             if let Some(m) = to_mac(h) { assert_eq!(from_mac(m), Some(h)) }
             assert_eq!(swapped(swapped(h)), h);
         }
+        let linux: std::collections::HashSet<_> = (0..300).filter_map(from_linux).collect();
+        assert!(all().all(|h| linux.contains(&h)));
+        assert_eq!((from_linux(46), from_linux(29), from_linux(119), from_linux(69)), (Some(0x06), Some(0xE0), Some(0x48), Some(0x53)));
         assert_eq!(all().filter(|h| to_mac(*h).is_none()).count(), 3);
         assert_eq!((from_mac(8), from_mac(NONE)), (Some(0x06), None)); // C
     }

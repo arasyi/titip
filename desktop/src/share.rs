@@ -1,7 +1,6 @@
 //! One mouse and keyboard for several computers. The pointer leaves this computer over an edge of its screen,
 //! and then everything goes to the computer on that side, until the pointer comes back over the same edge.
 //! PROTOCOL.md describes what goes over the network. `input` reads and moves the real mouse.
-#![cfg_attr(target_os = "linux", allow(dead_code))] // not there yet
 use crate::{
     config::{Config, Key32, random_hex},
     crypto::{kdf, open_bytes, pair_key, seal_bytes},
@@ -49,7 +48,7 @@ impl Edge {
     }
 
     /// How far a movement goes over this edge.
-    fn outward(self, x: f64, y: f64) -> f64 {
+    pub fn outward(self, x: f64, y: f64) -> f64 {
         match self { Edge::Left => -x, Edge::Right => x, Edge::Above => -y, Edge::Below => y }
     }
 }
@@ -63,7 +62,7 @@ impl Screen {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
 
-    fn nearest(&self, (x, y): (f64, f64)) -> (f64, f64) {
+    pub fn nearest(&self, (x, y): (f64, f64)) -> (f64, f64) {
         (x.clamp(self.x, self.x + self.w - 1.0), y.clamp(self.y, self.y + self.h - 1.0))
     }
 
@@ -198,6 +197,23 @@ mod pad {
     }
 
     pub fn ready() -> bool { test().is_some() || input::ready() }
+
+    /// Why this computer cannot share its mouse now.
+    pub fn blocked() -> Option<&'static str> {
+        if test().is_some() { return None }
+        #[cfg(target_os = "linux")]
+        return input::blocked();
+        #[cfg(not(target_os = "linux"))]
+        (!input::ready()).then_some("here")
+    }
+
+    /// Whether the user has to allow it first. Only Linux asks that late.
+    pub fn asking() -> bool {
+        #[cfg(target_os = "linux")]
+        return test().is_none() && input::asking();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
 
     pub fn screens() -> Vec<Screen> {
         static SEEN: Mutex<Option<(Instant, Vec<Screen>)>> = Mutex::new(None);
@@ -352,6 +368,18 @@ pub fn lands(from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
     stay(&pad::screens(), from, to)
 }
 
+/// The edges that lead to another computer now.
+#[cfg(target_os = "linux")]
+pub fn edges() -> Vec<Edge> {
+    engine(|e| e.others.iter().map(|o| o.edge).collect())
+}
+
+/// Whether another computer has the mouse.
+#[cfg(target_os = "linux")]
+pub fn is_away() -> bool {
+    engine(|e| e.active.is_some())
+}
+
 /// The system stopped telling what the user does, for example because the screen is locked.
 pub fn interrupted() {
     engine(|e| e.leave(None, true));
@@ -379,7 +407,7 @@ pub struct Share(u64);
 impl Share {
     pub fn new() -> Self { Share(COUNT.fetch_add(1, Ordering::Relaxed)) }
 
-    /// `tell` hears how it goes with each computer: on, away, refused, old, blocked, here or system.
+    /// `tell` hears how it goes with each computer: on, away, refused, old, blocked, here, asking, desktop or system.
     pub fn set(&self, cfg: &Config, near: &Near, (places, swap, speeds): &Places, tell: Tell) {
         let all: BTreeMap<_, _> = cfg.peers().filter_map(|d| Some((d.id.clone(), Wanted { edge: *places.get(&d.id)?, key: pair_key(&cfg.private, &d.public),
             room: cfg.room.clone(), me: cfg.device.clone(), near: near.clone(), swap: *swap,
@@ -425,7 +453,7 @@ fn keep(id: &str) {
             if !p.all.contains_key(id) { p.running.remove(id); return }
         }
         let Some(w) = wanted(id) else { continue };
-        let how = if OS == "linux" { "system" } else if !pad::ready() { "here" } else {
+        let how = if let Some(how) = pad::blocked() { how } else {
             match connect(&w, id) {
                 Ok(how) => how,
                 Err(e) => { if cfg!(debug_assertions) { eprintln!("mouse: {e:#}") } "away" }
@@ -463,7 +491,7 @@ fn connect(w: &Wanted, id: &str) -> Result<&'static str> {
         let Some(Msg::Hello { os, ready }) = back.read(&mut s)?.into_iter().next() else { bail!("no hello") };
         if !ready { return Ok(if os == "linux" { "system" } else { "blocked" }) }
         control(w, id, &os, s, out, back)?;
-        return Ok("away");
+        return Ok(pad::blocked().unwrap_or("away"));
     }
     Ok(how)
 }
@@ -512,7 +540,8 @@ fn control(w: &Wanted, id: &str, os: &str, mut s: TcpStream, mut out: Seal, mut 
         e.others.push(Other { id: id.into(), edge: w.edge, swap: swap(w), speed: w.speed, send });
     });
     pad::watch(true);
-    tell(id, "on");
+    let mut told = if pad::asking() { "asking" } else { "on" };
+    tell(id, told);
     let mut pinged = Instant::now() - PING_IDLE;
     let mut work = || -> Result<()> {
         loop {
@@ -526,6 +555,9 @@ fn control(w: &Wanted, id: &str, os: &str, mut s: TcpStream, mut out: Seal, mut 
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(_) => return Ok(()),
             }
+            if pad::blocked().is_some() { return Ok(()) }
+            let how = if pad::asking() { "asking" } else { "on" };
+            if how != told { tell(id, how); told = how }
             if reader.is_finished() { bail!("the other computer closed the connection") }
             match wanted(id) {
                 Some(n) if n.key == w.key && n.me == w.me => engine(|e| for o in e.others.iter_mut().filter(|o| o.id == id) { (o.edge, o.swap, o.speed) = (n.edge, swap(&n), n.speed) }),

@@ -138,10 +138,10 @@ Without it, macOS asks again after every update.
 The row above the keyboard has arrows and other keys. *Ctrl*, *Cmd*, *Option* and *Shift* apply to the next key or click, for example Ctrl and C; tap one twice to keep it on. Shortcuts go by the keys of an American keyboard. It needs *Touchpad and keyboard* in the settings of the phone on the Mac, which is separate because it allows everything that you can do there.
 On the local network it follows the finger closely. Through Cloudflare it lags behind a little.
 
-## Use one mouse and keyboard for a Mac and a Windows computer
+## Use one mouse and keyboard for several computers
 
 1. On the computer that is controlled, open the other one in Titip, and turn on *Mouse & Keyboard* under *What it may do on this computer*. On a Mac, also allow Titip under *Accessibility* when it asks.
-2. On the computer with the mouse, open *Mouse & Keyboard* in Titip, and click the place in the picture where the other computer stands. A Mac needs *Accessibility* for this, too.
+2. On the computer with the mouse, open *Mouse & Keyboard* in Titip, and click the place in the picture where the other computer stands. A Mac needs *Accessibility* for this, too. On Linux, the desktop asks with a window.
 
 Push the pointer against that edge of the screen to go over, and push it back to return. Ctrl, Alt and Esc together (⌃⌥⎋ on a Mac) always bring it back.
 
@@ -153,7 +153,9 @@ Both computers have to be on the same network, because the relay would be too sl
 Between a Mac and Windows, Command and Ctrl are swapped, so ⌘C copies on Windows and Ctrl+C on the Mac. The Windows key is then ⌃. This can be turned off on the same page.
 Titip watches the mouse only while the other computer is connected, and the keys only while the pointer is there.
 
-What does not work: programs on Windows that run as administrator, its sign-in screen, and Linux.
+What does not work: programs on Windows that run as administrator, and its sign-in screen.
+
+Linux can share its mouse and keyboard, but cannot be controlled by those of another computer yet. This needs GNOME or another desktop with the *InputCapture* portal. GNOME 50 cannot remember the answer, so it asks again after each start of Titip. Super, Shift and Esc together also bring the mouse back there.
 
 ## Find a phone
 

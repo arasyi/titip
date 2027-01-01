@@ -234,10 +234,10 @@ fn work(jobs: Receiver<Job>) {
     }
 }
 
-const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+pub(super) const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
+pub(super) const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const REMOTE: &str = "org.freedesktop.portal.RemoteDesktop";
-type Options<'a> = HashMap<&'a str, Var<'a>>;
+pub(super) type Options<'a> = HashMap<&'a str, Var<'a>>;
 
 struct Session { bus: Connection, path: OwnedObjectPath }
 
@@ -287,7 +287,7 @@ impl Session {
 }
 
 /// Asks the portal, and waits for its answer, which comes as a signal.
-fn ask(bus: &Connection, name: &str, call: impl FnOnce(&mut Options) -> anyhow::Result<OwnedObjectPath>) -> anyhow::Result<HashMap<String, OwnedValue>> {
+pub(super) fn ask(bus: &Connection, name: &str, call: impl FnOnce(&mut Options) -> anyhow::Result<OwnedObjectPath>) -> anyhow::Result<HashMap<String, OwnedValue>> {
     let token = format!("titip_{name}_{}", crate::config::random_hex::<4>());
     let me = bus.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
     let request = Proxy::new(bus, PORTAL_NAME, format!("{PORTAL_PATH}/request/{me}/{token}"), "org.freedesktop.portal.Request")?;

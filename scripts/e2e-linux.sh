@@ -13,7 +13,7 @@ if [[ ${2:-} != inside ]]; then
   for i in {1..90}; do curl -sf http://127.0.0.1:8796/health >/dev/null && break; sleep 1; done
   chmod o+x "$root" "$root/.." 2>/dev/null
   export XDG_RUNTIME_DIR=/run/user/1000 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_ID=c1 LIBGL_ALWAYS_SOFTWARE=1 LANG=C.UTF-8 NO_AT_BRIDGE=1 HOME=/home/u USER=u
-  cd /home/u && timeout 400 setpriv --reuid u --regid u --init-groups dbus-run-session bash "$root/scripts/e2e-linux.sh" "$out" inside; r=$?
+  cd /home/u && timeout 480 setpriv --reuid u --regid u --init-groups dbus-run-session bash "$root/scripts/e2e-linux.sh" "$out" inside; r=$?
   pkill -u u; kill $relay; exit $r
 fi
 
@@ -122,6 +122,43 @@ expect "text is typed" 5 'grep -q "text Hi \"\"...|ok" "$tmp/win.log"'; grep -q 
 A ask "$b" '{"what":"control","key":"pointer","acts":[["move",-3000,-3000],["move",640,400],["click","left",1],["scroll",0,-200]]}' 2>/dev/null
 expect "a click and scrolling" 5 'grep -q "button 1" "$tmp/win.log" && grep -q scroll "$tmp/win.log"'
 tail -40 "$tmp/win.log" | sed 's/^/      /'; cat "$out/app.log"
+
+# The mouse of this computer on another one, which writes down what it gets.
+cat >"$tmp/hand.py" <<'P'
+import sys, time
+from gi.repository import Gio, GLib
+b = Gio.bus_get_sync(Gio.BusType.SESSION); n = 'org.gnome.Mutter.RemoteDesktop'
+c = lambda path, i, m, a=None: b.call_sync(n, path, i, m, a, None, 0, 5000, None)
+s = c('/org/gnome/Mutter/RemoteDesktop', n, 'CreateSession').unpack()[0]; S = n + '.Session'; c(s, S, 'Start')
+for l in sys.stdin:
+    w, *a = l.split()
+    if w == 'move': c(s, S, 'NotifyPointerMotionRelative', GLib.Variant('(dd)', tuple(map(float, a))))
+    if w in ('down', 'up'): c(s, S, 'NotifyKeyboardKeycode', GLib.Variant('(ub)', (int(a[0]), w == 'down')))
+    if w == 'click':
+        for d in (True, False): c(s, S, 'NotifyPointerButton', GLib.Variant('(ib)', (int(a[0], 16), d)))
+    if w == 'wheel': c(s, S, 'NotifyPointerAxisDiscrete', GLib.Variant('(ui)', (0, int(a[0]))))
+    if w == 'scroll': c(s, S, 'NotifyPointerAxis', GLib.Variant('(ddu)', (0.0, float(a[0]), 0)))
+    time.sleep(.03)
+P
+mkfifo "$tmp/hand"; python3 "$tmp/hand.py" <"$tmp/hand" & exec 8>"$tmp/hand"; hand() { printf '%s\n' "$@" >&8; sleep .4; }
+at() { gnome_eval 'global.get_pointer().slice(0, 2).join(" ")' | grep -oE '[0-9]+ [0-9]+' | tail -1; }; gnome_eval() { gdbus call --session -d org.gnome.Shell -o /org/gnome/Shell -m org.gnome.Shell.Eval "$1" 2>&1; }
+there() { grep -qx -- "$1" "$tmp/keys"; }; : >"$tmp/keys"; A allow "$b" pointer on >/dev/null; B beside "$a" right
+printf quit >"$tmp/b/signal"; expect "it ends for the next part" 5 '! kill -0 $app 2>/dev/null'
+(export TITIP_HOME=$tmp/a TITIP_KEYS=$tmp/keys; exec "$bin" listen "$tmp/in") >/dev/null 2>"$tmp/a.log" & l=$!
+(export TITIP_HOME=$tmp/b TITIP_EVENTS=1; exec "$bin") 2>"$out/mouse.log" & app=$!; expect "the page says that the desktop asks" 30 'grep -q "mouse: asking" "$out/mouse.log"'
+sleep 3; leave; shot mouse-asks; cat "$out/mouse.log"
+type_ ${MOUSE_ALLOW:-ff0d}; sleep 1; shot mouse-allowed; expect "the mouse is connected" 10 'grep -q "mouse: on" "$out/mouse.log"'
+hand "move -4000 -4000" "move 600 400"; echo "      the pointer is at $(at)"; type_ ff1b; : >"$tmp/win.log"
+hand "move 660 0" "move 30 0"; sleep .5; there grabbed && no "a touch is enough" || ok "a touch of the edge is not enough"; hand "move -100 0"; echo "      then at $(at)"
+hand "move 300 0" "move 30 0" "move 30 0" "move 30 0"; expect "a push goes over" 5 'grep -q "^at 1 " "$tmp/keys"'
+hand "move 100 50" "click 110" "click 111" "down 30" "up 30" "down 29" "down 46" "up 46" "up 29" "wheel 1" "scroll 25"; sleep .5
+expect "the pointer moves there" 5 'grep -qE "^at (9|10|11)[0-9] " "$tmp/keys"'; there "button 0 true" && there "button 0 false" && there "button 1 true" && ok "clicks arrive" || no "clicks"
+there "key 4 true" && there "key 4 false" && there "key e0 true" && there "key 6 true" && ok "keys arrive" || no "keys"; grep -q "^scroll" "$tmp/keys" && ok "scrolling arrives" || no "scrolling"
+grep -q "key a" "$tmp/win.log" && no "keys stay here, too" || ok "and not here"
+hand "move -150 0" "move -30 0" "move -30 0"; sleep .5; p=$(at); echo "      back at $p"; hand "move -50 0"; (( ${p% *} > 1200 )) && [[ $(at) != "$p" ]] && ok "it comes back at the edge" || no "not back: $(at)"
+hand "move 300 0" "move 30 0" "move 30 0" "move 30 0"; sleep .5; : >"$tmp/keys"; hand "down 29" "down 56" "down 1" "up 1" "up 56" "up 29" "move -50 0"; p=$(at); (( ${p% *} > 1000 )) && [[ ! $(grep "^at" "$tmp/keys") ]] && ok "Ctrl, Alt and Esc bring it back" || no "the keys do nothing: $p"
+hand "move 300 0" "move 30 0" "move 30 0" "move 30 0"; sleep .5; kill $l; wait $l 2>/dev/null; sleep 5; hand "move -60 0"; p=$(at); hand "move -60 0"; [[ $(at) != "$p" ]] && ok "it comes back when the other computer is gone" || no "stuck"
+sed 's/^/      there: /' "$tmp/keys" | tail -60; sed 's/^/      mouse: /' "$out/mouse.log" | tail -80; exec 8>&-
 
 # The first key that a new session sends to a web page is lost, whichever program it is. A person has typed before.
 cat >"$tmp/bare.py" <<'P'

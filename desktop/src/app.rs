@@ -1155,7 +1155,10 @@ impl App {
     }
 
     fn share_mouse(&mut self, id: &str, on: bool) {
+        #[cfg(not(target_os = "linux"))]
         if on { keys::request() }
+        #[cfg(target_os = "linux")]
+        if on { crate::input::allow_again() }
         if cfg!(debug_assertions) { eprintln!("share the mouse: {on}") }
         self.mice.remove(id);
         let other = self.settings.share_mouse(id, on);
@@ -1625,7 +1628,6 @@ fn tray() -> Result<Tray> {
         &recent,
         &MenuItem::with_id("add", "Add Device…", true, None),
         &pause,
-        #[cfg(not(target_os = "linux"))]
         &mouse,
         &PredefinedMenuItem::separator(),
         &update,

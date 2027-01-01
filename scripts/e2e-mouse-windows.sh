@@ -75,7 +75,7 @@ echo "--- what the other computer got"; tail -12 "$tmp/keys"; kill $l $m; wait $
 (export TITIP_HOME TITIP_KEYS TITIP_MOUSE; TITIP_HOME=$(w "$tmp/a"); TITIP_KEYS=$(w "$tmp/keys-a"); TITIP_MOUSE=$(w "$tmp/mouse"); exec "$bin" listen "$(w "$tmp/in")") >/dev/null 2>"$tmp/a.log" & m=$!
 expect "connected the other way around" 30 'grep -q "mouse $b: on" "$tmp/a.log"'
 did() { printf '%s\n' "$@" >>"$tmp/mouse"; }
-hand "move -3000 -3000"; did '{"move":[600,0,false]}' '{"move":[50,0,false]}'; sleep 1; at=$(where); [[ $at == "1 "* ]] && ok "the pointer comes in on the left" || no "it is at $at"
+hand "move -3000 -3000"; where >/dev/null; did '{"move":[600,0,false]}' '{"move":[50,0,false]}'; sleep 1; at=$(where); [[ $at == "1 "* ]] && ok "the pointer comes in on the left" || no "it is at $at"
 did '{"move":[300,0,false]}'; sleep 1; at=$(where); [[ $at == "301 "* ]] && ok "and moves as far as the hand" || no "it is at $at"
 : >"$tmp/got"; did '{"button":[0,true]}' '{"button":[0,false]}' '{"button":[0,true]}' '{"button":[0,false]}'; expect "a double click" 5 'grep -q "mouse Left 2" "$tmp/got"'
 did '{"key":[225,true]}' '{"key":[11,true]}' '{"key":[11,false]}' '{"key":[225,false]}' '{"key":[12,true]}' '{"key":[12,false]}'; expect "text with a capital letter" 5 'tr -d "\r" <"$tmp/got" | grep -q "text .*Hi"'
@@ -83,8 +83,9 @@ did '{"key":[224,true]}' '{"key":[4,true]}' '{"key":[4,false]}' '{"key":[224,fal
 did '{"key":[80,true]}' '{"key":[80,false]}'; expect "an arrow key" 5 'grep -q "key Left" "$tmp/got"'
 did '{"scroll":[0,-100]}'; expect "the wheel" 5 'grep -q "wheel -120" "$tmp/got"'
 did '{"move":[-900,0,false]}'; sleep .5; did '{"move":[-50,0,false]}'; expect "it goes back over the left edge" 5 'grep -q "given back" "$tmp/keys-a"'
+hand "move -3000 200"; where >/dev/null; did '{"move":[900,0,false]}' '{"move":[50,0,false]}'; sleep .5; did '{"move":[-20,-3000,false]}'; sleep .5; did '{"move":[-50,0,false]}'; expect "also in the corner" 5 '[[ $(grep -c "given back" "$tmp/keys-a") == 2 ]]'
 cat "$tmp/got"; grep -i panick "$tmp/a.log" "$tmp/b.log" && no "errors in the logs"
-(( fail )) && tail -20 "$tmp/a.log" "$tmp/b.log"
+(( fail )) && { tail -n 20 "$tmp/a.log"; tail -n 20 "$tmp/b.log"; }
 hand end; kill $l $m 2>/dev/null; powershell -NoProfile -Command "Get-Process powershell | Where-Object MainWindowTitle -eq Keys | Stop-Process"
 taskkill //F //IM workerd.exe >/dev/null 2>&1; kill %1 2>/dev/null
 exit $fail

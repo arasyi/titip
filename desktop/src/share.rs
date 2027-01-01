@@ -79,14 +79,14 @@ impl Screen {
 }
 
 /// How far along `edge` the pointer is, from 0 to 1, if it touches that edge and no other screen is behind it.
-fn touches(screens: &[Screen], (x, y): (f64, f64), edge: Edge) -> Option<f64> {
+fn touches(screens: &[Screen], (x, y): (f64, f64), edge: Edge, corner: f64) -> Option<f64> {
     let s = screens.iter().find(|s| s.has((x, y))).or_else(|| screens.iter().find(|s| {
         let n = s.nearest((x, y));
         (n.0 - x).abs() <= 2.0 && (n.1 - y).abs() <= 2.0
     }))?;
     let (at, length, from) = s.side(edge);
     let (across, along) = if matches!(edge, Edge::Left | Edge::Right) { (x, y) } else { (y, x) };
-    if (across - at).abs() > 2.0 || along - from < CORNER || from + length - along < CORNER { return None }
+    if (across - at).abs() > 2.0 || along - from < corner || from + length - along < corner { return None }
     let behind = match edge { Edge::Left => (at - 4.0, y), Edge::Right => (at + 4.0, y), Edge::Above => (x, at - 4.0), Edge::Below => (x, at + 4.0) };
     if screens.iter().any(|s| s.has(behind)) { return None }
     Some((along - from) / length)
@@ -298,7 +298,7 @@ impl Engine {
             let over = self.others.iter().enumerate().find_map(|(i, o)| {
                 let by = o.edge.outward(x, y);
                 let along = o.edge.outward(y, x).abs(); // mostly along the edge is no push
-                (by > 0.0 && by >= along * 0.5).then(|| touches(&screens, at, o.edge)).flatten().map(|a| (i, by, a))
+                (by > 0.0 && by >= along * 0.5).then(|| touches(&screens, at, o.edge, CORNER)).flatten().map(|a| (i, by, a))
             });
             let Some((i, by, along)) = over else { self.pushed = (0.0, None); return false };
             // The way to the edge is no push.
@@ -337,6 +337,12 @@ fn engine<T>(f: impl FnOnce(&mut Engine) -> T) -> T {
 /// `input` tells what the user does, and where the pointer is. True means that it is not for this computer.
 pub fn did(d: Did, at: (f64, f64)) -> bool {
     engine(|e| e.did(d, at))
+}
+
+/// Where the pointer ends up. Windows says where it would be without the edges.
+#[cfg(windows)]
+pub fn lands(from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
+    stay(&pad::screens(), from, to)
 }
 
 /// The system stopped telling what the user does, for example because the screen is locked.
@@ -585,7 +591,7 @@ impl Guest {
                 let from = self.at.filter(|a| a.1.elapsed() < Duration::from_millis(100)).map_or_else(pad::position, |a| a.0);
                 let edge = self.edge?;
                 let by = edge.outward(x, y);
-                if self.buttons.is_empty() && by > 0.0 && let Some(along) = touches(&screens, from, edge) {
+                if self.buttons.is_empty() && by > 0.0 && let Some(along) = touches(&screens, from, edge, 0.0) {
                     self.pushed += by;
                     if self.pushed >= PUSH_BACK {
                         self.end();
@@ -662,17 +668,18 @@ mod tests {
 
     #[test]
     fn the_pointer_leaves_only_over_the_outer_edge() {
-        assert_eq!(touches(&[MAIN], (999.0, 400.0), Edge::Right), Some(0.5));
-        assert_eq!(touches(&[MAIN], (999.9, 200.0), Edge::Right), Some(0.25));
-        assert_eq!(touches(&[MAIN], (0.0, 400.0), Edge::Left), Some(0.5));
-        assert_eq!(touches(&[MAIN], (500.0, 0.0), Edge::Above), Some(0.5));
-        assert_eq!(touches(&[MAIN], (500.0, 799.0), Edge::Below), Some(0.5));
-        assert_eq!(touches(&[MAIN], (990.0, 400.0), Edge::Right), None);
-        assert_eq!(touches(&[MAIN], (999.0, 3.0), Edge::Right), None, "a corner");
+        assert_eq!(touches(&[MAIN], (999.0, 400.0), Edge::Right, CORNER), Some(0.5));
+        assert_eq!(touches(&[MAIN], (999.9, 200.0), Edge::Right, CORNER), Some(0.25));
+        assert_eq!(touches(&[MAIN], (0.0, 400.0), Edge::Left, CORNER), Some(0.5));
+        assert_eq!(touches(&[MAIN], (500.0, 0.0), Edge::Above, CORNER), Some(0.5));
+        assert_eq!(touches(&[MAIN], (500.0, 799.0), Edge::Below, CORNER), Some(0.5));
+        assert_eq!(touches(&[MAIN], (990.0, 400.0), Edge::Right, CORNER), None);
+        assert_eq!(touches(&[MAIN], (999.0, 3.0), Edge::Right, CORNER), None, "a corner");
+        assert!(touches(&[MAIN], (0.0, 0.0), Edge::Left, 0.0).is_some(), "but it can come back there");
         let two = [MAIN, SECOND];
-        assert_eq!(touches(&two, (999.0, 400.0), Edge::Right), None, "another screen is there");
-        assert_eq!(touches(&two, (999.0, 100.0), Edge::Right), Some(0.125), "nothing is next to this part");
-        assert_eq!(touches(&two, (1499.0, 400.0), Edge::Right), Some(0.5));
+        assert_eq!(touches(&two, (999.0, 400.0), Edge::Right, CORNER), None, "another screen is there");
+        assert_eq!(touches(&two, (999.0, 100.0), Edge::Right, CORNER), Some(0.125), "nothing is next to this part");
+        assert_eq!(touches(&two, (1499.0, 400.0), Edge::Right, CORNER), Some(0.5));
     }
 
     #[test]
@@ -681,7 +688,7 @@ mod tests {
             for edge in [Edge::Left, Edge::Right, Edge::Above, Edge::Below] {
                 let p = entry(screens, edge, 0.5);
                 assert!(screens.iter().any(|s| s.has(p)));
-                assert!(touches(screens, p, edge).is_some_and(|a| (a - 0.5).abs() < 0.01), "{edge:?} {p:?}");
+                assert!(touches(screens, p, edge, CORNER).is_some_and(|a| (a - 0.5).abs() < 0.01), "{edge:?} {p:?}");
             }
         }
         assert_eq!(entry(&[MAIN, SECOND], Edge::Right, 0.5), (1498.0, 400.0));

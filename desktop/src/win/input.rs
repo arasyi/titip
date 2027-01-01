@@ -71,7 +71,9 @@ unsafe extern "system" fn on_mouse(code: i32, what: WPARAM, l: LPARAM) -> LRESUL
             WM_MOUSEHWHEEL => Did::Scroll(-wheel, 0.0),
             _ => return next(),
         };
-        if share::did(did, (now.x.into(), now.y.into())) { 1 } else { next() }
+        let at = (now.x.into(), now.y.into());
+        let at = if matches!(did, Did::Move(..)) && PARKED.get().is_none() { share::lands(at, (e.pt.x.into(), e.pt.y.into())) } else { at };
+        if share::did(did, at) { 1 } else { next() }
     }
 }
 

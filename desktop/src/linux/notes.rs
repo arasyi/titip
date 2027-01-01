@@ -121,6 +121,9 @@ pub fn remove(key: &str) {
     if let Some(w) = WORKER.get() { let _ = w.lock().unwrap().send(Job::Remove(key.into())); }
 }
 
+/// The list in the window is enough: the desktop has forgotten them with the last run, and could show them as new.
+pub fn restore(_: &str, _: Vec<(String, String, Note)>, _: Vec<String>, _: &Tell) {}
+
 /// Only showing one tells.
 pub fn check(_: &Tell) {}
 

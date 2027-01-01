@@ -20,12 +20,13 @@ private const val MAX_TEXT = 1500
 private const val MAX_ACTIONS = 3
 /** How many notifications of other apps are remembered. */
 private const val MAX_SENT = 200
+private const val MAX_LISTED = 50
 
 /** Android starts this when the user has allowed it, and tells it about the notifications of all apps. */
 class NoteListener : NotificationListenerService() {
     private val notes get() = (application as TitipApp).notes
-    override fun onListenerConnected() { notes.listener = this }
-    override fun onListenerDisconnected() { if (notes.listener === this) notes.listener = null }
+    override fun onListenerConnected() { notes.listener = this; (application as TitipApp).noteAccessChanged() }
+    override fun onListenerDisconnected() { if (notes.listener === this) { notes.listener = null; (application as TitipApp).noteAccessChanged() } }
     override fun onNotificationPosted(n: StatusBarNotification, ranks: RankingMap) {
         val r = Ranking()
         if (!ranks.getRanking(n.key, r)) return
@@ -101,10 +102,9 @@ class Notes(
 
     fun posted(n: StatusBarNotification, importance: Int, allowedNow: Boolean) {
         val to = to()
-        if (to.isEmpty() || n.packageName == app.packageName) return
+        if (to.isEmpty() || !belongs(n, importance, allowedNow)) return
         val (id, x) = idOf(n.key) to n.notification
         val old = sent[id]
-        if (!isNews(x.flags, importance, allowedNow, x.category, x.visibility == Notification.VISIBILITY_SECRET)) return
         val name = nameOf(n)
         if (!isOn(n.packageName)) return
         val m = describe(name, x)
@@ -122,6 +122,26 @@ class Notes(
             if (sent.size > MAX_SENT) sent.remove(sent.keys.first())
         }
         send(to, id, m.put("kind", "note").put("id", id).put("ts", n.postTime))
+    }
+
+    private fun belongs(n: StatusBarNotification, importance: Int, allowedNow: Boolean) = n.packageName != app.packageName &&
+        n.notification.let { isNews(it.flags, importance, allowedNow, it.category, it.visibility == Notification.VISIBILITY_SECRET) }
+
+    /** All that this phone shows now, for a computer that was away or has just started. The newest first. */
+    fun list(device: String): JSONObject {
+        val l = listener ?: return JSONObject()
+        val (ranks, r) = l.currentRanking to NotificationListenerService.Ranking()
+        val all = JSONArray()
+        for (n in l.activeNotifications.orEmpty().sortedByDescending { it.postTime }) {
+            if (all.length() == MAX_LISTED) break
+            if (!ranks.getRanking(n.key, r) || !belongs(n, r.importance, r.matchesInterruptionFilter()) || !isOn(n.packageName)) continue
+            val (id, m) = idOf(n.key) to (describe(nameOf(n), n.notification) ?: continue)
+            val s = sent.getOrPut(id) { Sent(n, m.toString(), mutableSetOf()) }
+            s.n = n
+            s.to += device
+            all.put(m.put("id", id).put("ts", n.postTime))
+        }
+        return JSONObject().put("notes", all)
     }
 
     fun removed(key: String) { val id = idOf(key); sent[id]?.let { gone(id, it) } }

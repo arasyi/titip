@@ -239,7 +239,12 @@ What the user does with it is an `ask` as under "Browsing":
 - `{"what":"note","id":...,"do":"dismiss"}`
 - `{"what":"note","id":...,"do":"act","n":<number of the button>,"name":<its name>,"text":<the answer, for a button with `reply`>}`
 
-The answer is `{}` or `{"error":<text>}`. The phone does this once for each `req`, and not at all if the button has another name by now, if `ts` is more than two minutes away from its own time, or if the app wants the phone to be unlocked first.
+- `{"what":"note","id":"","do":"list"}`, answered with `{"notes":[<as above, without "kind">]}`: what the phone shows now, at most 50, the newest first.
+
+A phone that shows its notifications on a computer says `"notes":true,"since":<number>` in its `route` messages to it.
+The number changes when the phone was away. The computer asks for the list when it changes, and after it was away itself. Nothing pops up for what is in the list.
+
+The answer to the first two is `{}` or `{"error":<text>}`. The phone does this once for each `req`, and not at all if the button has another name by now, if `ts` is more than two minutes away from its own time, or if the app wants the phone to be unlocked first.
 
 ## Pairing
 

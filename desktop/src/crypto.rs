@@ -33,7 +33,12 @@ pub struct State {
     /// A phone: it shows its notifications on the device that asks. A computer: it can show them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notes: bool,
+    /// Changes whenever a phone was away, so that its notifications are asked for again.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub since: u64,
 }
+
+fn is_zero(n: &u64) -> bool { *n == 0 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]

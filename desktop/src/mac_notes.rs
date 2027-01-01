@@ -114,6 +114,19 @@ pub fn remove(key: &str) {
     });
 }
 
+/// macOS keeps them while Titip is not running, so only those that are gone from the phone have to go.
+pub fn restore(device: &str, _: Vec<(String, String, Note)>, keys: Vec<String>, tell: &Tell) {
+    with(Some(tell), |c| {
+        let (center, device) = (c.center.clone(), device.to_owned());
+        c.center.getDeliveredNotificationsWithCompletionHandler(&RcBlock::new(move |all: std::ptr::NonNull<NSArray<UNNotification>>| {
+            // SAFETY: macOS passes a valid list.
+            let gone: Vec<_> = unsafe { all.as_ref() }.iter().map(|n| n.request().identifier())
+                .filter(|k| { let k = k.to_string(); k.starts_with(&device) && !keys.contains(&k) }).collect();
+            center.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(&gone));
+        }));
+    });
+}
+
 pub fn check(tell: &Tell) {
     with(Some(tell), |c| {
         let tell = tell.clone();

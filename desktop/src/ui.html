@@ -234,7 +234,7 @@ section, .page { flex:1; min-height:0; display:flex; flex-direction:column; }
       <div class="scroll"><div class="card" id="clips"></div></div>
     </section>
     <section id="notes-tab" hidden>
-      <div class="head"><div><h1>Notifications</h1><p><span id="whose">What is on your phone now</span>. Nothing is stored on this computer.</p></div><span class="tools"><button id="noneLeft" title="Also on the phone">Dismiss All</button></span></div>
+      <div class="head"><div><h1>Notifications</h1><p id="whose"></p></div><span class="tools"><button id="noneLeft" title="Also on the phone">Dismiss All</button></span></div>
       <div class="scroll"><div class="notice" id="notesOff" hidden></div><div class="phones" id="phones" role="group" aria-label="Phone" hidden></div><div class="card" id="notes"></div></div>
     </section>
     <section id="browse-tab" hidden>
@@ -498,7 +498,7 @@ function drawNotes() {
   const pick = (id, name) => { const b = el("button", { onclick: () => { onlyPhone = id; drawNotes(); [...all("#phones button")].find((x) => x.dataset.id === id)?.focus(); } }, el("span", { className: "one", textContent: name }), el("span", { className: "n", textContent: s.notes.filter((n) => !id || n.on === id).length }));
     b.dataset.id = id; b.ariaPressed = String(onlyPhone === id); return b; };
   $("#phones").hidden = phones.length < 2; $("#phones").replaceChildren(...(phones.length < 2 ? [] : [pick("", "All"), ...phones.map((d) => pick(d.id, d.name))]));
-  $("#whose").textContent = one ? `What is on “${one.name}” now` : `What is on your ${phones.length > 1 ? "phones" : "phone"} now`;
+  $("#whose").textContent = one ? `What is on “${one.name}” now.` : `What is on your ${phones.length > 1 ? "phones" : "phone"} now.`;
   $("#notesNav").hidden = !s.notes.length && !phones.length; if ($("#notesNav").hidden && tab === "notes") tab = "devices";
   $("#noteCount").hidden = !s.notes.length; $("#noteCount").textContent = s.notes.length; $("#noneLeft").hidden = !shown.length; $("#noneLeft").title = one ? `Only those of “${one.name}”, also on the phone` : phones.length > 1 ? "On all phones, too" : "Also on the phone";
   const off = $("#notesOff"); off.hidden = !s.notesBlocked;

@@ -49,6 +49,14 @@ expect "and it is gone here, too" 10 'grep -q "^remove .*$id" $TITIP_NOTES'; kil
 watch 'if(n&&n.title==="Plain"&&n.text==="bye"){done=1;document.querySelector("#notes button.icon").click()}'
 sleep 4; chat plain bye; expect "dismissed here means dismissed on the phone" 15 '[[ -s $TITIP_NOTES ]] && ! $adb shell dumpsys notification --noredact | grep -A30 "pkg=$C" | grep -q "(bye)"'; kill $app; wait $app 2>/dev/null
 
+# What came while the computer was off is in the list, and what has gone meanwhile is not. Nothing pops up for it.
+chat clear; chat plain "Still here"; chat say "While off"; chat silent quiet2; sleep 2; : >$TITIP_HOME/app.log
+watch 'if(s.notes.length===2){done=1;ipc.postMessage("list "+s.notes.map(n=>n.text+"/"+n.app).sort().join())}'
+expect "after a start it asks the phone what it shows" 15 'grep -q "list Still here/Test Chat,While off/Test Chat" $TITIP_HOME/app.log'
+grep -q "^restore.* 2 of 2" $TITIP_NOTES && ! grep -q "^show" $TITIP_NOTES && echo "ok    without showing it as new" || { echo "FAIL  $(cat $TITIP_NOTES)"; fail=1; }; kill $app; wait $app 2>/dev/null
+chat clear; chat plain "Only this"; sleep 2; watch 'if(s.notes.length){done=1;ipc.postMessage("list "+s.notes.map(n=>n.text).join());send("note",{key:s.notes[0].key})}'
+expect "and not what has gone meanwhile" 15 'grep -q "list Only this:*$" $TITIP_HOME/app.log'
+expect "one from the list can be dismissed, too" 10 '! $adb shell dumpsys notification --noredact | grep -A30 "pkg=$C" | grep -q "(Only this)"'; kill $app; wait $app 2>/dev/null
 $bin listen $TITIP_HOME/in >>$TITIP_HOME/out 2>/dev/null & l=$!; sleep 4; chat clear; sleep 1; : >$TITIP_HOME/out
 chat say "Fifth"; expect "one more" 10 'note Fifth'; chat clear; expect "dismissed on the phone means gone here" 10 'note "\"gone\":true"'
 tap "Choose apps" || { device_settings; tap "Choose apps"; }; sleep 1; has "Test Chat" && echo "ok    the app can be left out" || { echo "FAIL  no list of apps"; fail=1; }; shot 33-apps; tap "Test Chat"; sleep 1

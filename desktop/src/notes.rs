@@ -97,8 +97,18 @@ use crate::win::notes as system;
 pub fn show(device: &str, from: &str, n: &Note, tell: &Tell) {
     let key = key(device, &n.id);
     if instead(&format!("show {key} {}", serde_json::to_string(n).unwrap_or_default())) { return }
-    let below = if n.app.is_empty() || n.app == n.title { from.to_owned() } else { format!("{}, {from}", n.app) };
-    system::show(&key, &below, n, tell);
+    system::show(&key, &below(n, from), n, tell);
+}
+
+/// After a restart or a break: `new` were not known here, and `keys` are all that the phone still shows.
+pub fn restore(device: &str, from: &str, new: &[Note], keys: Vec<String>, tell: &Tell) {
+    if instead(&format!("restore {device} {} of {}", new.len(), keys.len())) { return }
+    let new = new.iter().map(|n| (key(device, &n.id), below(n, from), Note { quiet: true, ..n.clone() })).collect();
+    system::restore(&format!("{device}."), new, keys, tell);
+}
+
+fn below(n: &Note, from: &str) -> String {
+    if n.app.is_empty() || n.app == n.title { from.to_owned() } else { format!("{}, {from}", n.app) }
 }
 
 pub fn remove(key: &str) {

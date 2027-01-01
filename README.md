@@ -132,7 +132,8 @@ Dismissing one removes it in both places. With several phones, the page in Titip
 
 *Choose apps* lists every app on the phone, so you can leave some out before they have shown anything. The switch at the top decides about all others.
 Silent and ongoing notifications stay on the phone, and so does everything while *Do Not Disturb* is on. Computers of somebody else get none.
-The text is encrypted on the way like everything else, and the computer does not store it.
+The text is encrypted on the way like everything else.
+After a restart, the computer asks the phone what it still shows.
 Both apps also show how full the batteries of your other devices are.
 
 ## Updates and releases

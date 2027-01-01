@@ -90,11 +90,21 @@ class TitipApp : Application() {
     fun allowSource(source: String, on: Boolean) { notes.allow(source, on); changed() }
     fun allowOtherSources(on: Boolean) { notes.allowOthers(on); changed() }
 
+    /** A computer asks for the notifications again when this has changed, because it can have missed some. */
+    private var notesSince = System.currentTimeMillis()
+
+    fun noteAccessChanged() {
+        notesSince = System.currentTimeMillis()
+        if (reachesOthers) noteTargets.forEach(::sayHow)
+        changed()
+    }
+
     /** A computer pressed a button of a notification, answered or dismissed it. */
     private fun note(from: String, m: JSONObject) {
         val late = kotlin.math.abs(System.currentTimeMillis() - m.getLong("ts")) > 120_000
         val answer = when {
             from !in noteTargets -> JSONObject().put("error", "This phone does not show its notifications there.")
+            m.getJSONObject("ask").optString("do") == "list" -> notes.list(from)
             late -> JSONObject().put("error", "Nothing was done, because the clocks of the two devices differ.").put("now", System.currentTimeMillis())
             else -> notes.act(m.getString("req"), m.getJSONObject("ask"))
         }
@@ -139,7 +149,7 @@ class TitipApp : Application() {
                 val b = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                 val (level, of) = (b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1) to (b?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100)
                 if (level >= 0 && of > 0) m.put("battery", level * 100 / of).put("plugged", (b?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0)
-                if (to in noteTargets && notes.isAllowed) m.put("notes", true)
+                if (to in noteTargets && notes.listener != null) m.put("notes", true).put("since", notesSince)
                 m.put("ring", true).put("ringing", ringer.by != null)
             }
             relay?.tell(to, m)
@@ -275,7 +285,10 @@ class TitipApp : Application() {
 
     private fun reachChanged() {
         val reaches = reachesOthers
-        if (reaches && !wasConnected) checkWays()
+        if (reaches && !wasConnected) {
+            checkWays()
+            if (notes.listener != null) noteAccessChanged()
+        }
         wasConnected = reaches
         changed()
     }

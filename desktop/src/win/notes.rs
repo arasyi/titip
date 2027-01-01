@@ -56,6 +56,8 @@ fn work(jobs: mpsc::Receiver<Job>, tell: Tell) -> Result<()> {
         known.lock().unwrap().remove(key);
         ToastNotificationManager::History().and_then(|h| h.RemoveGroupedTagWithId(&HSTRING::from(key), &HSTRING::from(GROUP), &HSTRING::from(ID)))
     };
+    // Their buttons belong to the last run, and do nothing any more. `restore` brings back what is still on the phone.
+    let _ = ToastNotificationManager::History().and_then(|h| h.ClearWithId(&HSTRING::from(ID)));
     let blocked = || notifier.Setting().is_ok_and(|s| s != NotificationSetting::Enabled);
     for job in jobs {
         let (key, below, note) = match job {
@@ -109,6 +111,12 @@ fn send(job: Job, tell: &Tell) {
 
 pub fn show(key: &str, below: &str, n: &Note, tell: &Tell) {
     send(Job::Show { key: key.into(), below: below.into(), note: n.clone() }, tell);
+}
+
+/// Puts them into the list again, without a pop-up.
+pub fn restore(_: &str, new: Vec<(String, String, Note)>, _: Vec<String>, tell: &Tell) {
+    check(tell); // starts the thread, which clears the list
+    for (key, below, note) in new.into_iter().rev() { send(Job::Show { key, below, note }, tell) }
 }
 
 pub fn check(tell: &Tell) { send(Job::Check, tell) }

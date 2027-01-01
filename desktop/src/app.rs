@@ -200,6 +200,8 @@ struct App {
     /// The system shows no notifications of Titip.
     notes_blocked: bool,
     next_notes_check: Instant,
+    /// The phones that were asked what they show, and their `since`.
+    notes_from: HashMap<String, u64>,
     /// Where the page should go next: a number that changes each time, and the notification to answer there.
     go: (u32, String),
     proxy: EventLoopProxy<Ui>,
@@ -323,7 +325,7 @@ pub fn run() -> Result<()> {
     let proxy = Mutex::new(events.create_proxy());
     let tell: notes::Tell = Arc::new(move |key, did| drop(proxy.lock().unwrap().send_event(Ui::Note(key, did))));
     let mut app = App {
-        notes: vec![], note_reqs: RefCell::default(), tell, notes_blocked: false, next_notes_check: Instant::now(), go: (0, String::new()),
+        notes: vec![], note_reqs: RefCell::default(), tell, notes_blocked: false, next_notes_check: Instant::now(), notes_from: HashMap::new(), go: (0, String::new()),
         proxy: events.create_proxy(),
         history: History::load(settings.history),
         settings,
@@ -566,13 +568,17 @@ impl App {
 
     fn on_net(&mut self, e: Event) {
         match e {
-            Event::Local(on) => self.local = on,
+            Event::Local(on) => {
+                self.local = on;
+                if on { self.find_notes() }
+            }
             Event::Connecting => self.status = (Status::Wait, "Connecting…".into()),
             Event::Connected => {
                 // A new group exists once its creator has connected. Joining takes one more step.
                 self.ready |= self.others.is_empty();
                 let text = if self.ready { "Connected" } else { "Waiting for the other device…" };
                 self.status = (Status::On, text.into());
+                self.find_notes();
             }
             Event::Offline(why) => {
                 eprintln!("offline: {why}");
@@ -615,6 +621,11 @@ impl App {
                 self.routes.insert(device, route);
             }
             Event::Phone { device, phone, computer, state } => {
+                if !state.notes || computer {
+                    self.notes_from.remove(&device);
+                } else if self.notes_from.insert(device.clone(), state.since) != Some(state.since) {
+                    self.ask_note(&device, "", json!({ "do": "list" }), format!("list {device}"));
+                }
                 let new = (phone, computer, state);
                 if self.phones.get(&device) == Some(&new) {
                     return;
@@ -676,6 +687,35 @@ impl App {
             }
             Event::Idle => return,
         }
+        self.show_status();
+    }
+
+    /// This computer may have missed some. The phones answer how they are, and are then asked.
+    fn find_notes(&mut self) {
+        self.notes_from.clear();
+        if self.ready { self.command(Cmd::Check) }
+    }
+
+    /// All that a phone shows now. Nothing pops up for these.
+    fn on_notes(&mut self, from: &str, all: Vec<Note>) {
+        if !self.perms.get(from).is_some_and(|p| p.notes && !p.guest) { return }
+        let (mut old, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.notes).into_iter().partition(|n| n.on == from);
+        self.notes = rest;
+        let (mut keys, mut new) = (vec![], vec![]);
+        for note in all.into_iter().take(notes::MAX).map(Note::trimmed) {
+            let key = notes::key(from, &note.id);
+            keys.push(key.clone());
+            let mut x = Shown { key, on: from.into(), note, req: String::new(), how: String::new(), bad: false };
+            match old.iter().position(|o| o.key == x.key) {
+                Some(i) => { let o = old.remove(i); (x.req, x.how, x.bad) = (o.req, o.how, o.bad) }
+                None => new.push(x.note.clone()),
+            }
+            self.notes.push(x);
+        }
+        self.notes.sort_by_key(|n| std::cmp::Reverse(n.note.ts));
+        old.iter().for_each(|n| notes::remove(&n.key));
+        let name = self.others.iter().find(|d| d.id == from).map(|d| d.name.as_str()).unwrap_or("phone");
+        notes::restore(from, name, &new, keys, &self.tell);
         self.show_status();
     }
 
@@ -752,6 +792,13 @@ impl App {
     }
 
     fn note_answered(&mut self, mark: &str, answer: &Value) {
+        if let Some(from) = mark.strip_prefix("list ") {
+            match serde_json::from_value(answer["notes"].clone()) {
+                Ok(all) => self.on_notes(from, all),
+                Err(_) => drop(self.notes_from.remove(from)), // not reached, so it is asked when it is there again
+            }
+            return;
+        }
         let error = answer["error"].as_str().map(str::to_owned);
         if let Some(x) = self.notes.iter_mut().find(|n| n.req == mark) {
             x.req.clear();

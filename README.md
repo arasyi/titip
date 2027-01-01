@@ -155,7 +155,7 @@ Titip watches the mouse only while the other computer is connected, and the keys
 
 What does not work: programs on Windows that run as administrator, and its sign-in screen.
 
-Linux can share its mouse and keyboard, but cannot be controlled by those of another computer yet. This needs GNOME or another desktop with the *InputCapture* portal. GNOME 50 cannot remember the answer, so it asks again after each start of Titip. Super, Shift and Esc together also bring the mouse back there.
+On Linux, this needs GNOME or another desktop with the portals *InputCapture* and *RemoteDesktop*. GNOME 50 cannot remember that Titip may share its mouse, so it asks again after each start of Titip. It does remember that another computer may control it. While that one does, do not move the mouse of the Linux computer itself: the pointer would then come back at the wrong place. Super, Shift and Esc together also bring the mouse back there.
 
 ## Find a phone
 

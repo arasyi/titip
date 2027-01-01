@@ -66,6 +66,11 @@ pub fn from_linux(code: u32) -> Option<u16> {
     })
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub fn to_linux(hid: u16) -> Option<u32> {
+    (1..200).find(|c| from_linux(*c) == Some(hid))
+}
+
 /// Command and control trade places between a Mac and another system, so that copying is the same movement of the hand.
 pub fn swapped(hid: u16) -> u16 {
     match hid { 0xE0 => 0xE3, 0xE3 => 0xE0, 0xE4 => 0xE7, 0xE7 => 0xE4, h => h }
@@ -86,7 +91,7 @@ mod tests {
             assert_eq!(swapped(swapped(h)), h);
         }
         let linux: std::collections::HashSet<_> = (0..300).filter_map(from_linux).collect();
-        assert!(all().all(|h| linux.contains(&h)));
+        assert!(all().all(|h| linux.contains(&h) && to_linux(h).is_some()));
         assert_eq!((from_linux(46), from_linux(29), from_linux(119), from_linux(69)), (Some(0x06), Some(0xE0), Some(0x48), Some(0x53)));
         assert_eq!(all().filter(|h| to_mac(*h).is_none()).count(), 3);
         assert_eq!((from_mac(8), from_mac(NONE)), (Some(0x06), None)); // C

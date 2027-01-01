@@ -102,7 +102,7 @@ fn entry(screens: &[Screen], edge: Edge, along: f64) -> (f64, f64) {
 }
 
 /// Keeps the pointer on the screens.
-fn stay(screens: &[Screen], from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
+pub fn stay(screens: &[Screen], from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
     if screens.iter().any(|s| s.has(to)) { return to }
     screens.iter().find(|s| s.has(from)).or(screens.first()).map_or(from, |s| s.nearest(to))
 }
@@ -371,7 +371,14 @@ pub fn lands(from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
 /// The edges that lead to another computer now.
 #[cfg(target_os = "linux")]
 pub fn edges() -> Vec<Edge> {
+    if is_used() { return vec![] }
     engine(|e| e.others.iter().map(|o| o.edge).collect())
+}
+
+/// Whether another computer uses this one.
+#[cfg(target_os = "linux")]
+pub fn is_used() -> bool {
+    lock(&GUEST).as_ref().is_some_and(|g| g.edge.is_some())
 }
 
 /// Whether another computer has the mouse.
@@ -407,7 +414,7 @@ pub struct Share(u64);
 impl Share {
     pub fn new() -> Self { Share(COUNT.fetch_add(1, Ordering::Relaxed)) }
 
-    /// `tell` hears how it goes with each computer: on, away, refused, old, blocked, here, asking, desktop or system.
+    /// `tell` hears how it goes with each computer: on, away, refused, old, blocked, here, asking, desktop or system (Linux has to allow it there).
     pub fn set(&self, cfg: &Config, near: &Near, (places, swap, speeds): &Places, tell: Tell) {
         let all: BTreeMap<_, _> = cfg.peers().filter_map(|d| Some((d.id.clone(), Wanted { edge: *places.get(&d.id)?, key: pair_key(&cfg.private, &d.public),
             room: cfg.room.clone(), me: cfg.device.clone(), near: near.clone(), swap: *swap,
@@ -623,6 +630,8 @@ impl Guest {
         if let Msg::Enter { edge, at } = m {
             self.end();
             (self.by, self.edge) = (by, Some(edge));
+            #[cfg(target_os = "linux")]
+            crate::input::forget();
             self.go(entry(&pad::screens(), edge, at));
             return None;
         }

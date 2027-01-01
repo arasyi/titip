@@ -17,8 +17,10 @@ const RETURN: i32 = 0xff0d;
 
 /// Something that happens. Keys have the numbers of X11, buttons those of the kernel.
 #[derive(Clone, Debug, PartialEq)]
-enum Do {
+pub(super) enum Do {
     Key(i32, bool),
+    /// A key by its place, with the number of the kernel.
+    Code(i32, bool),
     Button(i32, bool),
     Move(f64, f64),
     Scroll(f64, f64),
@@ -173,6 +175,20 @@ pub fn point(acts: &[Value]) -> Result<String, String> {
 
 struct Job { what: Vec<Do>, at: Instant, done: Sender<Result<(), String>> }
 
+/// Does this soon, and does not wait for it.
+pub(super) fn soon(what: Vec<Do>) { let _ = PORTAL.send(Job { what, at: Instant::now(), done: channel().0 }); }
+
+/// Movements that wait are made in one go, because each one takes a moment.
+fn join(mut job: Job, jobs: &Receiver<Job>, later: &mut Option<Job>) -> Job {
+    while let [Do::Move(x, y)] = &mut job.what[..] {
+        let Ok(next) = jobs.try_recv() else { break };
+        let [Do::Move(a, b)] = next.what[..] else { *later = Some(next); break };
+        (*x, *y, job.at) = (*x + a, *y + b, next.at);
+        let _ = next.done.send(Ok(()));
+    }
+    job
+}
+
 /// The portal needs its own thread, because the user can take long to answer.
 static PORTAL: LazyLock<Sender<Job>> = LazyLock::new(|| {
     let (send, jobs) = channel();
@@ -194,10 +210,10 @@ const IDLE: Duration = Duration::from_secs(300);
 const LOST: Duration = Duration::from_secs(12);
 
 fn work(jobs: Receiver<Job>) {
-    let (mut session, mut held): (Option<Session>, bool) = (None, false);
+    let (mut session, mut held, mut later): (Option<Session>, bool, Option<Job>) = (None, false, None);
     loop {
-        let job = match jobs.recv_timeout(if held { LOST } else { IDLE }) {
-            Ok(j) => j,
+        let job = match later.take().map_or_else(|| jobs.recv_timeout(if held { LOST } else { IDLE }), Ok) {
+            Ok(j) => join(j, &jobs, &mut later),
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
                 if std::mem::take(&mut held) { if let Some(s) = &session { let _ = s.perform(&Do::Button(LEFT, false)); } }
@@ -277,6 +293,7 @@ impl Session {
         let (s, o) = (&self.path, Options::new());
         match *d {
             Do::Key(k, down) => portal.call("NotifyKeyboardKeysym", &(s, o, k, down as u32)),
+            Do::Code(k, down) => portal.call("NotifyKeyboardKeycode", &(s, o, k, down as u32)),
             Do::Button(b, down) => portal.call("NotifyPointerButton", &(s, o, b, down as u32)),
             Do::Move(x, y) => portal.call("NotifyPointerMotion", &(s, o, x, y)),
             Do::Scroll(x, y) => portal.call("NotifyPointerAxis", &(s, o, x, y)),

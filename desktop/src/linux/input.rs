@@ -1,7 +1,7 @@
 //! The real mouse and keyboard of this computer, for `share`. On Wayland only the desktop sees them. It hands them over
 //! when the pointer hits a barrier at the edge of a screen, after it has asked the user.
-//! Moving the pointer for another computer is not there yet.
-use super::keys::{Options, PORTAL_NAME, PORTAL_PATH, ask};
+//! The pointer is moved with the portal that `keys` uses, which does not tell where it is.
+use super::keys::{self, Do, Options, PORTAL_NAME, PORTAL_PATH, ask};
 use crate::{hid, share::{self, Did, Edge, Screen}};
 use anyhow::{Context, Result, anyhow};
 use reis::{ei, event::{DeviceCapability, EiEvent}};
@@ -47,14 +47,67 @@ enum Heard {
     Closed,
 }
 
-/// Another computer cannot move the pointer here yet.
-pub fn ready() -> bool { false }
-pub fn go(_: (f64, f64), _: Option<u8>) {}
-pub fn button(_: u8, _: bool) {}
-pub fn scroll(_: f64, _: f64) {}
-pub fn key(_: u16, _: bool) -> bool { false }
+// ---- For another computer that uses this one ----
+
+/// Where the pointer is. Nobody tells, so this counts from where it was put.
+static AT: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+const FAR: f64 = 30_000.0;
+
+pub fn ready() -> bool { keys::allowed() }
+
+/// Somebody may have moved the pointer since.
+pub fn forget() { *AT.lock().unwrap_or_else(|e| e.into_inner()) = None }
+pub fn position() -> (f64, f64) { AT.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or_default() }
+
+pub fn go(to: (f64, f64), _: Option<u8>) {
+    let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
+    let from = at.unwrap_or_else(|| {
+        let (way, end) = find(&screens());
+        // Two each, so that they are not joined.
+        for (x, y) in way { keys::soon(vec![Do::Move(x, y), Do::Move(0.0, 0.0)]) }
+        end
+    });
+    *at = Some(to);
+    keys::soon(vec![Do::Move(to.0 - from.0, to.1 - from.1)]);
+}
+
+/// Movements after which the pointer is at a known place, wherever it was. It stops at the edges of the screens.
+fn find(screens: &[Screen]) -> (Vec<(f64, f64)>, (f64, f64)) {
+    // The last corner, because the first one opens something in GNOME.
+    let first = (FAR, FAR);
+    let corners: Vec<_> = screens.iter().map(|s| s.nearest(first)).collect();
+    let Some(&end) = corners.first() else { return (vec![first], (0.0, 0.0)) };
+    let mut steps = vec![(FAR, 0.0), (0.0, FAR), (-FAR, 0.0), (0.0, -FAR)];
+    for s in screens { steps.extend([(s.w / 2.0, 0.0), (-s.w / 2.0, 0.0), (0.0, s.h / 2.0), (0.0, -s.h / 2.0)]) }
+    let mut seen = vec![corners.clone()];
+    let mut all = std::collections::VecDeque::from([(vec![first], corners)]);
+    while let Some((way, places)) = all.pop_front() {
+        if places.iter().all(|p| *p == places[0]) { return (way, places[0]) }
+        if seen.len() > 3000 { break }
+        for s in &steps {
+            let next: Vec<_> = places.iter().map(|p| share::stay(screens, *p, (p.0 + s.0, p.1 + s.1))).collect();
+            if seen.contains(&next) { continue }
+            seen.push(next.clone());
+            all.push_back((way.iter().copied().chain([*s]).collect(), next));
+        }
+    }
+    (vec![first], end)
+}
+
+pub fn button(n: u8, down: bool) { keys::soon(vec![Do::Button(0x110 + i32::from(n), down)]) }
+pub fn scroll(x: f64, y: f64) { keys::soon(vec![Do::Scroll(-x, -y)]) }
+
+pub fn key(hid: u16, down: bool) -> bool {
+    let Some(k) = hid::to_linux(hid) else { return false };
+    keys::soon(vec![Do::Code(k as i32, down)]);
+    true
+}
+
+/// The desktop already counts in points.
 pub fn scale(_: (f64, f64)) -> f64 { 1.0 }
-pub fn position() -> (f64, f64) { (0.0, 0.0) }
+
+// ---- The mouse of this computer ----
+
 /// Wayland does not tell.
 pub fn held() -> Vec<u16> { vec![] }
 
@@ -72,7 +125,23 @@ pub fn allow_again() {
     if s.state == State::Refused { s.state = State::New }
 }
 
-pub fn screens() -> Vec<Screen> { shared().screens.clone() }
+/// From the desktop if the mouse is shared, otherwise from the thread with the window.
+pub fn screens() -> Vec<Screen> {
+    {
+        let s = shared();
+        if s.state == State::Allowed && !s.screens.is_empty() { return s.screens.clone() }
+    }
+    use gtk::gdk::prelude::*;
+    let (tell, all) = channel();
+    gtk::glib::MainContext::default().invoke(move || {
+        let Some(d) = gtk::gdk::Display::default() else { return };
+        let _ = tell.send((0..d.n_monitors()).filter_map(|n| d.monitor(n)).map(|m| {
+            let g = m.geometry();
+            Screen { x: g.x().into(), y: g.y().into(), w: g.width().into(), h: g.height().into() }
+        }).collect());
+    });
+    all.recv_timeout(Duration::from_secs(1)).unwrap_or_default()
+}
 
 /// The session stays when nobody needs the mouse, because the desktop would ask for a new one.
 pub fn stop() { shared().on = false }
@@ -219,10 +288,14 @@ impl Session {
     /// What the user does comes over a connection of its own.
     fn follow(&self, tell: &Sender<Heard>) -> Result<()> {
         let fd: BusFd = self.portal()?.call("ConnectToEIS", &(&self.path, Options::new()))?;
-        let context = ei::Context::new(UnixStream::from(OwnedFd::from(fd)))?;
-        let (connection, events) = context.handshake_blocking("Titip", ei::handshake::ContextType::Receiver).map_err(|e| anyhow!("{e}"))?;
-        let t = tell.clone();
-        std::thread::spawn(move || {
+        let socket = UnixStream::from(OwnedFd::from(fd));
+        let (t, (done, made)) = (tell.clone(), channel());
+        std::thread::spawn(move || { // the events cannot change their thread
+            let open = || -> Result<_> { ei::Context::new(socket)?.handshake_blocking("Titip", ei::handshake::ContextType::Receiver).map_err(|e| anyhow!("{e}")) };
+            let (connection, events) = match open() {
+                Ok(c) => { let _ = done.send(Ok(())); c }
+                Err(e) => { let _ = done.send(Err(e)); return }
+            };
             let mut n = 0;
             for e in events {
                 let did = match e {
@@ -252,7 +325,7 @@ impl Session {
             }
             let _ = t.send(Heard::Closed);
         });
-        Ok(())
+        made.recv_timeout(Duration::from_secs(10)).context("no events")?
     }
 }
 
@@ -295,7 +368,8 @@ fn work(s: &Session, heard: &Receiver<Heard>) {
             Ok(Heard::Did(n, d)) => vec![(n, d)],
             Ok(Heard::Hit(n, barrier, at)) => {
                 last = n;
-                let Some(b) = lines.get((barrier as usize).wrapping_sub(1)) else { s.release(n, at); continue };
+                // Another computer moved the pointer there.
+                let Some(b) = lines.get((barrier as usize).wrapping_sub(1)).filter(|_| !share::is_used()) else { s.release(n, at); continue };
                 let at = b.screen.nearest(at);
                 hold = Some(Hold { n, edge: b.edge, screen: b.screen, at, since: Instant::now() });
                 share::did(push(b.edge), at); // the movement that came here
@@ -343,5 +417,18 @@ mod tests {
         assert_eq!(lines(&[a], Edge::Below), [(12, 800, 987, 800)]);
         assert_eq!(lines(&[a, b], Edge::Right), [(1000, 12, 1000, 199), (1000, 600, 1000, 787), (1500, 212, 1500, 587)]);
         assert_eq!(lines(&[a, b], Edge::Left), [(0, 12, 0, 787)]);
+    }
+
+    #[test]
+    fn the_pointer_is_found_on_any_screen() {
+        let s = |x, y, w, h| Screen { x, y, w, h };
+        let (a, b, c) = (s(0.0, 0.0, 1000.0, 800.0), s(1000.0, 200.0, 500.0, 400.0), s(-600.0, -100.0, 600.0, 1000.0));
+        assert_eq!(find(&[a]), (vec![(FAR, FAR)], (999.0, 799.0)));
+        for screens in [&[a, b][..], &[b, a], &[a, b, c], &[a, s(0.0, 800.0, 1000.0, 800.0)], &[a, s(0.0, -1440.0, 2560.0, 1440.0)]] {
+            let (way, end) = find(screens);
+            for from in screens.iter().flat_map(|s| [(s.x, s.y), (s.x + s.w / 2.0, s.y + s.h / 3.0), (s.x + s.w - 1.0, s.y + 5.0)]) {
+                assert_eq!(way.iter().fold(from, |p, m| share::stay(screens, p, (p.0 + m.0, p.1 + m.1))), end, "{screens:?} {from:?} {way:?}");
+            }
+        }
     }
 }

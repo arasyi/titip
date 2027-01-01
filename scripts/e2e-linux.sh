@@ -158,6 +158,16 @@ grep -q "key a" "$tmp/win.log" && no "keys stay here, too" || ok "and not here"
 hand "move -150 0" "move -30 0" "move -30 0"; sleep .5; p=$(at); echo "      back at $p"; hand "move -50 0"; (( ${p% *} > 1200 )) && [[ $(at) != "$p" ]] && ok "it comes back at the edge" || no "not back: $(at)"
 hand "move 300 0" "move 30 0" "move 30 0" "move 30 0"; sleep .5; : >"$tmp/keys"; hand "down 29" "down 56" "down 1" "up 1" "up 56" "up 29" "move -50 0"; p=$(at); (( ${p% *} > 1000 )) && [[ ! $(grep "^at" "$tmp/keys") ]] && ok "Ctrl, Alt and Esc bring it back" || no "the keys do nothing: $p"
 hand "move 300 0" "move 30 0" "move 30 0" "move 30 0"; sleep .5; kill $l; wait $l 2>/dev/null; sleep 5; hand "move -60 0"; p=$(at); hand "move -60 0"; [[ $(at) != "$p" ]] && ok "it comes back when the other computer is gone" || no "stuck"
+# And the other way around: the other computer, which stands on the right, uses the mouse of this one.
+: >"$tmp/keys"; : >"$tmp/mouse"; A beside "$b" left; (export TITIP_HOME=$tmp/a TITIP_KEYS=$tmp/keys TITIP_MOUSE=$tmp/mouse; exec "$bin" listen "$tmp/in") >/dev/null 2>"$tmp/a.log" & l=$!
+expect "the other one is connected" 20 'grep -q "mouse $b: on" "$tmp/a.log"'; cat "$tmp/a.log"; expect "and this one, too" 10 '[[ $(grep "mouse: \(on\|away\|asking\)" "$out/mouse.log" | tail -1) == *on ]]'
+user() { printf '%s\n' "$@" >>"$tmp/mouse"; sleep .5; }; over='{"move":[-30,0,false]}'; : >"$tmp/win.log"
+hand "move -3000 -3000" "move 200 100"; user '{"move":[-500,0,false]}' "$over" "$over" "$over"; sleep 1; p=$(at); echo "      comes in at $p"; x=${p% *} y=${p#* }; (( x >= 1270 && y > 380 && y < 420 )) && ok "the pointer comes in over the edge" || no "came in at $p"
+user '{"move":[-638,0,false]}' '{"move":[0,30,false]}'; p=$(at); echo "      goes to $p"; (( ${p% *} > 620 && ${p% *} < 660 )) && ok "and moves" || no "moved to $p"
+user '{"button":[0,true]}' '{"button":[0,false]}' '{"key":[4,true]}' '{"key":[4,false]}' '{"key":[224,true]}' '{"key":[5,true]}' '{"key":[5,false]}' '{"key":[224,false]}' '{"scroll":[0,-50]}'; sleep .5; cat "$tmp/win.log" | sed 's/^/      here: /'
+grep -q "button 1" "$tmp/win.log" && ok "it clicks here" || no "no click"; grep -q "key a" "$tmp/win.log" && grep -q "key b  control" "$tmp/win.log" && ok "it types here" || no "no keys"; grep -q scroll "$tmp/win.log" && ok "it scrolls here" || no "no scrolling"
+user '{"move":[700,0,false]}' '{"move":[30,0,false]}' '{"move":[30,0,false]}'; sleep .5; grep -q "given back" "$tmp/keys" && ok "and goes back over the edge" || no "it does not go back"; sleep 1
+n=$(grep -c . "$tmp/keys"); hand "move -50 0"; p=$(at); hand "move -50 0"; [[ $(at) != "$p" ]] && ok "the mouse of this computer works again" || no "stuck after that"; kill $l; wait $l 2>/dev/null; A beside "$b" off
 sed 's/^/      there: /' "$tmp/keys" | tail -60; sed 's/^/      mouse: /' "$out/mouse.log" | tail -80; exec 8>&-
 
 # The first key that a new session sends to a web page is lost, whichever program it is. A person has typed before.

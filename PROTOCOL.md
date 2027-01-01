@@ -221,6 +221,26 @@ While the button is held it asks at least every 5 seconds. The computer lets go 
 The answer is `{"ringing":<bool>}` or `{"error":<text>}`. It rings for a minute at most, and only for devices of the same person.
 When it starts or stops, the phone also sends a `route` message to the devices that asked.
 
+## Notifications of a phone
+
+A computer that shows them says `"notes":true` in its `route` messages, and only then does the phone offer to turn them on.
+The phone decides which computers get them and from which apps. They only go to devices of the same person.
+
+`{"kind":"note","id":<16 hex>,"ts":<unix ms>,"app":<name>,"title":...,"text":...,"quiet":<bool>,"actions":[{"name":...,"reply":<bool>}]}`
+
+- It goes through the relay without a slot, so a computer that is off does not get it later. The phone repeats it after a lost connection, for ten minutes at most.
+- The same `id` replaces the notification that was there. With `quiet`, without a sound.
+- `{"kind":"note","id":...,"ts":...,"gone":true}` takes it away, because it was dismissed or answered on the phone.
+- Silent and ongoing ones stay on the phone, as do secret ones, those marked as local, and all that Do Not Disturb holds back.
+- In a conversation, the text is what others have written since the user's last message.
+
+What the user does with it is an `ask` as under "Browsing":
+
+- `{"what":"note","id":...,"do":"dismiss"}`
+- `{"what":"note","id":...,"do":"act","n":<number of the button>,"name":<its name>,"text":<the answer, for a button with `reply`>}`
+
+The answer is `{}` or `{"error":<text>}`. The phone does this once for each `req`, and not at all if the button has another name by now, if `ts` is more than two minutes away from its own time, or if the app wants the phone to be unlocked first.
+
 ## Pairing
 
 1. A member makes an invite and registers `hex(KDF(invite, "titip/v2/invite-token"))` with the relay.

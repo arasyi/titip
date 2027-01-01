@@ -49,7 +49,6 @@ fn work(jobs: mpsc::Receiver<Job>, tell: Tell) -> Result<()> {
     // SAFETY: once, on this thread.
     unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
     register();
-    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID))?;
     // Windows only answers as long as they are kept.
     let known: Arc<Mutex<HashMap<String, ToastNotification>>> = Arc::default();
     let drop_ = |key: &str| {
@@ -58,7 +57,9 @@ fn work(jobs: mpsc::Receiver<Job>, tell: Tell) -> Result<()> {
     };
     // Their buttons belong to the last run, and do nothing any more. `restore` brings back what is still on the phone.
     let _ = ToastNotificationManager::History().and_then(|h| h.ClearWithId(&HSTRING::from(ID)));
-    let blocked = || notifier.Setting().is_ok_and(|s| s != NotificationSetting::Enabled);
+    // Each time anew, so that it is not what was true at the start.
+    let notifier = || ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(ID));
+    let blocked = || notifier().and_then(|n| n.Setting()).is_ok_and(|s| s != NotificationSetting::Enabled);
     for job in jobs {
         let (key, below, note) = match job {
             Job::Remove(key) => { let _ = drop_(&key); continue }
@@ -90,7 +91,7 @@ fn work(jobs: mpsc::Receiver<Job>, tell: Tell) -> Result<()> {
                 Ok(())
             }))?;
             known.lock().unwrap().insert(key.clone(), t.clone());
-            notifier.Show(&t)
+            notifier()?.Show(&t)
         })();
         if let Err(e) = &shown { eprintln!("no notification: {e}") }
         tell(String::new(), Did::Blocked(shown.is_err() || blocked()));

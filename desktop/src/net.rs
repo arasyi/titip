@@ -120,6 +120,8 @@ pub enum Cmd {
     /// Let the devices that may browse this computer see a folder, or not any more.
     Share(PathBuf),
     Unshare(PathBuf),
+    /// Which shared folders a device may see, or all.
+    ShowOnly { id: String, folders: Option<Vec<PathBuf>> },
     /// Send a file to one device, or to all others. A device that can be browsed saves it in `dir`.
     SendFile { path: PathBuf, to: Option<String>, dir: Option<String> },
     /// Ask a device about its files. Answered with `Event::Answer`.
@@ -225,7 +227,7 @@ pub enum Event {
     /// Another device joined through this one, or this device was accepted by the group.
     Joined(String),
     /// All members, after any change.
-    Devices { me: Device, others: Vec<(Device, Perm)>, shares: Vec<PathBuf> },
+    Devices { me: Device, others: Vec<(Device, Perm)>, shares: Vec<PathBuf>, only: BTreeMap<String, Vec<PathBuf>> },
     /// How files reach a device now. Only sent when it changes.
     Route { device: String, route: Route },
     /// A device can be browsed, or not.
@@ -405,6 +407,8 @@ pub struct Client {
     near_answer: bool,
     offers: Arc<Semaphore>, // the phone takes two files at a time
     shares: Arc<Shares>,
+    /// For the devices that may see only some of them.
+    limited: BTreeMap<String, Arc<Shares>>,
     working: HashMap<String, Working>,
     /// Changes that must not be made twice, with their answers.
     changed: VecDeque<(String, Option<Value>)>,
@@ -432,8 +436,9 @@ impl Client {
         -> (Self, UnboundedSender<Cmd>) {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (tx, rx) = unbounded_channel();
-        let client = Client {
+        let mut client = Client {
             shares: Arc::new(Shares::new(&cfg.shares)),
+            limited: BTreeMap::new(), // filled below, before anybody can ask
             working: HashMap::new(),
             changed: VecDeque::new(),
             pressed: VecDeque::new(),
@@ -476,6 +481,7 @@ impl Client {
             own: tx.downgrade(),
             emit,
         };
+        client.limit();
         (client, tx)
     }
 
@@ -735,7 +741,7 @@ impl Client {
         let Some(me) = self.cfg.devices.iter().find(|d| d.id == self.cfg.device) else { return };
         (self.emit)(Event::Devices { me: me.clone(),
             others: self.cfg.peers().map(|d| (d.clone(), self.cfg.perm(&d.id))).collect(),
-            shares: self.cfg.shares.clone() });
+            shares: self.cfg.shares.clone(), only: self.cfg.only.clone() });
     }
 
     /// Connects the mouse to the computers that have a place, if they are nearby.
@@ -994,7 +1000,13 @@ impl Client {
     /// Where a device may save a file that is meant for a folder of this computer.
     fn folder_for(&self, from: &str, dir: Option<&str>) -> Option<PathBuf> {
         let p = self.cfg.perm(from);
-        dir.filter(|_| p.browse && !p.readonly).and_then(|d| self.shares.folder(d))
+        dir.filter(|_| p.browse && !p.readonly).and_then(|d| self.shares_for(from).folder(d))
+    }
+
+    /// What a device can see here, if it may see anything.
+    fn shares_for(&self, id: &str) -> Arc<Shares> {
+        if !self.cfg.only.contains_key(id) { return self.shares.clone() }
+        self.limited.get(id).cloned().unwrap_or_else(|| Arc::new(self.shares.only(&[])))
     }
 
     /// Why a device cannot see the files here, if so.
@@ -1005,6 +1017,8 @@ impl Client {
                 “Browse files” in the settings of this device."))
         } else if self.shares.is_empty() {
             Some(format!("“{me}” shares no folders yet. Open Titip there, and add one under Shared folders."))
+        } else if self.shares_for(from).is_empty() {
+            Some(format!("“{me}” shares no folder with this device. Open Titip there, and choose some in the settings of this device."))
         } else {
             None
         }
@@ -1058,7 +1072,7 @@ impl Client {
         }
         let Some(own) = self.own.upgrade() else { return };
         self.working.insert(req.clone(), Working { by: from.into(), reply });
-        let (shares, readonly) = (self.shares.clone(), self.cfg.perm(from).readonly);
+        let (shares, readonly) = (self.shares_for(from), self.cfg.perm(from).readonly);
         let turn = (ask["what"] == "pictures").then(|| self.pictures.clone());
         tokio::spawn(async move {
             let _turn = match turn { Some(t) => t.acquire_owned().await.ok(), None => None };
@@ -1118,7 +1132,7 @@ impl Client {
         }
         let Some(own) = self.own.upgrade() else { return };
         self.serving.lock().unwrap().insert(file.clone(), Serving { by: from.into(), done: 0, direct: None });
-        let (shares, to) = (self.shares.clone(), from.to_owned());
+        let (shares, to) = (self.shares_for(from), from.to_owned());
         tokio::task::spawn_blocking(move || {
             let got = match items {
                 Some(items) => shares.bundle(&path, &items, &file),
@@ -1302,8 +1316,13 @@ impl Client {
         self.queue_message(format!("roster-{}", self.cfg.device), ROSTER_TTL_S, &p, None);
     }
 
+    fn limit(&mut self) {
+        self.limited = self.cfg.only.iter().map(|(id, f)| (id.clone(), Arc::new(self.shares.only(f)))).collect();
+    }
+
     fn shares_changed(&mut self) {
         self.shares = Arc::new(Shares::new(&self.cfg.shares));
+        self.limit();
         self.save();
         self.emit_devices();
     }
@@ -1394,8 +1413,12 @@ impl Client {
                 }
                 self.shares_changed();
             }
+            Cmd::ShowOnly { id, folders } => {
+                self.cfg.show_only(&id, folders);
+                self.shares_changed();
+            }
             Cmd::Unshare(f) => {
-                self.cfg.shares.retain(|x| *x != f);
+                self.cfg.unshare(|x| *x == f);
                 self.shares_changed();
             }
             Cmd::Lan(on) => {

@@ -8,7 +8,7 @@ use std::{
     fs::{self, File, Metadata},
     io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
-    sync::{Mutex, atomic::{AtomicU64, Ordering}},
+    sync::{Mutex, atomic::{AtomicU64, Ordering}, Arc},
     time::UNIX_EPOCH,
 };
 
@@ -150,7 +150,7 @@ pub struct Shares {
     newest: AtomicU64,
     /// The folder that is being listed for a download, page by page.
     tree: Mutex<(String, Vec<Value>)>,
-    changing: Mutex<()>,
+    changing: Arc<Mutex<()>>,
 }
 
 /// A place in a shared folder.
@@ -175,7 +175,14 @@ impl Shares {
                 .find(|n| !all.iter().any(|(m, _)| m.eq_ignore_ascii_case(n))).unwrap();
             all.push((unique, f.clone()));
         }
-        Shares { folders: all, newest: AtomicU64::new(0), tree: Mutex::default(), changing: Mutex::new(()) }
+        Shares { folders: all, newest: AtomicU64::new(0), tree: Mutex::default(), changing: Arc::default() }
+    }
+
+    /// For a device that may see only some of the folders. They keep their names, and it has nothing in common with
+    /// the others but the turn for changes, so it cannot get what was listed for them.
+    pub fn only(&self, folders: &[PathBuf]) -> Self {
+        Shares { folders: self.folders.iter().filter(|(_, f)| folders.contains(f)).cloned().collect(),
+            newest: AtomicU64::new(0), tree: Mutex::default(), changing: self.changing.clone() }
     }
 
     pub fn is_empty(&self) -> bool {

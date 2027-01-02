@@ -11,3 +11,4 @@ local.properties
 .DS_Store
 worker-configuration.d.ts
 .relay-key
+.kotlin/

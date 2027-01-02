@@ -177,7 +177,7 @@ fun ControlScreen(x: Control, name: String, way: TitipApp.Way?, close: () -> Uni
                     }
                 }
                 when (x.part) { Control.Part.SLIDES -> Slides(x); Control.Part.MEDIA -> Media(x); Control.Part.TOUCHPAD -> Touchpad(x) }
-                if (!WindowInsets.isImeVisible) Text(if (x.part == Control.Part.MEDIA) "The volume buttons of this phone change the volume of the computer."
+                if (x.part != Control.Part.TOUCHPAD) Text(if (x.part == Control.Part.MEDIA) "The volume buttons of this phone change the volume of the computer."
                     else "The volume buttons of this phone change slides too: down for next, up for back.",
                     Modifier.padding(bottom = 8.dp), MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)

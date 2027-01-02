@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -117,6 +117,7 @@ enum Do {
     Allow { id: String, what: String, on: bool },
     Share,
     Unshare { path: PathBuf },
+    Folders { id: String, folders: Option<Vec<PathBuf>> },
     CancelInvite,
     CopyCode,
     Remove { id: String },
@@ -246,6 +247,8 @@ struct App {
     /// The system lets Titip press keys.
     can_press: bool,
     shares: Vec<PathBuf>,
+    /// What the devices may see of them, if not everything.
+    only: BTreeMap<String, Vec<PathBuf>>,
     transfers: Vec<Transfer>,
     target: Option<String>,
     drop_into: Option<(String, String)>,
@@ -366,6 +369,7 @@ pub fn run() -> Result<()> {
         invite_guest: false,
         perms: HashMap::new(), can_press: keys::allowed(),
         shares: vec![],
+        only: BTreeMap::new(),
         transfers: vec![],
         target: None,
         drop_into: None,
@@ -646,7 +650,8 @@ impl App {
                 self.status = (Status::On, "Connected".into());
                 self.notice = format!("Paired with {name}");
             }
-            Event::Devices { me, others, shares } => {
+            Event::Devices { me, others, shares, only } => {
+                self.only = only;
                 self.shares = shares;
                 if self.target.as_ref().is_some_and(|t| !others.iter().any(|(d, p)| d.id == *t && p.files)) {
                     self.target = None;
@@ -979,6 +984,7 @@ impl App {
                 self.save_settings();
             }
             Do::Share => self.pick(Pick::Share(None)),
+            Do::Folders { id, folders } => self.command(Cmd::ShowOnly { id, folders }),
             Do::Unshare { path } => self.command(Cmd::Unshare(path)),
             Do::CancelInvite => self.cancel_invite(),
             Do::Remove { id } => self.command(Cmd::Remove(id)),
@@ -1544,7 +1550,7 @@ impl App {
                     "guest": d.guest,
                     // Among my own devices, this is about the other one alone.
                     "clipboard": if self.me.as_ref().is_some_and(|m| m.guest) { self.perms[&d.id].clipboard } else { d.clip() }, "files": self.perms[&d.id].files,
-                    "browse": self.perms[&d.id].browse, "readonly": self.perms[&d.id].readonly,
+                    "browse": self.perms[&d.id].browse, "folders": self.only.get(&d.id), "readonly": self.perms[&d.id].readonly,
                     "state": self.phones.get(&d.id).map(|p| &p.2),
                     "place": self.settings.places.get(&d.id), "mouse": self.mice.get(&d.id), "sharing": !self.settings.mouse_off.contains(&d.id), "speed": self.settings.speeds.get(&d.id).unwrap_or(&1.0),
                     "notes": self.perms[&d.id].notes, "control": self.perms[&d.id].control, "pointer": self.perms[&d.id].pointer})

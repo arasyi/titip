@@ -126,7 +126,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(Modifier.nestedScroll(scroll.nestedScrollConnection), topBar = {
         TopAppBar({ Text("Titip", fontWeight = FontWeight.SemiBold) }, scrollBehavior = scroll,
-            actions = { IconButton({ settings = true }) { Symbol(R.drawable.ic_tune, "Settings") } })
+            actions = { IconButton({ settings = true }) { Symbol(R.drawable.ic_gear, "Settings") } })
     }) { inner ->
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(inner).padding(horizontal = 16.dp, vertical = 8.dp)) {
             StatusCard(status, state, actions)
@@ -186,7 +186,7 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
     }
     showing?.let { d ->
         Confirm("Show notifications on “${d.name}”?", "New notifications of this phone also appear there, with their text and buttons, and can be answered from there. " +
-            "So anyone who uses that computer can do that. You can leave out single apps, also before you turn this on." +
+            "So anyone who uses that computer can do that. You can leave out single apps in the settings of this phone." +
             if (state.notesAllowed) "" else "\n\nAndroid asks next whether Titip may read notifications.", "Show", { showing = null }) { actions.showNotes(d, true) }
     }
     if (unpairing) Confirm("Leave this group?", "It stops syncing until you pair it again.",
@@ -250,6 +250,11 @@ private fun SettingsSheet(state: UiState, status: Status, actions: Actions, unpa
                 state.clip, "This phone's clipboard") { actions.joinClipboard(it) }
             Choice(R.drawable.ic_clock, "Keep a history", if (state.history) "The last 20 texts and pictures, only on this phone"
                 else "Off: nothing is kept", state.history, "Clipboard history") { actions.keepHistory(it) }
+        }
+        // For all computers, so it is not among the settings of one.
+        if (!status.failed && !state.isGuest && (state.noteTargets.isNotEmpty() || state.abouts.values.any { it.notes })) Section("Notifications") {
+            Line(Modifier.clickable(onClick = actions::showSources), { Symbol(R.drawable.ic_bell, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                "Choose apps", { Text("Which apps may appear on your computers") }) { Symbol(R.drawable.ic_right, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         Section("Appearance") {
             Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainer)) {
@@ -316,8 +321,6 @@ private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -
                 state.notesAllowed -> "New ones appear there, and can be answered"
                 else -> "Needs access to notifications. Tap to allow it."
             }, shows && state.notesAllowed, "Notifications for ${d.name}") { if (it) show() else actions.showNotes(d, false) }
-            Line(Modifier.clickable(onClick = actions::showSources), { Symbol(R.drawable.ic_tune, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                "Choose apps", { Text("Which apps may appear on your computers") }) { Symbol(R.drawable.ic_right, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         val chosen = d.id in state.browsers
         val open = chosen && state.filesAllowed

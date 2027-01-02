@@ -6,9 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -16,7 +14,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -168,35 +169,43 @@ fun ColumnScope.Touchpad(x: Control) {
     fun Key(modifier: Modifier, text: String, label: String, vararg act: Any) = Pressed(modifier, text, label, c.secondaryContainer, c.onSecondaryContainer, true) {
         tick(); typing.press(act)
     }
+    // The keys and the field are only there while somebody types, so that the fingers have more room otherwise.
+    var open by rememberSaveable { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    val shown = WindowInsets.isImeVisible
+    var was by remember { mutableStateOf(false) }
+    LaunchedEffect(open) { if (open) focus.requestFocus() }
+    LaunchedEffect(shown) { if (was && !shown) open = false; was = shown }
     Row(Modifier.fillMaxWidth().height(52.dp), Arrangement.spacedBy(8.dp)) {
         Key(Modifier.weight(1f), "Left", "Left click", "click", "left", 1)
+        FilledTonalIconButton({ tick(); typing.clear(); open = !open }, Modifier.fillMaxHeight().width(64.dp), shape = RoundedCornerShape(16.dp),
+            colors = if (open) IconButtonDefaults.filledTonalIconButtonColors(c.primary, c.onPrimary) else IconButtonDefaults.filledTonalIconButtonColors()) {
+            Symbol(R.drawable.ic_keyboard, if (open) "Close the keyboard" else "Open the keyboard")
+        }
         Key(Modifier.weight(1f), "Right", "Right click", "click", "right", 1)
     }
-    Row(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(16.dp)).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
-        val small = Modifier.widthIn(min = 48.dp)
-        @Composable
-        fun Hold(m: Modifiers) {
-            val on = typing.held[m]
-            val text = if (x.windows) m.windows else m.text
-            Pressed(small.semantics { stateDescription = when (on) { null -> "Off"; false -> "For the next key"; true -> "On" } }, text, "$text key",
-                when (on) { null -> c.surfaceContainerHighest; false -> c.primaryContainer; true -> c.primary },
-                when (on) { null -> c.onSurface; false -> c.onPrimaryContainer; true -> c.onPrimary }, false) { tick(); typing.hold(m) }
+    if (!open) return
+    val keys = Modifier.fillMaxWidth().height(40.dp)
+    Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
+        Row(keys, Arrangement.spacedBy(6.dp)) {
+            @Composable
+            fun Hold(m: Modifiers) {
+                val on = typing.held[m]
+                val text = if (x.windows) m.windows else m.text
+                Pressed(Modifier.weight(1f).semantics { stateDescription = when (on) { null -> "Off"; false -> "For the next key"; true -> "On" } }, text, "$text key",
+                    when (on) { null -> c.surfaceContainerHighest; false -> c.primaryContainer; true -> c.primary },
+                    when (on) { null -> c.onSurface; false -> c.onPrimaryContainer; true -> c.onPrimary }, false) { tick(); typing.hold(m) }
+            }
+            Key(Modifier.weight(1f), "Esc", "Escape key", "press", "escape")
+            Key(Modifier.weight(1f), "Tab", "Tab key", "press", "tab")
+            for (m in listOf(Modifiers.CONTROL, Modifiers.OPTION, Modifiers.COMMAND, Modifiers.SHIFT)) Hold(m)
         }
-        Key(small, "Esc", "Escape key", "press", "escape")
-        Key(small, "Tab", "Tab key", "press", "tab")
-        Hold(Modifiers.CONTROL)
-        for ((text, name) in listOf("←" to "left", "↑" to "up", "↓" to "down", "→" to "right")) Key(Modifier.width(40.dp), text, "Arrow $name", "press", name)
-        Hold(Modifiers.COMMAND)
-        Hold(Modifiers.OPTION)
-        Hold(Modifiers.SHIFT)
-        for ((text, name) in listOf("Home" to "home", "End" to "end", "PgUp" to "page-up", "PgDn" to "page-down")) Key(small, text, "$text key", "press", name)
+        Row(keys, Arrangement.spacedBy(6.dp)) {
+            for ((text, name) in listOf("←" to "left", "↑" to "up", "↓" to "down", "→" to "right")) Key(Modifier.weight(1f), text, "Arrow $name", "press", name)
+            for ((text, name) in listOf("Home" to "home", "End" to "end", "PgUp" to "page-up", "PgDn" to "page-down")) Key(Modifier.weight(1.2f), text, "$text key", "press", name)
+        }
     }
-    // The keyboard of the phone has these.
-    if (!WindowInsets.isImeVisible) Row(Modifier.fillMaxWidth().height(44.dp), Arrangement.spacedBy(8.dp)) {
-        Key(Modifier.weight(1f), if (x.windows) "Backspace" else "Delete", "Delete key", "press", "delete")
-        Key(Modifier.weight(1f), if (x.windows) "Enter" else "Return", "Return key", "press", "return")
-    }
-    OutlinedTextField(typing.field, typing::change, Modifier.fillMaxWidth().semantics { contentDescription = "Keyboard" },
+    OutlinedTextField(typing.field, typing::change, Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Keyboard" },
         label = { Text("Type on ${x.app ?: "the computer"}", maxLines = 1) }, singleLine = true, shape = RoundedCornerShape(24.dp),
         // What a keyboard corrects by itself is not welcome in a terminal.
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Go),
@@ -221,8 +230,8 @@ private fun Pressed(modifier: Modifier, text: String, label: String, back: Color
                 down = false
                 if (done && !many) now()
             })
-        }.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
-        Text(text, Modifier.clearAndSetSemantics {}, front, maxLines = 1, style = MaterialTheme.typography.labelLarge)
+        }.padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.clearAndSetSemantics {}) { Label(text, MaterialTheme.typography.labelLarge.copy(color = front)) }
     }
 }
 

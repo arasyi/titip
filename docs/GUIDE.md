@@ -51,7 +51,7 @@ Choose *Send File…* next to a device. On a phone, you can also share files to 
 
 Each device decides who may browse it. On the device whose files you want to see, open the settings of the other device and turn on browsing:
 
-- **On a computer,** choose the folders to share, in Titip's *Settings*. Other folders and hidden files stay out of sight. You cannot share a folder that holds the settings of your apps, such as your home folder.
+- **On a computer,** choose the folders to share, in Titip's *Settings*. Other folders and hidden files stay out of sight. To show a device only some of them, set *Folders* on its page to *Only some*. You cannot share a folder that holds the settings of your apps, such as your home folder.
 - **On a phone,** also allow *All files access* when Android asks. This shares the whole storage.
 
 *Read-only* lets the other device look and download, but not change anything.
@@ -66,7 +66,7 @@ On the phone, open the settings of the computer and turn on *Show them on this c
 
 They appear as normal notifications of the computer, with the buttons of the app. If you dismiss one, it goes away on both devices.
 
-With *Choose apps* you can leave out some apps. Silent and ongoing notifications never leave the phone, and nothing is sent while *Do Not Disturb* is on.
+With *Choose apps* in the settings of the phone, you can leave out some apps. Silent and ongoing notifications never leave the phone, and nothing is sent while *Do Not Disturb* is on.
 
 ## One mouse and keyboard
 
@@ -101,7 +101,7 @@ A Mac also asks for the *Accessibility* permission. Then tap *Control* next to t
 
 **Slides:** *Start* begins at the first slide and *Resume* at the current one. The volume buttons change slides too. This works with PowerPoint, Keynote and Google Slides.
 
-**Touchpad:** the row above the keyboard has arrows and other special keys. *Ctrl*, *Cmd*, *Option* and *Shift* apply to the next key or click. Tap one twice to keep it on.
+**Touchpad:** the button between *Left* and *Right* opens the keyboard, with arrows and other special keys above it. *Ctrl*, *Cmd*, *Option* and *Shift* apply to the next key or click. Tap one twice to keep it on.
 
 Keys go to the app in front.
 

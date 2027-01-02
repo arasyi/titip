@@ -49,7 +49,23 @@ says "and comes back" "c '\"op\":\"restore\",\"to\":\"$undo\",\"paths\":[\"Share
 says "the shared folder itself cannot be deleted" 'c "\"op\":\"delete\",\"paths\":[\"Shared\"]"' "is shared"
 kill $pid; wait $pid 2>/dev/null; pid=; TITIP_CLOCK=-300000 serve
 says "a clock that is five minutes behind does not matter" 'c "\"op\":\"folder\",\"to\":\"Shared\",\"name\":\"late\""' '"name":"late"'
-kill $pid; wait $pid 2>/dev/null; pid=; as mac unshare $s; serve; says "sharing can end" 'as lap ls $mac Shared' "shares no folders"
+# One of two folders, for this device alone.
+mkdir -p $tmp/Private $tmp/Later; echo needle >$tmp/Private/needle.txt; echo needle >$tmp/Later/needle2.txt
+again() { kill $pid; wait $pid 2>/dev/null; pid=; "$@"; serve; }
+again as mac share $tmp/Private; says "a second folder is visible, too" 'as lap ls $mac' "Private/"
+again as mac folders $lap $s; ok "unless the device may see only the first" '[[ $(as lap ls $mac) != *Private* && $(as lap ls $mac) == *Shared/* ]]'
+says "its files cannot be downloaded" 'as lap get $mac Private/needle.txt $tmp/got' "not shared"; ok "and are not there" '[[ ! -e $tmp/got/needle.txt ]]'
+ok "nor can the folder" '! as lap get-folder $mac Private $tmp/got && [[ ! -e $tmp/got/Private ]]'
+ok "nor found" '[[ $(q "{\"what\":\"list\",\"path\":\"\",\"find\":\"needle\"}") != *needle* ]]'
+says "nor changed" 'c "\"op\":\"delete\",\"paths\":[\"Private/needle.txt\"]"' "not shared"
+says "nor filled" 'c "\"op\":\"folder\",\"to\":\"Private\",\"name\":\"x\""' "not shared"
+says "nor moved to where it can be seen" 'c "\"op\":\"move\",\"to\":\"Shared\",\"paths\":[\"Private/needle.txt\"]"' "not shared"; ok "everything is still there" '[[ -e $tmp/Private/needle.txt && ! -e $tmp/Private/x ]]'
+again as mac share $tmp/Later; ok "a folder that is shared later stays hidden" '[[ $(as lap ls $mac) != *Later* ]]'
+again as mac folders $lap none; says "none at all is possible" 'as lap ls $mac' "shares no folder with this device"
+again as mac folders $lap all; ok "and all again" '[[ $(as lap ls $mac) == *Later* && $(as lap ls $mac) == *Private* ]]'
+kill $pid; wait $pid 2>/dev/null; pid=; as mac folders $lap $tmp/Later; as mac unshare $tmp/Later; as mac share $tmp/Later; serve; ok "a folder that is shared again needs a new choice" '[[ $(as lap ls $mac 2>&1) != *Later* ]]'
+kill $pid; wait $pid 2>/dev/null; pid=; as mac folders $lap all; as mac unshare $tmp/Later; as mac unshare $tmp/Private
+as mac unshare $s; serve; says "sharing can end" 'as lap ls $mac Shared' "shares no folders"
 # The window of one computer controls the other one. It presses "louder" at the end if the timer did what it should.
 kill $pid; wait $pid 2>/dev/null; pid=; export TITIP_KEYS=$tmp/keys; : >$TITIP_KEYS
 js='const nap=(n)=>new Promise((r)=>setTimeout(r,n)),click=(k)=>$(`[data-key=${k}]`).click(),type=(key)=>dispatchEvent(new KeyboardEvent("keydown",{key,cancelable:true}));

@@ -120,6 +120,9 @@ pub struct Config {
     /// The folders that others can browse, if they may.
     #[serde(default)]
     pub shares: Vec<PathBuf>,
+    /// Devices that may see only some of them. A folder that is shared later is not in here, so they do not see it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub only: BTreeMap<String, Vec<PathBuf>>,
     pub version: u64,
     /// All members, including this device.
     pub devices: Vec<Device>,
@@ -227,6 +230,7 @@ impl Config {
             told: String::new(),
             untold: vec![],
             shares: vec![],
+            only: BTreeMap::new(),
             perms: BTreeMap::new(),
             device,
             private,
@@ -327,6 +331,7 @@ impl Config {
 
     pub fn remove(&mut self, id: &str) {
         self.devices.retain(|d| d.id != id);
+        self.only.remove(id);
         if !self.removed.iter().any(|x| x == id) {
             self.removed.push(id.into());
         }
@@ -392,6 +397,20 @@ impl Config {
         true
     }
 
+    /// Which of the shared folders a device may see, or all.
+    pub fn show_only(&mut self, id: &str, folders: Option<Vec<PathBuf>>) {
+        match folders {
+            Some(f) => { self.only.insert(id.into(), f.into_iter().filter(|f| self.shares.contains(f)).collect()); }
+            None => { self.only.remove(id); }
+        }
+    }
+
+    /// Also forgets who could see it, so that nobody gets it back by itself when it is shared again.
+    pub fn unshare(&mut self, gone: impl Fn(&PathBuf) -> bool) {
+        self.shares.retain(|f| !gone(f));
+        self.only.values_mut().for_each(|o| o.retain(|f| !gone(f)));
+    }
+
     pub fn load() -> Result<Self> {
         let p = dir()?.join("config.json");
         let s = fs::read(&p).context("not set up yet: run `titip init` or `titip join`")?;
@@ -417,6 +436,24 @@ mod tests {
         assert_eq!((&a.relay, &a.room, Some(invite)), (&b.relay, &b.room, b.invite));
         let peer = b.peers().next().unwrap();
         assert_eq!((&peer.id, peer.public), (&a.device, a.private.public()));
+    }
+
+    #[test]
+    fn a_device_sees_only_what_was_chosen() {
+        let mut a = Config::new("https://x.example/", "k", "A").unwrap();
+        let [x, y, z] = ["/x", "/y", "/z"].map(PathBuf::from);
+        a.shares = vec![x.clone(), y.clone()];
+        a.show_only("b", Some(vec![x.clone(), z.clone()]));
+        assert_eq!(a.only["b"], [x.clone()]); // not what is not shared
+        a.shares.push(z);
+        assert_eq!(a.only["b"], [x.clone()]);
+        a.unshare(|f| *f == x);
+        a.shares.push(x); // shared again, which is a new choice
+        assert!(a.only["b"].is_empty());
+        let same: Config = serde_json::from_slice(&serde_json::to_vec(&a).unwrap()).unwrap();
+        assert!(same.only["b"].is_empty() && same == a); // nothing is not everything
+        a.show_only("b", None);
+        assert!(a.only.is_empty());
     }
 
     #[test]

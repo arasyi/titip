@@ -194,6 +194,23 @@ fn main() -> Result<()> {
             let cmd = Cmd::Allow { id: id.into(), what: what.into(), on: on == "on" };
             drive(Config::load()?, Some(cmd), 30, |e| matches!(e, Event::Idle).then_some(()))
         }
+        ["folders", id, ref folders @ ..] => {
+            let _lock = config::lock()?;
+            let mut c = Config::load()?;
+            if !c.peers().any(|d| d.id == id) || folders.is_empty() {
+                bail!("use `titip folders <device id> all|none|<shared folder>...`");
+            }
+            let some = match folders {
+                ["all"] => None,
+                ["none"] => Some(vec![]),
+                f => Some(f.iter().map(|f| browse::real(f.as_ref())).collect::<Result<Vec<_>, _>>()?),
+            };
+            if let Some(f) = some.iter().flatten().find(|f| !c.shares.contains(f)) {
+                bail!("{} is not shared; see `titip share`", f.display());
+            }
+            c.show_only(id, some);
+            c.save()
+        }
         ["share"] => {
             for f in Config::load()?.shares {
                 println!("{}", f.display());
@@ -205,7 +222,8 @@ fn main() -> Result<()> {
             let mut c = Config::load()?;
             if what == "unshare" {
                 let f = std::path::absolute(folder)?;
-                c.shares.retain(|x| *x != f && Some(x) != browse::real(&f).as_ref().ok());
+                let real = browse::real(&f).ok();
+                c.unshare(|x| *x == f || Some(x) == real.as_ref());
             } else {
                 let f = browse::can_share(folder.as_ref())?;
                 if !c.shares.contains(&f) {

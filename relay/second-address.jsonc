@@ -1,4 +1,4 @@
-// Another address for the same relay, with the same storage. See "Change the address of the relay" in README.md.
+// Another address for the same relay, with the same storage. See "Change the address of the relay" in docs/GUIDE.md.
 // npx wrangler deploy -c second-address.jsonc --name <a name of your choice>
 {
   "name": "titip-second-address",

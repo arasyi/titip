@@ -3,7 +3,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Clipboard, files and notifications between your own devices, on any network.">
-<title>Titip</title>
+<title>Titip: clipboard, files and notifications between your devices</title>
+<link rel="canonical" href="https://arasyi.github.io/titip/">
+<meta property="og:title" content="Titip">
+<meta property="og:description" content="Copy on one device, paste on another, on any network.">
+<meta property="og:image" content="https://arasyi.github.io/titip/devices-light.png">
 <link rel="icon" href="icon.png">
 <style>
 :root { color-scheme: light dark; --bg: light-dark(#f6f8f7, #141817); --card: light-dark(#fff, #1e2322); --line: light-dark(#dfe5e3, #303735); --dim: light-dark(#5b6664, #9aa6a3); --main: light-dark(#0e7a6d, #35b3a2); --on: light-dark(#fff, #06201c); }
@@ -19,56 +23,44 @@ nav { display: flex; flex-wrap: wrap; gap: 12px; margin: 24px 0 40px; }
 .picture { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 14px; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+picture + picture .picture { margin-top: 24px; } .list svg { width: 40px; height: 40px; padding: 8px; margin-bottom: 8px; border-radius: 10px; background: color-mix(in srgb, var(--main) 15%, transparent); color: var(--main); fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.phone { display: grid; grid-template-columns: 1fr 240px 240px; gap: 24px; align-items: center; margin-top: 64px; } .phone h2 { margin-top: 0; } .phone picture + picture .picture { margin-top: 0; } .phone .picture { border-radius: 24px; }
 .list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 24px 32px; margin-bottom: 32px; } .list p { margin: 0; color: var(--dim); }
 ol, ul { margin: 0; padding-left: 20px; max-width: 68ch; } li { margin: 6px 0; }
 pre { margin: 8px 0; padding: 12px 16px; overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; font-size: 13px; line-height: 1.6; } .steps li { margin: 16px 0; }
 details { margin-top: 24px; } summary { cursor: pointer; } code { overflow-wrap: anywhere; font-size: 13px; }
+@media (max-width: 760px) { .list > div { display: grid; grid-template-columns: 40px 1fr; column-gap: 16px; } .list svg { grid-row: span 2; margin: 0; } .phone { grid-template-columns: 1fr 1fr; gap: 16px; } .phone div { grid-column: 1 / -1; } }
 footer { margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--line); }
 </style>
 <main>
   <header><img src="icon.png" alt=""><div><h1>Titip</h1><p style="margin:0">Copy on one device, paste on another, on any network.</p></div></header>
   <p>Titip connects your own computers and phones. They share a clipboard, send each other files, and show the notifications of your phone. The name is Indonesian for handing something to someone to carry for you.</p>
   <nav><a class="button" href="#download">Download</a><a class="button plain" href="#relay">Set up a relay</a><a class="button plain" href="https://github.com/arasyi/titip">Source code</a></nav>
-  <picture><source srcset="devices-dark.png" media="(prefers-color-scheme: dark)"><img class="picture" src="devices-light.png" width="1720" height="1200" alt="The Titip window with a phone and two other computers, each with buttons to send a file and to browse it"></picture>
+  <picture><source srcset="devices-dark.png" media="(prefers-color-scheme: dark)"><img class="picture" src="devices-light.png" width="1720" height="800" alt="The Titip window with a phone and two other computers, each with buttons to send a file and to browse it"></picture>
 
   <h2>What it does</h2>
   <div class="list">
-    <div><h3>Clipboard</h3><p>Texts and pictures you copy on a computer are ready to paste on the others. On the phone, one tap sends its clipboard.</p></div>
-    <div><h3>Files</h3><p>Send files, or browse another device and download from it. With a computer on the same network they go directly, and can have any size.</p></div>
-    <div><h3>Notifications</h3><p>See those of your phone on your computer, press their buttons, and reply there.</p></div>
-    <div><h3>Slides and music</h3><p>Use the phone as a remote for a presentation or for what is playing.</p></div>
-    <div><h3>One mouse and keyboard</h3><p>Push the pointer over the edge of the screen to go on with another computer next to it.</p></div>
-    <div><h3>Touchpad and keyboard</h3><p>Move the pointer of a computer and type on it from the phone.</p></div>
-    <div><h3>Find a phone</h3><p>Let it ring, even if it is on silent.</p></div>
+    <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1.2"/><path d="M9 12h6M9 16h4"/></svg><h3>Clipboard</h3><p>Texts and pictures you copy on a computer are ready to paste on the others. On the phone, one tap sends its clipboard.</p></div>
+    <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><h3>Files</h3><p>Send files, or browse another device and download from it. With a computer on the same network they go directly, and can have any size.</p></div>
+    <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17V11a6 6 0 0 1 12 0v6M4 17h16M10 20.5h4"/></svg><h3>Notifications</h3><p>See those of your phone on your computer, press their buttons, and reply there.</p></div>
+    <div><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="3" width="11" height="18" rx="5.5"/><path d="M12 7v4"/></svg><h3>One mouse and keyboard</h3><p>Push the pointer over the edge of the screen to go on with another computer next to it.</p></div>
+    <div><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7.5" y="3" width="9" height="18" rx="2.5"/><circle cx="12" cy="8.5" r="1.8"/><path d="M12 13.5h.01M12 17h.01" stroke-width="2.4"/></svg><h3>Remote control</h3><p>Use the phone as a touchpad and keyboard, or as a remote for slides and music.</p></div>
+    <div><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="3" width="11" height="18" rx="2.5"/><path d="M11 18h2"/></svg><h3>Find a phone</h3><p>Let it ring, even if it is on silent.</p></div>
   </div>
-  <picture><source srcset="notes-dark.png" media="(prefers-color-scheme: dark)"><img class="picture" src="notes-light.png" width="1720" height="1200" loading="lazy" alt="The notifications of a phone in the Titip window, with buttons to reply and to dismiss them"></picture>
 
-  <h2>How it works</h2>
-  <p>Devices on the same network talk to each other directly where they can. Otherwise, messages go through a small relay that runs on Cloudflare. They are encrypted on your device and only your other devices can read them. You decide for each device what it may do, and can remove any of them.</p>
-  <p><strong>You need a relay of your own.</strong> There is no public one and no account. It fits in the free plan of Cloudflare, and takes <a href="#relay">a few commands</a> to set up.</p>
+  <h2>On a computer</h2>
+  <p>Click the place where your other computer stands, and push the pointer over that edge of the screen. The notifications of your phone have a page, too.</p>
+  <picture><source srcset="mouse-dark.png" media="(prefers-color-scheme: dark)"><img class="picture" src="mouse-light.png" width="1720" height="1142" loading="lazy" alt="The Mouse &amp; Keyboard page, with a laptop on the left and a PC on the right of this computer"></picture>
+  <picture><source srcset="notes-dark.png" media="(prefers-color-scheme: dark)"><img class="picture" src="notes-light.png" width="1720" height="860" loading="lazy" alt="The notifications of a phone in the Titip window, with buttons to reply and to dismiss them"></picture>
 
-  <h2 id="relay">Set up a relay</h2>
-  <p>You do this once. It takes a free <a href="https://dash.cloudflare.com/sign-up">Cloudflare account</a>, and <a href="https://nodejs.org">Node.js</a> 22.19 or newer and <a href="https://git-scm.com">Git</a> on a computer. The commands are for a terminal, on any system.</p>
-  <ol class="steps">
-    <li>Get the code, and what it needs:
-<pre>git clone https://github.com/arasyi/titip.git
-cd titip/relay
-npm install</pre></li>
-    <li>Sign in to Cloudflare. This opens your browser:
-<pre>npx wrangler login</pre></li>
-    <li>Put the relay online. Replace <code>my-relay-name</code> here and below with a name that nobody guesses, such as <code>relay-</code> and some random letters. If this is your first Worker, Cloudflare also asks you to choose a subdomain.
-<pre>npx wrangler deploy --name my-relay-name</pre>
-      It prints an address that ends in <code>workers.dev</code>. You enter it in step 6.</li>
-    <li>Make an access key. Keep it like a password:
-<pre>node -p "crypto.randomBytes(32).toString('hex')"</pre></li>
-    <li>Give the key to the relay. Paste it when you are asked for the secret:
-<pre>npx wrangler secret put RELAY_KEY --name my-relay-name</pre></li>
-    <li><a href="#download">Install Titip</a> on a computer, choose Start a new group, and enter the address and the access key.</li>
-    <li>For every other device, choose Add Device on that computer, and scan or paste the pairing code on the new device. It needs neither the address nor the key.</li>
-  </ol>
-  <p class="dim">The address is no secret that protects your data, but strangers who know it could use up your free requests. If that happens, you can <a href="https://github.com/arasyi/titip/blob/main/docs/GUIDE.md#change-the-address-of-the-relay">change it</a>, and your devices follow.</p>
+  <div class="phone">
+    <div><h2>On a phone</h2><p>Send the clipboard with one tap, here or in the Quick Settings. Share files to Titip from any app.</p><p>Control opens the remote for slides and music, and the touchpad. The volume buttons change slides, so you don't have to look at the phone.</p></div>
+    <picture><source srcset="phone-home-dark.png" media="(prefers-color-scheme: dark)"><img class="picture" src="phone-home-light.png" width="540" height="1095" loading="lazy" alt="The Titip app on a phone, with two computers"></picture>
+    <picture><source srcset="phone-slides-dark.png" media="(prefers-color-scheme: dark)"><img class="picture" src="phone-slides-light.png" width="540" height="1095" loading="lazy" alt="The remote for slides, with large buttons for the next and the previous slide, and a timer"></picture>
+  </div>
 
   <h2 id="download">Download</h2>
+  <p>Titip also needs a <a href="#relay">relay of your own</a>. You set it up once, before or after you install the app.</p>
   <div class="cards">
     <section class="card">
       <h2>Mac</h2><p class="dim">Apple silicon, {{MAC_SIZE}}</p>
@@ -92,6 +84,31 @@ npm install</pre></li>
     </section>
   </div>
   <details><summary>Version {{VERSION}}</summary><p>{{NOTES}}</p><p class="dim">SHA-256 of the Mac file: <code>{{MAC_SHA}}</code></p><p class="dim">SHA-256 of the Windows file: <code>{{EXE_SHA}}</code></p><p class="dim">SHA-256 of the Linux file: <code>{{RPM_SHA}}</code></p><p class="dim">SHA-256 of the Android file: <code>{{APK_SHA}}</code></p></details>
+
+  <h2 id="relay">Set up a relay</h2>
+  <p>You do this once. It takes a free <a href="https://dash.cloudflare.com/sign-up">Cloudflare account</a>, and <a href="https://nodejs.org">Node.js</a> 22.19 or newer and <a href="https://git-scm.com">Git</a> on a computer. The commands are for a terminal, on any system.</p>
+  <ol class="steps">
+    <li>Get the code, and what it needs:
+<pre>git clone https://github.com/arasyi/titip.git
+cd titip/relay
+npm install</pre></li>
+    <li>Sign in to Cloudflare. This opens your browser:
+<pre>npx wrangler login</pre></li>
+    <li>Put the relay online. Replace <code>my-relay-name</code> here and below with a name that nobody guesses, such as <code>relay-</code> and some random letters. If this is your first Worker, Cloudflare also asks you to choose a subdomain.
+<pre>npx wrangler deploy --name my-relay-name</pre>
+      It prints an address that ends in <code>workers.dev</code>. You enter it in step 6.</li>
+    <li>Make an access key. Keep it like a password:
+<pre>node -p "crypto.randomBytes(32).toString('hex')"</pre></li>
+    <li>Give the key to the relay. Paste it when you are asked for the secret:
+<pre>npx wrangler secret put RELAY_KEY --name my-relay-name</pre></li>
+    <li><a href="#download">Install Titip</a> on a computer, choose Start a new group, and enter the address and the access key.</li>
+    <li>For every other device, choose Add Device on that computer, and scan or paste the pairing code on the new device. It needs neither the address nor the key.</li>
+  </ol>
+  <p class="dim">The address is no secret that protects your data, but strangers who know it could use up your free requests. If that happens, you can <a href="https://github.com/arasyi/titip/blob/main/docs/GUIDE.md#change-the-address-of-the-relay">change it</a>, and your devices follow.</p>
+
+  <h2>How it works</h2>
+  <p>Devices on the same network talk to each other directly where they can. Otherwise, messages go through a small relay that runs on Cloudflare. They are encrypted on your device and only your other devices can read them. You decide for each device what it may do, and can remove any of them.</p>
+  <p><strong>You need a relay of your own.</strong> There is no public one and no account. It fits in the free plan of Cloudflare, and takes <a href="#relay">a few commands</a> to set up.</p>
 
   <h2>About this project</h2>
   <p>Titip is a personal project, made because other tools kept losing the connection. It is vibe coded: an AI, Claude, wrote nearly all of the code, and a person decided what it should do and tried it on their own devices.</p>

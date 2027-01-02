@@ -165,7 +165,7 @@ fun ControlScreen(x: Control, name: String, way: TitipApp.Way?, close: () -> Uni
                 Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     Control.Part.entries.forEachIndexed { i, p ->
-                        SegmentedButton(x.part == p, { x.show(p) }, SegmentedButtonDefaults.itemShape(i, 3), icon = {}) { Text(p.text) }
+                        SegmentedButton(x.part == p, { x.show(p) }, SegmentedButtonDefaults.itemShape(i, 3), icon = {}) { Label(p.text) }
                     }
                 }
                 x.error?.let {
@@ -222,7 +222,7 @@ private fun Key(x: Control, key: String, text: String, @DrawableRes icon: Int?, 
         contentPadding = PaddingValues(4.dp),
         colors = if (strong) ButtonDefaults.buttonColors() else ButtonDefaults.buttonColors(c.secondaryContainer, c.onSecondaryContainer)) {
         if (icon != null) Icon(painterResource(icon), null, Modifier.size(size))
-        else Text(text, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+        else Label(text, MaterialTheme.typography.titleMedium)
     }
 }
 

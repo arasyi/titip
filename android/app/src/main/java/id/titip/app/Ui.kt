@@ -1,5 +1,8 @@
 package id.titip.app
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -70,12 +73,12 @@ fun Section(title: String?, content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 fun Line(modifier: Modifier = Modifier, start: @Composable () -> Unit, title: String, detail: (@Composable () -> Unit)? = null,
-    end: @Composable () -> Unit = {}) = Row(
+    lines: Int = 1, end: @Composable () -> Unit = {}) = Row(
     modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).heightIn(min = 72.dp)
         .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
     start()
     Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-        Text(title, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Normal)
+        Text(title, maxLines = lines, overflow = if (lines == 1) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Normal)
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
             ProvideTextStyle(MaterialTheme.typography.bodyMedium) { detail?.invoke() }
         }
@@ -85,7 +88,12 @@ fun Line(modifier: Modifier = Modifier, start: @Composable () -> Unit, title: St
 
 @Composable
 fun Item(@DrawableRes icon: Int, title: String, detail: String? = null, modifier: Modifier = Modifier, end: @Composable () -> Unit = {}) =
-    Line(modifier, { Symbol(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }, title, detail?.let { { Text(it) } }, end)
+    Line(modifier, { Symbol(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }, title, detail?.let { { Text(it) } }, 2, end)
+
+/** A label in a place of a fixed width. It gets smaller when the phone uses large text. */
+@Composable
+fun Label(text: String, style: TextStyle = LocalTextStyle.current) = Text(text, style = style, maxLines = 1, softWrap = false,
+    autoSize = TextAutoSize.StepBased(8.sp, style.fontSize, 0.5.sp))
 
 /** A setting that is on or off. A tap anywhere on it changes it. */
 @Composable
@@ -107,7 +115,7 @@ fun Route(way: TitipApp.Way?, more: String? = null, modifier: Modifier = Modifie
         }))
         Spacer(Modifier.width(6.dp))
     }
-    Text(listOfNotNull(way?.text, more).joinToString(", "), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(listOfNotNull(way?.text, more).joinToString(", "), maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
 /** The name of a screen, and one line about it. */

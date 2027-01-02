@@ -189,15 +189,15 @@ private fun Home(state: UiState, status: Status, actions: Actions) {
             "So anyone who uses that computer can do that. You can leave out single apps, also before you turn this on." +
             if (state.notesAllowed) "" else "\n\nAndroid asks next whether Titip may read notifications.", "Show", { showing = null }) { actions.showNotes(d, true) }
     }
-    if (unpairing) Confirm("Unpair this phone?", "It stops syncing until you pair it again.",
-        "Unpair", { unpairing = false }, true) { settings = false; actions.unpair() }
+    if (unpairing) Confirm("Leave this group?", "It stops syncing until you pair it again.",
+        "Leave", { unpairing = false }, true) { settings = false; actions.unpair() }
 }
 
 @Composable
 private fun DeviceCard(d: Device, state: UiState, actions: Actions, manage: () -> Unit) = Section(null) {
     Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainer)) {
         val way = state.ways[d.id]
-        val more = more(d, state)
+        val more = more(d, state, false)
         Line(start = { Badge(kind(d, state.computers, way)) }, title = d.name, detail = if (way == null && more == null) null else {{ Route(way, more) }}) {
             IconButton(manage, Modifier.offset(x = 12.dp)) { Symbol(R.drawable.ic_tune, "Settings for ${d.name}", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
@@ -256,7 +256,7 @@ private fun SettingsSheet(state: UiState, status: Status, actions: Actions, unpa
                 Item(R.drawable.ic_theme, "Theme", "Automatic follows the phone")
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                     TitipApp.Theme.entries.forEachIndexed { i, t ->
-                        SegmentedButton(state.theme == t, { actions.setTheme(t) }, SegmentedButtonDefaults.itemShape(i, 3), icon = {}) { Text(t.text) }
+                        SegmentedButton(state.theme == t, { actions.setTheme(t) }, SegmentedButtonDefaults.itemShape(i, 3), icon = {}) { Label(t.text) }
                     }
                 }
             }
@@ -269,7 +269,7 @@ private fun SettingsSheet(state: UiState, status: Status, actions: Actions, unpa
         }
         Section("Group") {
             Item(R.drawable.ic_unlink, "Leave this group", "This phone stops syncing") {
-                FilledTonalButton(unpair, Modifier.semantics { contentDescription = "Unpair this phone" }, colors = badColors()) { Text("Unpair…") }
+                FilledTonalButton(unpair, colors = badColors()) { Text("Leave…") }
             }
         }
     }
@@ -278,9 +278,9 @@ private fun SettingsSheet(state: UiState, status: Status, actions: Actions, unpa
 private fun badColors() = ButtonDefaults.filledTonalButtonColors(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
 
 /** The battery of a device, and whether it belongs to somebody else. */
-private fun more(d: Device, state: UiState) = listOfNotNull(
+private fun more(d: Device, state: UiState, all: Boolean) = listOfNotNull(
     state.abouts[d.id]?.takeIf { it.battery != null && state.ways[d.id].let { w -> w != null && w != TitipApp.Way.OFFLINE } }
-        ?.let { "battery ${it.battery}%" + if (it.plugged) ", plugged in" else "" },
+        ?.let { "battery ${it.battery}%" + if (it.plugged && all) ", plugged in" else "" },
     "Someone else's".takeIf { d.guest }).joinToString(", ").ifEmpty { null }
 
 /** Another device looks for this phone. */
@@ -293,7 +293,7 @@ fun Ringing(by: String, stop: () -> Unit) = AlertDialog(stop, { Button(stop) { T
 private fun DeviceSheet(d: Device, state: UiState, actions: Actions, share: () -> Unit, show: () -> Unit, remove: () -> Unit, close: () -> Unit) {
     val perm = state.perms[d.id] ?: return
     val way = state.ways[d.id]
-    Sheet(d.name, if (way == null) null else {{ Route(way, more(d, state)) }}, close) {
+    Sheet(d.name, if (way == null) null else {{ Route(way, more(d, state, true)) }}, close) {
         val about = state.abouts[d.id]
         if (about?.ring == true) Section("Find it") {
             Item(R.drawable.ic_bell, "Ring this phone", if (about.ringing) "It is ringing now" else "For a minute, even if it is on silent") {
@@ -394,5 +394,5 @@ private fun RowScope.Act(@DrawableRes icon: Int, text: String, label: String, ac
         contentPadding = PaddingValues(horizontal = 6.dp)) {
         Icon(painterResource(icon), null, Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Label(text)
     }

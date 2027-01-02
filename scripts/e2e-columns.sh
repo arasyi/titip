@@ -24,9 +24,11 @@ drag(E()[1],60);say("a dragged column is narrower",w("time")===start-60,start+" 
 drag(E()[1],400);say("it has a smallest width",w("time")>=56&&rows()==="36,36,36,36",w("time")+" "+rows());
 drag(E()[1],-900);say("and leaves room for the name",q("#entries .name").offsetWidth>=150&&w("size")===84,q("#entries .name").offsetWidth+" "+w("size"));
 E()[1].dispatchEvent(new MouseEvent("dblclick"));say("a double click resets it",w("time")===start&&old()===full,w("time"));
-drag(E()[0],-40);say("the size can be wider",w("size")===124&&lined(),w("size"));say("dragging does not sort",q("#sort").value==="time",q("#sort").value)},300)}}).observe(document.body,{subtree:true,childList:true,attributes:true})'
+drag(E()[0],-40);say("the size can be wider",w("size")===124&&lined(),w("size"));const box=q("#crumbs"),seen=()=>[...box.children].filter((x)=>x.getClientRects().length).map((x)=>x.textContent||">").join("");b.path="Shared/Work/University/Semester 1";drawEntries();say("a path that fits is there in full",seen()==="All files>Shared>Work>University>Semester 1",seen());
+box.style.maxWidth="240px";fold();const short=seen();q(".crumbs .more").click();const menu=qa("#ctx button").map((x)=>x.textContent).join();say("a longer one folds into a menu",short==="…>University>Semester 1"&&menu==="All files,Shared,Work",short+" | "+menu);
+say("dragging does not sort",q("#sort").value==="time",q("#sort").value)},300)}}).observe(document.body,{subtree:true,childList:true,attributes:true})'
 TITIP_HOME=$tmp/lap TITIP_PASTEBOARD=id.titip.e2e.$$ TITIP_NOTES=$tmp/notes TITIP_TEST_JS=$js $bin 2>$tmp/app.log & app=$!
 for i in {1..30}; do grep -q "does not sort" $tmp/app.log && break; sleep 1; done; sleep 1
-grep -oE "check (ok   |FAIL ).*" $tmp/app.log | cut -c7-; (( $(grep -c "check ok" $tmp/app.log) == 12 )) || { fail=1; echo "FAIL  not all were done"; grep -v check $tmp/app.log | cut -c1-300 | tail -5; }
+grep -oE "check (ok   |FAIL ).*" $tmp/app.log | cut -c7-; (( $(grep -c "check ok" $tmp/app.log) == 14 )) || { fail=1; echo "FAIL  not all were done"; grep -v check $tmp/app.log | cut -c1-300 | tail -5; }
 grep -A3 '"columns"' $tmp/lap/settings.json | tr -d ' \n' | grep -q '"columns":\[124,0' && echo "ok    the widths are remembered" || { echo "FAIL  settings: $(<$tmp/lap/settings.json)"; fail=1; }
 exit $fail

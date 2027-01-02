@@ -12,8 +12,8 @@ android {
         applicationId = "id.titip.app"
         minSdk = 33 // first version with X25519
         targetSdk = 37
-        versionCode = 503
-        versionName = "0.5.3"
+        versionCode = 700
+        versionName = "0.7.0"
     }
     buildFeatures { compose = true; buildConfig = true }
     buildTypes {

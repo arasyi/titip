@@ -1,3 +1,4 @@
+#![recursion_limit = "256"] // for the state of the page, which is one long json!
 // Without a console window. Debug builds have one, for the tests.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 

@@ -16,6 +16,8 @@ pub struct Settings {
     pub view: String,
     pub sort: String,
     pub reverse: bool,
+    /// How wide the columns "Size" and "Modified" are, in pixels. 0 is as wide as they need.
+    pub columns: [u16; 2],
     /// Move files directly when both devices are on the same network.
     pub lan: bool,
     /// Look for a new version every day.
@@ -39,7 +41,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
-        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, lan: true, updates: true, history: true, places: BTreeMap::new(), mouse_off: BTreeSet::new(), mouse_paused: false, swap: true, speeds: BTreeMap::new(), theme: "auto".into() }
+        Settings { auto_send: true, receive_dir: dir, view: "icons".into(), sort: "time".into(), reverse: false, columns: [0; 2], lan: true, updates: true, history: true, places: BTreeMap::new(), mouse_off: BTreeSet::new(), mouse_paused: false, swap: true, speeds: BTreeMap::new(), theme: "auto".into() }
     }
 }
 

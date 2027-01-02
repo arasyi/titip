@@ -141,7 +141,7 @@ enum Do {
     PickFiles { to: Option<String> },
     Target { to: Option<String> },
     Ask { on: String, req: String, ask: Value },
-    View { view: String, sort: String, reverse: bool },
+    View { view: String, sort: String, reverse: bool, columns: [u16; 2] },
     Fetch { on: String, files: Vec<Wanted> },
     Cancel { id: String },
     Upload { to: String, dir: String },
@@ -1025,8 +1025,8 @@ impl App {
             }
             Do::Quit => return drop(self.proxy.send_event(Ui::Quit)),
             Do::Ask { on, req, ask } => return self.command(Cmd::Ask { on, req, ask }),
-            Do::View { view, sort, reverse } => {
-                (self.settings.view, self.settings.sort, self.settings.reverse) = (view, sort, reverse);
+            Do::View { view, sort, reverse, columns } => {
+                (self.settings.view, self.settings.sort, self.settings.reverse, self.settings.columns) = (view, sort, reverse, columns);
                 self.save_settings();
             }
             Do::Fetch { on, files } => {
@@ -1563,6 +1563,7 @@ impl App {
             "view": self.settings.view,
             "sort": self.settings.sort,
             "reverse": self.settings.reverse,
+            "columns": self.settings.columns,
             "autoSend": self.settings.auto_send,
             "lan": self.settings.lan,
             "swap": self.settings.swap,

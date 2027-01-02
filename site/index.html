@@ -13,7 +13,7 @@
 :root { color-scheme: light dark; --bg: light-dark(#f6f8f7, #141817); --card: light-dark(#fff, #1e2322); --line: light-dark(#dfe5e3, #303735); --dim: light-dark(#5b6664, #9aa6a3); --main: light-dark(#0e7a6d, #35b3a2); --on: light-dark(#fff, #06201c); }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); font: 16px/1.6 system-ui, sans-serif; }
-main { max-width: 920px; margin: 0 auto; padding: 64px 24px; }
+main { position: relative; max-width: 920px; margin: 0 auto; padding: 64px 24px; }
 header { display: flex; gap: 20px; align-items: center; margin-bottom: 24px; }
 header img { width: 80px; height: 80px; }
 h1 { margin: 0; font-size: 38px; line-height: 1.2; } h2 { font-size: 26px; line-height: 1.3; margin: 64px 0 16px; } h3, .card h2 { font-size: 18px; margin: 0 0 4px; }
@@ -31,8 +31,16 @@ pre { margin: 8px 0; padding: 12px 16px; overflow-x: auto; background: var(--car
 details { margin-top: 24px; } summary { cursor: pointer; } code { overflow-wrap: anywhere; font-size: 13px; }
 @media (max-width: 760px) { .list > div { display: grid; grid-template-columns: 40px 1fr; column-gap: 16px; } .list svg { grid-row: span 2; margin: 0; } .phone { grid-template-columns: 1fr 1fr; gap: 16px; } .phone div { grid-column: 1 / -1; } }
 footer { margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--line); }
+.theme { position: absolute; top: 20px; right: 24px; display: flex; padding: 3px; gap: 2px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); } .theme[hidden] { display: none; }
+.theme button { width: 36px; height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--dim); cursor: pointer; } .theme button:hover { color: inherit; } .theme [aria-pressed=true] { background: color-mix(in srgb, var(--main) 15%, transparent); color: var(--main); }
+.theme svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 </style>
+<script>
+let theme = "auto"; try { theme = localStorage.theme || theme } catch {}
+const color = () => document.documentElement.style.colorScheme = theme === "auto" ? "" : theme; color(); // before anything is drawn
+</script>
 <main>
+  <div class="theme" role="group" aria-label="Appearance" hidden><button data-theme="auto" aria-label="Automatic" title="Automatic"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button><button data-theme="light" aria-label="Light" title="Light"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg></button><button data-theme="dark" aria-label="Dark" title="Dark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></svg></button></div>
   <header><img src="icon.png" alt=""><div><h1>Titip</h1><p style="margin:0">Copy on one device, paste on another, on any network.</p></div></header>
   <p>Titip connects your own computers and phones. They share a clipboard, send each other files, and show the notifications of your phone. The name is Indonesian for handing something to someone to carry for you.</p>
   <nav><a class="button" href="#download">Download</a><a class="button plain" href="#relay">Set up a relay</a><a class="button plain" href="https://github.com/arasyi/titip">Source code</a></nav>
@@ -115,4 +123,15 @@ npm install</pre></li>
   <p>It has many automatic tests, but no security expert has reviewed it. It can read your clipboard, your files and your notifications if you allow it, so look at the code first if that matters to you. It comes without any warranty, and there is no promise of support.</p>
   <footer class="dim"><a href="https://github.com/arasyi/titip">Source code</a>, under the MIT licence. <a href="https://github.com/arasyi/titip/blob/main/PROTOCOL.md">How the encryption and the messages work</a>.</footer>
 </main>
+<script>
+const buttons = [...document.querySelectorAll("[data-theme]")];
+function show() {
+  color();
+  for (const b of buttons) b.setAttribute("aria-pressed", b.dataset.theme === theme);
+  // The pictures, too.
+  for (const s of document.querySelectorAll("source")) s.media = theme === "auto" ? "(prefers-color-scheme: dark)" : theme === "dark" ? "all" : "not all";
+}
+for (const b of buttons) b.onclick = () => { theme = b.dataset.theme; try { localStorage.theme = theme } catch {} show(); };
+show(); document.querySelector(".theme").hidden = false;
+</script>
 </html>

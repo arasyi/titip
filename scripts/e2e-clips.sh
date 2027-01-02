@@ -58,6 +58,8 @@ expect "a photo from the other computer can be pasted as PNG" 8 'rm -f $tmp/past
 listen off; never "and is not sent back" 3 'cmp -s "$(last)" $tmp/pasted.png'
 [[ $(items) == "P P a_table P P" ]] && ok "it is in the history" || no "history: $(items)"
 text "newer"; expect "text still works after pictures" 5 'grep -qx newer $tmp/b.out'
+expect "it says so" 3 '[[ $(grep "^status: " $tmp/a.log | tail -1) == "status: Clipboard sent" ]]'
+expect "but only for a moment" 8 '[[ $(grep "^status: " $tmp/a.log | tail -1) == "status: Connected" ]]'
 
 killtree $relay_pid; sleep 1
 copy "p.setDataForType(data('$tmp/six.png'),\$.NSPasteboardTypePNG);"; sleep 1; relay; up

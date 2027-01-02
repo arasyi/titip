@@ -39,6 +39,8 @@ const SLOW: Duration = Duration::from_millis(250);
 /// Apps clear the clipboard, write the text, and may then mark it as private, but only the first
 /// step is signalled. So wait before reading, and keep looking for a while if there is no text yet.
 const SETTLE: Duration = Duration::from_millis(200);
+/// How long "Clipboard sent" is there.
+const SAY: Duration = Duration::from_secs(4);
 const GIVE_UP: Duration = Duration::from_secs(3);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
 const MAX_TRANSFERS: usize = 50;
@@ -248,6 +250,8 @@ struct App {
     target: Option<String>,
     drop_into: Option<(String, String)>,
     status: (Status, String),
+    /// Since when it says something that is only for a moment.
+    said: Option<Instant>,
     /// The server cannot be reached, but devices nearby can.
     local: bool,
     /// One message for the user, such as why setting up failed.
@@ -365,7 +369,7 @@ pub fn run() -> Result<()> {
         transfers: vec![],
         target: None,
         drop_into: None,
-        status: (Status::Wait, "Not set up".into()),
+        status: (Status::Wait, "Not set up".into()), said: None,
         local: false,
         notice: String::new(),
         last_local: 0,
@@ -585,6 +589,12 @@ impl App {
         });
     }
 
+    /// Says this instead of "Connected" for a moment.
+    fn say(&mut self, what: &str) {
+        self.status = (Status::On, what.into());
+        self.said = Some(Instant::now());
+    }
+
     /// What to say about the connection.
     fn shown(&self) -> (Status, &str) {
         if self.ready && self.local && self.status.0 == Status::Wait { return (Status::On, "Local network only") }
@@ -666,7 +676,7 @@ impl App {
                 self.phones.insert(device, new);
             }
             Event::Invite(code) => self.invite = Some((code, Instant::now())),
-            Event::Sent => self.status = (Status::On, "Clipboard sent".into()),
+            Event::Sent => self.say("Clipboard sent"),
             Event::Seen(id) => return seen(&id),
             Event::Image { id, ts, from, path, .. } => {
                 let proxy = self.proxy.clone();
@@ -684,7 +694,7 @@ impl App {
                     self.last = Some(Ok(text.clone()));
                 }
                 if !secret { self.remember(What::Text(text), &from) }
-                self.status = (Status::On, "Clipboard received".into());
+                self.say("Clipboard received");
             }
             Event::Transfer(t) => {
                 if let Progress::Failed(why) = &t.state {
@@ -1319,7 +1329,7 @@ impl App {
                     self.last = Some(Err(p.hash.clone()));
                 }
                 self.remember(What::Image(p), &from);
-                self.status = (Status::On, "Clipboard received".into());
+                self.say("Clipboard received");
             }
             Err(e) => eprintln!("a received picture is left out: {e}"),
         }
@@ -1385,6 +1395,14 @@ impl App {
         }
         if self.settings.updates && Instant::now() >= self.next_check && !cfg!(debug_assertions) {
             self.check_update(false);
+        }
+        if self.said.is_some_and(|t| t.elapsed() >= SAY) {
+            self.said = None;
+            // Unless something else has happened since.
+            if self.status.1.starts_with("Clipboard ") {
+                self.status = (Status::On, "Connected".into());
+                self.show_status();
+            }
         }
         if self.invite.as_ref().is_some_and(|(_, at)| at.elapsed().as_secs() >= INVITE_TTL_S) {
             self.invite = None;
@@ -1589,6 +1607,7 @@ impl App {
         }
         let new = format!("{:?}", (self.shown(), self.settings.auto_send, self.update.as_ref().map(|u| &u.version), self.mouse_menu(), self.settings.mouse_paused));
         if let Some(t) = self.tray.as_ref().filter(|_| self.in_tray.replace(new.clone()) != new) {
+            if cfg!(debug_assertions) { eprintln!("status: {}", self.shown().1) }
             t.status.set_text(self.shown().1);
             t.pause.set_checked(!self.settings.auto_send);
             let (mice, paused) = (self.mouse_menu(), self.settings.mouse_paused);
